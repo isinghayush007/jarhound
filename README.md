@@ -456,6 +456,12 @@ endpoint for the host; these names must match the host configuration, and `--set
 them. The advisory server gets `JARHOUND_ADVISORY_OSV_URL` and
 `JARHOUND_ADVISORY_DEPS_DEV_URL`.
 
+`--github` connects GitHub's MCP server for every question (it needs Docker and
+`GITHUB_PERSONAL_ACCESS_TOKEN`) and adds five questions about merged pull requests of this
+repository, whose answers can't change. With it, the host has more than 50 tools, so tool search can be
+compared with sending every definition: add `--set JARHOUND_TOOLSEARCH=off` to a second run.
+Without `--github` these five questions are left out.
+
 ### Recorded answers
 
 OSV.dev answers change when a new advisory is published, so the evaluation replays recorded
@@ -485,7 +491,8 @@ rate-limited attempts kept apart. Medians cover runs that wrote a diagnostics li
 
 ### What the numbers do not say
 
-- The samples are six tiny services with fourteen questions, not a benchmark of real projects.
+- The samples are six tiny services with fourteen questions (nineteen with
+  `--github`), not a benchmark of real projects.
 - A row is one model on one date. It says nothing about another model, a later date, or a new
   advisory published after the answers were recorded.
 - Tokens are what the provider reported as input plus output tokens; there is no cost estimate

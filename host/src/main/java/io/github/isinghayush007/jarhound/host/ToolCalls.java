@@ -257,10 +257,14 @@ final class ToolCalls {
                 parts.add("[image left out]");
             } else if (item instanceof AudioContent) {
                 parts.add("[audio left out]");
-            } else if (item instanceof EmbeddedResource) {
-                parts.add("[embedded resource left out]");
-            } else if (item instanceof ResourceLink) {
-                parts.add("[resource link left out]");
+            } else if (item instanceof EmbeddedResource embedded) {
+                parts.add(embedded.resource() == null
+                        ? "[resource content left out]"
+                        : ResourceContentsText.of(embedded.resource(), "(embedded)").toolResult());
+            } else if (item instanceof ResourceLink link) {
+                parts.add("[resource link: "
+                        + (link.uri() == null ? "" : link.uri())
+                        + ", " + (link.name() == null ? "" : link.name()) + "]");
             } else {
                 parts.add("[content left out]");
             }

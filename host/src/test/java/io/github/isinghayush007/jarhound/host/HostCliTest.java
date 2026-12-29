@@ -280,7 +280,11 @@ class HostCliTest {
     }
 
     private Map<String, String> contentProps() {
-        return propsWithServer(mockProps(), contentServerCommand("workspace"), List.of("echo"));
+        return contentProps(List.of("echo"));
+    }
+
+    private Map<String, String> contentProps(List<String> readOnlyTools) {
+        return propsWithServer(mockProps(), contentServerCommand("workspace"), readOnlyTools);
     }
 
     private Map<String, String> twoContentServersProps() {
@@ -3947,4 +3951,55 @@ class HostCliTest {
                 .contains("tool-errors=\"0\"");
     }
 
+
+    private void assertToolResultContent(String toolName, String expectedContent) throws Exception {
+        String calls = toolCallsAnswer(
+                "[" + functionCall("c1", "workspace__" + toolName, "{}") + "]", 10, 2);
+        List<Seen> seen = replyWith(n -> jsonResponse(
+                200, n == 0 ? calls : chatAnswer("Done.", 20, 3, null)));
+
+        Result result = run(List.of("Show " + toolName), "", contentProps(List.of(toolName)), Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Done.\n");
+        assertThat(result.stderr()).contains("workspace: " + toolName + " {}");
+        assertThat(seen).hasSize(2);
+        JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
+        assertThat(messages.get(messages.size() - 1).path("content").stringValue()).isEqualTo(expectedContent);
+        assertThat(questionDiagnosticLines(result.log()).get(0))
+                .contains("status=\"Success\"")
+                .contains("tool-calls=\"1\"")
+                .contains("tool-errors=\"0\"");
+    }
+
+    @Test
+    void embeddedTextResourceGivesTextWithUriAndMimeTypeLine() throws Exception {
+        assertToolResultContent(
+                "embedded_text",
+                "[resource repo://octocat/hello-world/contents/sandbox/Dockerfile, text/plain]\n"
+                        + "FROM python:3.14-slim\n");
+    }
+
+    @Test
+    void embeddedBinaryResourceIsALeftOutNoteWithUriAndMimeType() throws Exception {
+        assertToolResultContent(
+                "embedded_binary",
+                "[binary resource left out: repo://octocat/hello-world/contents/logo.png, image/png]");
+    }
+
+    @Test
+    void resourceLinkGivesUriAndName() throws Exception {
+        assertToolResultContent(
+                "resource_link",
+                "[resource link: repo://octocat/hello-world/contents/README.md, README.md]");
+    }
+
+    @Test
+    void getFileContentsShapeGivesTextItemAndEmbeddedResourceText() throws Exception {
+        assertToolResultContent(
+                "file_contents",
+                "successfully downloaded text file (SHA: abc123)\n"
+                        + "[resource repo://octocat/hello-world/contents/sandbox/Dockerfile, text/plain]\n"
+                        + "FROM python:3.14-slim\n");
+    }
 }

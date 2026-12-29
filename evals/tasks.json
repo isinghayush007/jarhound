@@ -191,6 +191,70 @@
           "org.apache.logging.log4j:log4j-api:2.14.1"
         ]
       ]
+    },
+    {
+      "id": "github-pr-size",
+      "question": "How many files did pull request 13 of the GitHub repository isinghayush007/jarhound change? Answer as one number.",
+      "needs": [
+        "github"
+      ],
+      "answer": [
+        [
+          "18"
+        ]
+      ]
+    },
+    {
+      "id": "github-pr-branch",
+      "question": "From which branch was pull request 19 of the GitHub repository isinghayush007/jarhound merged? Answer with the branch name.",
+      "needs": [
+        "github"
+      ],
+      "answer": [
+        [
+          "feat/code-session"
+        ]
+      ]
+    },
+    {
+      "id": "github-pr-files",
+      "question": "Which files did pull request 16 of the GitHub repository isinghayush007/jarhound change? List the file names without their folders, comma-separated.",
+      "needs": [
+        "github"
+      ],
+      "answer": [
+        [
+          "run_evals.py",
+          "test_run_evals.py"
+        ]
+      ]
+    },
+    {
+      "id": "github-pr-by-branch",
+      "question": "Which pull request of the GitHub repository isinghayush007/jarhound was merged from the branch refactor/common-module? Answer with its number only.",
+      "needs": [
+        "github"
+      ],
+      "answer": [
+        [
+          "2"
+        ],
+        [
+          "#2"
+        ]
+      ]
+    },
+    {
+      "id": "github-file-in-history",
+      "question": "In the GitHub repository isinghayush007/jarhound, which base image does sandbox/Dockerfile use at the commit that merged pull request 10? Answer in the form image:tag.",
+      "needs": [
+        "github"
+      ],
+      "answer": [
+        [
+          "python:3.14-slim"
+        ]
+      ]
     }
   ]
 }
