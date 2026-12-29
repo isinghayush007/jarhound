@@ -1,13 +1,20 @@
 package io.github.isinghayush007.jarhound.host;
 
 import java.net.URI;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /** The host configuration from application.yaml, environment variables and system properties. */
 @ConfigurationProperties(prefix = "jarhound")
-public record HostConfig(Llm llm) {
+public record HostConfig(
+        Llm llm,
+        Map<String, Server> servers,
+        long toolTimeout,
+        int maxRounds,
+        long maxTokensPerQuestion) {
 
     public record Llm(String baseUrl, String apiKey, String model, long timeout) {
 
@@ -29,5 +36,8 @@ public record HostConfig(Llm llm) {
                 return false;
             }
         }
+    }
+
+    public record Server(List<String> command, List<String> readOnlyTools) {
     }
 }

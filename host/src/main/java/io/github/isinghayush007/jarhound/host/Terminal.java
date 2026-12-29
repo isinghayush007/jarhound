@@ -46,10 +46,27 @@ final class Terminal {
     }
 
     void answer(String text) {
-        out.println(text);
+        out.println(withoutControl(text));
     }
 
     void status(String line) {
-        err.println(line);
+        err.println(withoutControl(line));
+    }
+
+    /** Removes terminal control codes but keeps line breaks and tabs. */
+    static String withoutControl(String text) {
+        if (text == null) {
+            return "";
+        }
+        StringBuilder cleaned = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char character = text.charAt(i);
+            if (character == '\n' || character == '\t') {
+                cleaned.append(character);
+            } else if (!Character.isISOControl(character)) {
+                cleaned.append(character);
+            }
+        }
+        return cleaned.toString();
     }
 }

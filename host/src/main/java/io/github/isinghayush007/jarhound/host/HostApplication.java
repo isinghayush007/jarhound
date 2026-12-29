@@ -45,34 +45,61 @@ public class HostApplication {
                     + LlmErrors.oneLine(LlmErrors.redactedRootCause(e, config.llm().apiKey())));
             return 1;
         }
-        Conversation conversation = new Conversation(client, config.llm().model());
+        DiagnosticContext startupDiagnostics = new DiagnosticContext();
+        startupDiagnostics.add("phase", "startup");
+        ServerConnections servers;
+        try {
+            servers = ServerConnections.connect(config, terminal, startupDiagnostics);
+        } finally {
+            DIAGNOSTICS.log(startupDiagnostics);
+        }
         String apiKey = config.llm().apiKey();
 
-        if (args.length > 0) {
-            String question = String.join(" ", args);
-            if (question.isBlank()) {
-                terminal.status("No question given.");
-                return 1;
+        Thread shutdownHook = new Thread(servers::close, "jarhound-shutdown");
+        Runtime.getRuntime().addShutdownHook(shutdownHook);
+        try {
+            ToolCalls tools = new ToolCalls(servers, terminal);
+            Conversation conversation = new Conversation(
+                    client,
+                    config.llm().model(),
+                    tools,
+                    Conversation.systemPrompt(servers.instructions()),
+                    config.maxRounds(),
+                    config.maxTokensPerQuestion());
+            if (args.length > 0) {
+                String question = String.join(" ", args);
+                if (question.isBlank()) {
+                    terminal.status("No question given.");
+                    return 1;
+                }
+                return ask(question, conversation, terminal, apiKey) ? 0 : 1;
             }
-            return ask(question, conversation, terminal, apiKey) ? 0 : 1;
-        }
 
-        boolean asked = false;
-        boolean answered = false;
-        while (true) {
-            Optional<String> question;
+            boolean asked = false;
+            boolean answered = false;
+            while (true) {
+                Optional<String> question;
+                try {
+                    question = terminal.nextQuestion();
+                } catch (RuntimeException e) {
+                    terminal.status("Could not read input: "
+                            + LlmErrors.oneLine(LlmErrors.redactedRootCause(e, apiKey)));
+                    return 1;
+                }
+                if (question.isEmpty()) {
+                    return asked && !answered ? 1 : 0;
+                }
+                asked = true;
+                if (ask(question.get(), conversation, terminal, apiKey)) {
+                    answered = true;
+                }
+            }
+        } finally {
+            servers.close();
             try {
-                question = terminal.nextQuestion();
-            } catch (RuntimeException e) {
-                terminal.status("Could not read input: " + LlmErrors.oneLine(LlmErrors.redactedRootCause(e, apiKey)));
-                return 1;
-            }
-            if (question.isEmpty()) {
-                return asked && !answered ? 1 : 0;
-            }
-            asked = true;
-            if (ask(question.get(), conversation, terminal, apiKey)) {
-                answered = true;
+                Runtime.getRuntime().removeShutdownHook(shutdownHook);
+            } catch (IllegalStateException ignored) {
+                // The JVM is already shutting down; the hook is running or will run close().
             }
         }
     }

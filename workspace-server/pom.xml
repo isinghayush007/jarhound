@@ -16,7 +16,6 @@
   <description>MCP server that lists the Maven services in a workspace folder.</description>
 
   <properties>
-    <mcp-sdk.version>2.2.1</mcp-sdk.version>
     <maven-shade-plugin.version>3.6.0</maven-shade-plugin.version>
   </properties>
 

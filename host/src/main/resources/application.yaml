@@ -4,3 +4,16 @@ jarhound:
     api-key: ${GEMINI_API_KEY:}
     model: gemini-3.8-flash
     timeout: 120000
+  tool-timeout: 120000
+  max-rounds: 10
+  max-tokens-per-question: 200000
+  servers:
+    workspace:
+      command:
+        - ${java.home}/bin/java
+        - -jar
+        - workspace-server/target/workspace-server.jar
+        - ${JARHOUND_WORKSPACE:samples}
+      read-only-tools:
+        - list_services
+        - list_dependencies
