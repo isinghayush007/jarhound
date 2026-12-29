@@ -24,7 +24,7 @@ class TasksTest(unittest.TestCase):
             self.assertTrue(task["id"])
             self.assertIsInstance(task["question"], str)
             self.assertTrue(task["question"].strip())
-            self.assertTrue(set(task["needs"]) <= {"workspace", "advisory"})
+            self.assertTrue(set(task["needs"]) <= {"workspace", "advisory", "github"})
             self.assertNotIn("rules", task)
             self.assertNotIn("examples", task)
             self.assertIsInstance(task["answer"], list)
