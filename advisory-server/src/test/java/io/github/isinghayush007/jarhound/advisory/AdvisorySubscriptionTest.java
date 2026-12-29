@@ -514,13 +514,6 @@ class AdvisorySubscriptionTest {
                 .toList();
     }
 
-    private static Map<String, Object> content(CallToolResult result) {
-        assertThat(result.isError()).isNotEqualTo(true);
-        @SuppressWarnings("unchecked")
-        Map<String, Object> content = (Map<String, Object>) result.structuredContent();
-        return content;
-    }
-
     private CallToolResult call(String packageName, String version) {
         return client().tool("query_vulnerabilities")
                 .arguments(Map.of("package", packageName, "version", version))

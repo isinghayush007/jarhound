@@ -37,7 +37,6 @@ final class RecordedAdvisories {
 
     private volatile List<Recorded> entries = List.of();
     private volatile byte[] lastSeen;
-    private volatile boolean lastMissing = true;
     private volatile boolean running = true;
     private Thread watcher;
 
@@ -96,14 +95,12 @@ final class RecordedAdvisories {
 
     private void loadInitial() {
         if (!Files.exists(file)) {
-            lastMissing = true;
             logger.info("Recorded advisory file {} does not exist yet; waiting for it.", file);
             return;
         }
         try {
             byte[] bytes = Files.readAllBytes(file);
             lastSeen = bytes;
-            lastMissing = false;
             entries = parse(bytes);
             logger.info("Loaded {} recorded advisories from {}.", entries.size(), file);
         } catch (IOException | RuntimeException e) {
@@ -133,8 +130,7 @@ final class RecordedAdvisories {
     // replaces them and wakes the check, invalid or empty JSON keeps the last good set.
     private void poll() {
         if (!Files.exists(file)) {
-            if (!lastMissing) {
-                lastMissing = true;
+            if (lastSeen != null) {
                 lastSeen = null;
                 boolean hadEntries = !entries.isEmpty();
                 entries = List.of();
@@ -152,10 +148,9 @@ final class RecordedAdvisories {
             logger.warn("Could not read the recorded advisory file {}: {}", file, e.getMessage());
             return;
         }
-        if (!lastMissing && lastSeen != null && Arrays.equals(bytes, lastSeen)) {
+        if (lastSeen != null && Arrays.equals(bytes, lastSeen)) {
             return;
         }
-        lastMissing = false;
         lastSeen = bytes;
         try {
             entries = parse(bytes);

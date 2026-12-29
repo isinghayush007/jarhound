@@ -31,13 +31,9 @@ final class VulnsUri {
         if (parts.length != 3 || parts[0].isEmpty() || parts[1].isEmpty() || parts[2].isEmpty()) {
             throw new IllegalArgumentException("use vulns://<group>/<artifact>/<version> with exactly three plain parts.");
         }
-        try {
-            // Maven coordinates and versions keep their exact case: xerces:xercesImpl and 7.1.0-RC2 are real names.
-            ToolInput.requirePackageParts(parts[0], parts[1]);
-            ToolInput.requireVersion(parts[2]);
-        } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException(e.getMessage());
-        }
+        // Maven coordinates and versions keep their exact case: xerces:xercesImpl and 7.1.0-RC2 are real names.
+        ToolInput.requirePackageParts(parts[0], parts[1]);
+        ToolInput.requireVersion(parts[2]);
         return new Coordinates(parts[0], parts[1], parts[2]);
     }
 

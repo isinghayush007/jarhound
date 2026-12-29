@@ -38,7 +38,6 @@ final class AdvisoryMonitor {
     static final String REQUEST_TOKEN_KEY = "jarhound.advisory.requestToken";
 
     private static final Logger logger = LoggerFactory.getLogger(AdvisoryMonitor.class);
-    private static final int MAX_BATCH_URIS = OsvClient.MAX_BATCH_QUERIES;
     // Lets a burst of new subscriptions or file saves share one check instead of one each.
     private static final long TRIGGER_DEBOUNCE_MS = 100;
 
@@ -134,12 +133,11 @@ final class AdvisoryMonitor {
     }
 
     private Stream startStream(Object token) {
-        List<String> uris;
-        Stream stream = null;
+        Stream stream;
         List<String> newlyActive = new ArrayList<>();
         synchronized (lock) {
             List<String> tokenUris = token == null ? null : pending.remove(token);
-            uris = tokenUris == null ? List.of() : List.copyOf(tokenUris);
+            List<String> uris = tokenUris == null ? List.of() : List.copyOf(tokenUris);
             long id = nextStreamId.incrementAndGet();
             stream = new Stream(id, uris, System.currentTimeMillis());
             streams.put(id, stream);
@@ -274,8 +272,9 @@ final class AdvisoryMonitor {
         diagnostics.add("uris", active.size());
         int changed = 0;
 
-        for (int offset = 0; offset < active.size(); offset += MAX_BATCH_URIS) {
-            List<ActiveUri> batch = active.subList(offset, Math.min(active.size(), offset + MAX_BATCH_URIS));
+        for (int offset = 0; offset < active.size(); offset += OsvClient.MAX_BATCH_QUERIES) {
+            List<ActiveUri> batch = active.subList(
+                    offset, Math.min(active.size(), offset + OsvClient.MAX_BATCH_QUERIES));
             List<OsvClient.PackageQuery> queries = batch.stream()
                     .map(entry -> new OsvClient.PackageQuery(
                             entry.coordinates().packageName(), entry.coordinates().version()))
