@@ -1,9 +1,10 @@
 """Runs the evaluation questions against the host and saves every finished run.
 
 Each question is asked several times. Every run gets a fresh temporary working folder, runs
-the host as a child process, reads the diagnostics line from jarhound.log and checks the
-answer against the task rules. Results are appended to evals/results/<name>.jsonl as soon as a
-run finishes, so running the script again continues where it stopped.
+the host as a child process, reads the diagnostics line from jarhound.log and compares the
+last ANSWER line with the task's accepted answers. Results are appended to
+evals/results/<name>.jsonl as soon as a run finishes, so running the script again continues
+where it stopped.
 """
 
 import argparse
@@ -33,6 +34,11 @@ ADVISORY_JAR = REPO_ROOT / "advisory-server" / "target" / "advisory-server.jar"
 SAMPLES_DIR = REPO_ROOT / "samples"
 
 MAX_CONSECUTIVE_RATE_LIMITS = 3
+ANSWER_INSTRUCTION = (
+    "End with one line in the form `ANSWER: ...`. If it can't be determined, write `ANSWER: unknown`."
+)
+ANSWER_LINE = re.compile(r"^\s*ANSWER\s*:\s*(.*?)\s*$", re.IGNORECASE)
+ANSWER_STRIP = "`*\"'\u201c\u201d\u2018\u2019"
 
 DIAGNOSTIC_LINE = re.compile(r" - diagnostics(?:\s|$)")
 KEY_VALUE = re.compile(r'([A-Za-z0-9_.-]+)="(.*?)"(?=\s+[A-Za-z0-9_.-]+="|$)')
@@ -51,15 +57,50 @@ def utc_now():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def matches_rules(answer, rules):
-    text = answer or ""
-    for pattern in rules.get("all", []):
-        if re.search(pattern, text, re.IGNORECASE | re.DOTALL) is None:
-            return False
-    for pattern in rules.get("none", []):
-        if re.search(pattern, text, re.IGNORECASE | re.DOTALL) is not None:
-            return False
-    return True
+def host_question(task):
+    """The task question with the shared answer-line instruction added."""
+    return f"{task['question']} {ANSWER_INSTRUCTION}"
+
+
+def normalize_answer_value(value):
+    """Trims, lower-cases and removes quotes, markdown marks and a final full stop from one value."""
+    text = value.strip().lower()
+    for character in ANSWER_STRIP:
+        text = text.replace(character, "")
+    text = text.strip()
+    if text.endswith("."):
+        text = text[:-1].strip()
+    return text
+
+
+def parse_answer_line(output):
+    """Returns the values on the last ANSWER line as a set, or None when there is no ANSWER line."""
+    found = None
+    for line in (output or "").splitlines():
+        match = ANSWER_LINE.match(line)
+        if match:
+            found = match
+    if found is None:
+        return None
+    return frozenset(
+        value
+        for value in (normalize_answer_value(part) for part in found.group(1).split(","))
+        if value
+    )
+
+
+def accepted_answers(task):
+    """Returns the task's accepted answers as sets of normalised values."""
+    return {
+        frozenset(normalize_answer_value(value) for value in answer)
+        for answer in task["answer"]
+    }
+
+
+def answers_match(output, task):
+    """True when the last ANSWER line is one of the task's accepted answer sets."""
+    parsed = parse_answer_line(output)
+    return parsed is not None and parsed in accepted_answers(task)
 
 
 def parse_diagnostics(log_text):
@@ -310,6 +351,8 @@ def build_record(task, run_index, attempt, host_run, args):
     """Turns one host run into a result record: outcome, answer, metrics and error."""
     diagnostics = parse_diagnostics(host_run.log_text)
     answer = host_run.stdout.strip()
+    parsed_answer = parse_answer_line(answer)
+    missing_answer = parsed_answer is None
     model = None
     if diagnostics and diagnostics.get("model"):
         model = diagnostics["model"]
@@ -334,7 +377,7 @@ def build_record(task, run_index, attempt, host_run, args):
         outcome = "error"
         error = "missing diagnostics line"
     else:
-        outcome = "solved" if matches_rules(answer, task["rules"]) else "unsolved"
+        outcome = "solved" if parsed_answer in accepted_answers(task) else "unsolved"
 
     return {
         "name": args.name,
@@ -344,6 +387,8 @@ def build_record(task, run_index, attempt, host_run, args):
         "outcome": outcome,
         "solved": outcome == "solved",
         "answer": answer,
+        "answer_value": sorted(parsed_answer) if parsed_answer is not None else None,
+        "missing_answer": missing_answer,
         "model": model,
         "exit_code": host_run.exit_code,
         "timed_out": host_run.timed_out,
@@ -482,7 +527,7 @@ def parse_args(argv=None):
     parser.add_argument(
         "--record",
         action="store_true",
-        help="ask the replay server to record real OSV.dev and deps.dev answers",
+        help="replay known answers and fetch and save only missing ones from OSV.dev and deps.dev",
     )
     parser.add_argument(
         "--recorded-dir",
@@ -540,7 +585,7 @@ def run_evaluation(args):
                         )
                     if args.pause > 0 and invoked > 0:
                         time.sleep(args.pause)
-                    host_run = run_host(command, task["question"], environment, args.timeout)
+                    host_run = run_host(command, host_question(task), environment, args.timeout)
                     invoked += 1
                     if replay is not None and replay.unrecorded():
                         raise EvalError(

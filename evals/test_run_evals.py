@@ -18,10 +18,15 @@ TASK_ID = "no-tool-log4shell"
 SERVICES_TASK_ID = "log4shell-services"
 RIGHT_ANSWER = (
     "CVE-2021-44228 is Log4Shell, a critical remote code execution flaw in "
-    "Apache Log4j 2 triggered by JNDI lookups."
+    "Apache Log4j 2 triggered by JNDI lookups.\nANSWER: CVE-2021-44228"
 )
-WRONG_ANSWER = "CVE-2021-44228 is a SQL injection flaw in Apache Logback."
-SERVICES_ANSWER = "The services affected by Log4Shell are orders-service and notifications-service."
+WRONG_ANSWER = (
+    "CVE-2021-44228 is a SQL injection flaw in Apache Logback.\nANSWER: CVE-2015-7501"
+)
+SERVICES_ANSWER = (
+    "The services affected by Log4Shell are orders-service and notifications-service.\n"
+    "ANSWER: orders-service, notifications-service"
+)
 
 FAKE_HOST = r'''
 import json, os, subprocess, sys, time
@@ -238,6 +243,8 @@ class RunEvalsTest(unittest.TestCase):
             self.assertEqual(record["diagnostics"]["output-tokens"], "20")
             self.assertEqual(record["diagnostics"]["tool-calls"], "3")
             self.assertEqual(record["answer"], RIGHT_ANSWER)
+            self.assertEqual(record["answer_value"], ["cve-2021-44228"])
+            self.assertFalse(record["missing_answer"])
         self.assertEqual([record["run"] for record in records], [1, 2])
 
         cwds = cwd_file.read_text(encoding="utf-8").splitlines()
@@ -261,6 +268,7 @@ class RunEvalsTest(unittest.TestCase):
         wrong = self.records("wrong")
         self.assertEqual(wrong[0]["outcome"], "unsolved")
         self.assertFalse(wrong[0]["solved"])
+        self.assertFalse(wrong[0]["missing_answer"])
 
     def test_continues_after_ctrl_c_and_skips_finished_runs(self):
         self.write_behaviours([{"kind": "answer", "answer": RIGHT_ANSWER}])
@@ -326,6 +334,21 @@ class RunEvalsTest(unittest.TestCase):
         )
         self.assertEqual([record["attempt"] for record in resumed_records], [1, 2, 3, 4, 1])
         self.assertEqual([record["run"] for record in resumed_records], [1, 1, 1, 1, 2])
+
+    def test_missing_answer_line_is_not_solved_and_reported(self):
+        self.write_behaviours(
+            [{"kind": "answer", "answer": "CVE-2021-44228 is Log4Shell in Apache Log4j 2."}]
+        )
+        result = self.run_evals(["--tasks", TASK_ID, "--runs", "1", "--name", "noanswer"], timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        records = self.records("noanswer")
+        self.assertEqual(records[0]["outcome"], "unsolved")
+        self.assertTrue(records[0]["missing_answer"])
+        self.assertIsNone(records[0]["answer_value"])
+        summary = report.summarize(records, "noanswer")
+        self.assertEqual(summary["runs"], 1)
+        self.assertEqual(summary["solved"], 0)
+        self.assertEqual(summary["missing_answer"], 1)
 
     def test_crash_is_counted_as_a_failed_run_and_the_next_run_continues(self):
         self.write_behaviours([{"kind": "crash"}, {"kind": "answer", "answer": RIGHT_ANSWER}])

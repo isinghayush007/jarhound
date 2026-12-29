@@ -62,6 +62,7 @@ def summarize(records, name):
     """Counts runs and solved answers, medians of the diagnostics metrics and rate limits."""
     finals = [record for record in records if record.get("outcome") != "rate_limited"]
     rate_limited = sum(1 for record in records if record.get("outcome") == "rate_limited")
+    missing_answer = sum(1 for record in finals if record.get("missing_answer"))
     runs = len(finals)
     solved = sum(1 for record in finals if record.get("outcome") == "solved")
     diagnostics_list = [record.get("diagnostics") or {} for record in finals]
@@ -98,6 +99,7 @@ def summarize(records, name):
         "time_ms": _median(
             [value for value in (_int(d, "total-latency-ms") for d in diagnostics_list) if value is not None]
         ),
+        "missing_answer": missing_answer,
         "rate_limited": rate_limited,
     }
 
@@ -106,17 +108,17 @@ def render_table(summaries):
     """Renders one Markdown table with one row per result summary."""
     header = (
         "| Result | Model | Date (UTC) | Runs | Solved | Median tokens | "
-        "Median LLM requests | Median tool calls | Median time (ms) | Rate-limited |"
+        "Median LLM requests | Median tool calls | Median time (ms) | Missing ANSWER | Rate-limited |"
     )
     rule = (
-        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
     )
     lines = [header, rule]
     for summary in summaries:
         solved = summary["solved_percent"]
         solved_text = f"{solved:.1f}%" if solved is not None else "—"
         lines.append(
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
                 _cell(summary["name"]),
                 _cell(summary["model"]),
                 _cell(summary["date"]),
@@ -126,6 +128,7 @@ def render_table(summaries):
                 _format(summary["llm_requests"]),
                 _format(summary["tool_calls"]),
                 _format(summary["time_ms"]),
+                summary["missing_answer"],
                 summary["rate_limited"],
             )
         )

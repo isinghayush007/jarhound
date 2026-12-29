@@ -212,12 +212,13 @@ It listens on `127.0.0.1:8090` only, with the MCP endpoint at `http://127.0.0.1:
 ## Evaluation
 
 The evaluation checks whether the agent gives right answers on the sample services, and later
-measures what tool search, generated code and caching save. Questions and their right-answer
-rules are in `evals/tasks.json`: each has an `id`, a `question`, `needs` (the servers it uses,
-`workspace` and/or `advisory`) and `rules` with `all` and `none` regular expressions, compiled
-without case. A question counts as solved when the answer matches every `all` pattern and none
-of the `none` patterns. Each question also has three right and three wrong example answers; the
-tests check the rules on both.
+measures what tool search, generated code and caching save. Questions and their accepted
+answers are in `evals/tasks.json`: each has an `id`, a `question`, `needs` (the servers it uses,
+`workspace` and/or `advisory`) and `answer`, a list of accepted answer sets. The runner adds the
+same instruction to every question: end with one line `ANSWER: ...` (or `ANSWER: unknown`).
+A question counts as solved when the last `ANSWER` line matches one of its accepted answer sets
+after trimming, lower case and removing quotes, markdown marks and a final full stop. The text
+around the answer line is not judged, and a missing `ANSWER` line counts as not solved.
 
 A run stopped by a rate limit or an overloaded model is not counted as a wrong answer: it is
 kept apart, retried, and counted in its own column. A crash, timeout or other host error is
@@ -252,11 +253,14 @@ them. The advisory server gets `JARHOUND_ADVISORY_OSV_URL`,
 OSV.dev answers change when a new advisory is published, so the evaluation replays recorded
 answers instead of calling the real services. `evals/recorded/recorded.json` holds answers
 recorded on 2026-12-29 for every package in the samples, `log4j-core` 2.99.9, and the
-version lists and batch queries for `log4j-core`, `commons-lang3` and `commons-collections`. Run with `--record` once to re-record or add a new
-request. In replay mode a request that was not recorded gets HTTP 501, is printed, and stops
-the evaluation with an error, so a stale recording shows up at once. `evals/replay.py --record`
-and `--replay` can also be run by hand; the advisory server is pointed at it with
-`JARHOUND_ADVISORY_OSV_URL` and `JARHOUND_ADVISORY_DEPS_DEV_URL`.
+version lists and batch queries for `log4j-core`, `commons-lang3` and `commons-collections`.
+Run with `--record` during the first real runs: it answers from the recording where it can,
+calls OSV.dev and deps.dev only for requests that are missing, and saves those. In normal
+replay mode a request that was not recorded gets HTTP 501, is printed, and stops the evaluation
+with an error, so a stale recording shows up at once. `evals/replay.py --record` and `--replay`
+can also be run by hand; the advisory server is pointed at it with
+`JARHOUND_ADVISORY_OSV_URL`, `JARHOUND_ADVISORY_OSV_BATCH_URL` and
+`JARHOUND_ADVISORY_DEPS_DEV_URL`.
 
 ### Report
 
@@ -267,9 +271,10 @@ python3 evals/report.py baseline tools --update-readme
 
 The report prints one Markdown table with one row per results file: model, UTC date, runs,
 solved percent, median tokens (input plus output), median LLM requests, median tool calls,
-median time in milliseconds and the number of rate-limited attempts kept apart. Medians cover
-runs that wrote a diagnostics line. `--update-readme` replaces the table between the
-`evals-results:start` and `evals-results:end` comments in this README.
+median time in milliseconds, the number of runs without an `ANSWER` line and the number of
+rate-limited attempts kept apart. Medians cover runs that wrote a diagnostics line.
+`--update-readme` replaces the table between the `evals-results:start` and
+`evals-results:end` comments in this README.
 
 ### What the numbers do not say
 
@@ -277,12 +282,12 @@ runs that wrote a diagnostics line. `--update-readme` replaces the table between
 - A row is one model on one date. It says nothing about another model, a later date, or a new
   advisory published after the answers were recorded.
 - Tokens are what the provider reported as input plus output tokens; there is no cost estimate
-  and no measure of answer quality beyond the rules.
+  and no measure of answer quality beyond the accepted answers.
 - Time is the question's `total-latency-ms` from the diagnostics line on one machine; JVM and
   Spring startup are not included. Medians hide the spread, and crashed or timed-out runs
   without a diagnostics line are not in the token and time medians.
-- The rules are regular expressions. They are checked against examples, but an unusual wording
-  of a right answer could still be refused, or a wrong answer could pass.
+- Only the last `ANSWER` line is judged. A right answer written only in prose, or with an extra
+  value on the line, counts as not solved.
 - The host cannot use the advisory server yet. Questions whose `needs` includes `advisory` only
   work once the host can, and then only from the recorded answers in `evals/recorded/`.
 

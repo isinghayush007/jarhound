@@ -140,6 +140,18 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(b"OSV-1", body)
 
+        forwarded = len(self.upstream.requests)
+        reordered_same = json.dumps(
+            {
+                "package": {"ecosystem": "Maven", "name": "org.apache.logging.log4j:log4j-core"},
+                "version": "2.14.1",
+            }
+        ).encode("utf-8")
+        status, body = http("POST", record_url + "/v1/query", reordered_same)
+        self.assertEqual(status, 200)
+        self.assertIn(b"OSV-1", body)
+        self.assertEqual(len(self.upstream.requests), forwarded)
+
         status, body = http(
             "GET",
             record_url + "/v3/systems/maven/packages/org.apache.logging.log4j%3Alog4j-core/versions/2.14.1",

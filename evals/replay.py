@@ -1,8 +1,8 @@
 """Stands in for OSV.dev and deps.dev during the evaluation.
 
-With --record, requests are passed to the real sources and the request and answer are saved
-under evals/recorded/. With --replay, answers come from those files and an unknown request gets
-501 and is printed to stderr.
+With --replay, answers come only from evals/recorded/ and an unknown request gets 501 and is
+printed to stderr. With --record, known requests are replayed too, and only missing requests are
+passed to the real sources and saved under evals/recorded/.
 """
 
 import argparse
@@ -147,18 +147,19 @@ class ReplayHandler(BaseHTTPRequestHandler):
             )
             return
 
-        if self.server.mode == "replay":
-            record = self.server.store.get(key)
-            if record is None:
-                message = f"UNRECORDED {method} {path} {body.decode('utf-8', 'replace')}"
-                with self.server.unrecorded_lock:
-                    self.server.unrecorded.append(message)
-                print(message, file=sys.stderr, flush=True)
-                self.respond(501, "text/plain; charset=utf-8", (message + "\n").encode("utf-8"))
-                return
+        record = self.server.store.get(key)
+        if record is not None:
             response = record["response"]
             content_type = response.get("headers", {}).get("Content-Type", "application/json")
             self.respond(response["status"], content_type, decode_body(response))
+            return
+
+        if self.server.mode == "replay":
+            message = f"UNRECORDED {method} {path} {body.decode('utf-8', 'replace')}"
+            with self.server.unrecorded_lock:
+                self.server.unrecorded.append(message)
+            print(message, file=sys.stderr, flush=True)
+            self.respond(501, "text/plain; charset=utf-8", (message + "\n").encode("utf-8"))
             return
 
         base_url = self.server.osv_url if is_osv_path(path) else self.server.deps_dev_url
@@ -188,7 +189,11 @@ class ReplayHandler(BaseHTTPRequestHandler):
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--record", action="store_true", help="forward to the real sources and save the answers")
+    mode.add_argument(
+        "--record",
+        action="store_true",
+        help="replay known requests and fetch and save the answers of missing ones",
+    )
     mode.add_argument("--replay", action="store_true", help="answer only from the recorded files")
     parser.add_argument("--port", type=int, default=0, help="port to listen on (0 picks a free port)")
     parser.add_argument("--dir", type=Path, default=DEFAULT_DIR, help="folder holding recorded.json")

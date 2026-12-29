@@ -12,7 +12,16 @@ import report  # noqa: E402
 REPORT = Path(__file__).resolve().parent / "report.py"
 
 
-def record(task, run, outcome, model="test-model", date="2026-12-29T10:00:00Z", diagnostics=None, name="baseline"):
+def record(
+    task,
+    run,
+    outcome,
+    model="test-model",
+    date="2026-12-29T10:00:00Z",
+    diagnostics=None,
+    name="baseline",
+    missing_answer=False,
+):
     return {
         "name": name,
         "task": task,
@@ -21,6 +30,7 @@ def record(task, run, outcome, model="test-model", date="2026-12-29T10:00:00Z", 
         "outcome": outcome,
         "solved": outcome == "solved",
         "answer": "",
+        "missing_answer": missing_answer,
         "model": model,
         "exit_code": 0,
         "timed_out": False,
@@ -49,7 +59,7 @@ class ReportTest(unittest.TestCase):
             record("t1", 1, "solved", diagnostics=diagnostics(100, 20, 2, 3, 1000)),
             record("t1", 2, "solved", diagnostics=diagnostics(200, 40, 4, 1, 3000)),
             record("t1", 3, "unsolved", diagnostics=diagnostics(50, 10, 1, 0, 500)),
-            record("t1", 4, "error", diagnostics=None),
+            record("t1", 4, "error", diagnostics=None, missing_answer=True),
             record("t1", 5, "rate_limited", diagnostics=diagnostics(999, 999, 9, 9, 9999)),
         ]
         summary = report.summarize(records, "baseline")
@@ -60,6 +70,7 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(summary["llm_requests"], 2)
         self.assertEqual(summary["tool_calls"], 1)
         self.assertEqual(summary["time_ms"], 1000)
+        self.assertEqual(summary["missing_answer"], 1)
         self.assertEqual(summary["rate_limited"], 1)
         self.assertEqual(summary["model"], "test-model")
         self.assertEqual(summary["date"], "2026-12-29")
@@ -69,13 +80,14 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(len(lines), 3)
         self.assertIn("Model", lines[0])
         self.assertIn("Solved", lines[0])
+        self.assertIn("Missing ANSWER", lines[0])
         self.assertIn("Rate-limited", lines[0])
         self.assertIn("baseline", lines[2])
         self.assertIn("test-model", lines[2])
         self.assertIn("2026-12-29", lines[2])
         self.assertEqual(
             lines[2],
-            "| baseline | test-model | 2026-12-29 | 4 | 50.0% | 120 | 2 | 1 | 1000 | 1 |",
+            "| baseline | test-model | 2026-12-29 | 4 | 50.0% | 120 | 2 | 1 | 1000 | 1 | 1 |",
         )
 
     def test_table_with_two_results_has_one_row_per_result(self):
@@ -106,10 +118,10 @@ class ReportTest(unittest.TestCase):
         lines = table.splitlines()
         self.assertEqual(len(lines), 4)
         self.assertEqual(
-            lines[2], "| baseline | test-model | 2026-12-29 | 1 | 100.0% | 100 | 1 | 0 | 100 | 0 |"
+            lines[2], "| baseline | test-model | 2026-12-29 | 1 | 100.0% | 100 | 1 | 0 | 100 | 0 | 0 |"
         )
         self.assertEqual(
-            lines[3], "| tools | other-model | 2026-12-30 | 2 | 50.0% | 20 | 1 | 2 | 300 | 0 |"
+            lines[3], "| tools | other-model | 2026-12-30 | 2 | 50.0% | 20 | 1 | 2 | 300 | 0 | 0 |"
         )
 
     def test_cli_prints_table_and_updates_readme_between_markers(self):
@@ -146,8 +158,8 @@ class ReportTest(unittest.TestCase):
             captured = io.StringIO()
             with contextlib.redirect_stdout(captured):
                 self.assertEqual(report.main([str(first), str(second)]), 0)
-            self.assertIn("| baseline | test-model | 2026-12-29 | 2 | 100.0% | 180 | 3 | 2 | 2000 | 0 |", captured.getvalue())
-            self.assertIn("| tools | other | 2026-12-30 | 1 | 100.0% | 15 | 1 | 1 | 100 | 0 |", captured.getvalue())
+            self.assertIn("| baseline | test-model | 2026-12-29 | 2 | 100.0% | 180 | 3 | 2 | 2000 | 0 | 0 |", captured.getvalue())
+            self.assertIn("| tools | other | 2026-12-30 | 1 | 100.0% | 15 | 1 | 1 | 100 | 0 | 0 |", captured.getvalue())
 
             readme = Path(folder) / "README.md"
             readme.write_text(
@@ -168,7 +180,7 @@ class ReportTest(unittest.TestCase):
             self.assertNotIn("old table", text)
             self.assertIn(report.START_MARKER, text)
             self.assertIn(report.END_MARKER, text)
-            self.assertIn("| baseline | test-model | 2026-12-29 | 2 | 100.0% | 180 | 3 | 2 | 2000 | 0 |", text)
+            self.assertIn("| baseline | test-model | 2026-12-29 | 2 | 100.0% | 180 | 3 | 2 | 2000 | 0 | 0 |", text)
 
             missing = Path(folder) / "missing-markers.md"
             missing.write_text("# No markers\n", encoding="utf-8")
