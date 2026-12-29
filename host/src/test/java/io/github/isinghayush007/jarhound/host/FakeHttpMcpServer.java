@@ -8,6 +8,8 @@ import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -58,9 +60,14 @@ final class FakeHttpMcpServer implements AutoCloseable {
         }
     }
 
+    record CompletionRequest(String type, String reference, String argument, String value, Map<String, String> context) {
+    }
+
     private final List<Tool> tools;
     private final String instructions;
     private final boolean withContent;
+    private final boolean withCompletions;
+    private final List<CompletionRequest> completionRequests = Collections.synchronizedList(new ArrayList<>());
     private final int port;
     private HttpServer server;
     private ExecutorService executor;
@@ -71,15 +78,21 @@ final class FakeHttpMcpServer implements AutoCloseable {
     private volatile boolean drop;
     private volatile long delayMs;
     private volatile long firstRequestAt;
+    private volatile List<String> completionValues;
 
     FakeHttpMcpServer(List<Tool> tools, String instructions) {
-        this(tools, instructions, false);
+        this(tools, instructions, false, false);
     }
 
     FakeHttpMcpServer(List<Tool> tools, String instructions, boolean withContent) {
+        this(tools, instructions, withContent, false);
+    }
+
+    FakeHttpMcpServer(List<Tool> tools, String instructions, boolean withContent, boolean withCompletions) {
         this.tools = List.copyOf(tools);
         this.instructions = instructions;
         this.withContent = withContent;
+        this.withCompletions = withCompletions;
         try {
             HttpServer created = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             this.port = created.getAddress().getPort();
@@ -115,6 +128,16 @@ final class FakeHttpMcpServer implements AutoCloseable {
         this.rawBody = null;
         this.drop = false;
         this.delayMs = millis;
+    }
+
+    void answerCompletionsWith(List<String> values) {
+        this.completionValues = List.copyOf(values);
+    }
+
+    List<CompletionRequest> completionRequests() {
+        synchronized (completionRequests) {
+            return List.copyOf(completionRequests);
+        }
     }
 
     synchronized void stop() {
@@ -190,6 +213,7 @@ final class FakeHttpMcpServer implements AutoCloseable {
                 case "resources/list" -> sendResult(exchange, id, resourcesResult());
                 case "resources/templates/list" -> sendResult(exchange, id, templatesResult());
                 case "resources/read" -> readResource(exchange, request, id);
+                case "completion/complete" -> complete(exchange, request, id);
                 default -> sendError(exchange, id, -32601, "Method not found");
             }
         } catch (IOException | RuntimeException ignored) {
@@ -222,9 +246,12 @@ final class FakeHttpMcpServer implements AutoCloseable {
         result.put("supportedVersions", List.of("2026-07-28"));
         Map<String, Object> capabilities = new LinkedHashMap<>();
         capabilities.put("tools", Map.of());
-        if (withContent) {
+        if (withContent || withCompletions) {
             capabilities.put("prompts", Map.of());
             capabilities.put("resources", Map.of());
+        }
+        if (withCompletions) {
+            capabilities.put("completions", Map.of());
         }
         result.put("capabilities", capabilities);
         if (instructions != null) {
@@ -236,6 +263,7 @@ final class FakeHttpMcpServer implements AutoCloseable {
     }
 
     private Map<String, Object> promptsResult() {
+        List<Map<String, Object>> prompts = new ArrayList<>();
         Map<String, Object> prompt = new LinkedHashMap<>();
         prompt.put("name", "advisory_prompt");
         prompt.put("description", "HTTP prompt.");
@@ -243,7 +271,17 @@ final class FakeHttpMcpServer implements AutoCloseable {
                 "name", "package",
                 "description", "The package to check.",
                 "required", true)));
-        return Map.of("prompts", List.of(prompt), "ttlMs", 0, "cacheScope", "private");
+        prompts.add(prompt);
+        if (withCompletions) {
+            Map<String, Object> multi = new LinkedHashMap<>();
+            multi.put("name", "multi_prompt");
+            multi.put("description", "HTTP prompt with two arguments.");
+            multi.put("arguments", List.of(
+                    Map.of("name", "first", "description", "First.", "required", true),
+                    Map.of("name", "second", "description", "Second.", "required", true)));
+            prompts.add(multi);
+        }
+        return Map.of("prompts", prompts, "ttlMs", 0, "cacheScope", "private");
     }
 
     private void getPrompt(HttpExchange exchange, JsonNode request, JsonNode id) throws IOException {
@@ -272,12 +310,61 @@ final class FakeHttpMcpServer implements AutoCloseable {
     }
 
     private Map<String, Object> templatesResult() {
+        List<Map<String, Object>> templates = new ArrayList<>();
         Map<String, Object> template = new LinkedHashMap<>();
         template.put("uriTemplate", "advisory://item/{id}");
         template.put("name", "item");
         template.put("description", "HTTP item.");
         template.put("mimeType", "text/plain");
-        return Map.of("resourceTemplates", List.of(template), "ttlMs", 0, "cacheScope", "private");
+        templates.add(template);
+        if (withCompletions) {
+            Map<String, Object> packageTemplate = new LinkedHashMap<>();
+            packageTemplate.put("uriTemplate", "advisory://package/{group}/{version}");
+            packageTemplate.put("name", "package");
+            packageTemplate.put("description", "HTTP package.");
+            packageTemplate.put("mimeType", "text/plain");
+            templates.add(packageTemplate);
+        }
+        return Map.of("resourceTemplates", templates, "ttlMs", 0, "cacheScope", "private");
+    }
+
+    private void complete(HttpExchange exchange, JsonNode request, JsonNode id) throws IOException {
+        JsonNode params = request.path("params");
+        JsonNode ref = params.path("ref");
+        String type = ref.path("type").stringValue();
+        String reference = "ref/prompt".equals(type) ? ref.path("name").stringValue() : ref.path("uri").stringValue();
+        String argument = params.path("argument").path("name").stringValue();
+        String value = params.path("argument").path("value").stringValue();
+        Map<String, String> context = new LinkedHashMap<>();
+        JsonNode contextNode = params.path("context").path("arguments");
+        if (contextNode.isObject()) {
+            contextNode.properties().forEach(entry -> context.put(entry.getKey(), entry.getValue().stringValue()));
+        }
+        completionRequests.add(new CompletionRequest(type, reference, argument, value, Map.copyOf(context)));
+        List<String> values = completionValues;
+        if (values == null) {
+            values = defaultCompletionValues(type, reference, argument, value);
+        }
+        sendResult(exchange, id, Map.of(
+                "completion", Map.of("values", values, "total", values.size(), "hasMore", false)));
+    }
+
+    private static List<String> defaultCompletionValues(String type, String reference, String argument, String value) {
+        if ("ref/prompt".equals(type)) {
+            if ("multi_prompt".equals(reference)) {
+                if ("first".equals(argument)) {
+                    return List.of(value + "-alpha", value + "-beta");
+                }
+                if ("second".equals(argument)) {
+                    return List.of(value + "-done");
+                }
+            }
+            return List.of(value + "-one");
+        }
+        if (reference.contains("{version}")) {
+            return List.of(value + "-v1", value + "-v2");
+        }
+        return List.of(value + "-one", value + "-two");
     }
 
     private void readResource(HttpExchange exchange, JsonNode request, JsonNode id) throws IOException {

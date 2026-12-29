@@ -23,6 +23,10 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -4971,4 +4975,223 @@ class HostCliTest {
                 .contains("approvals=\"0\"")
                 .doesNotContain("downstream-workspace-");
     }
+    @Test
+    void ctrlCStopsLlmRequestAndNextQuestionWorks() throws Exception {
+        Path log = Path.of("jarhound.log");
+        long logOffset = Files.exists(log) ? Files.size(log) : 0;
+        Path pidFile = workDir.resolve("interrupt-llm.pid");
+        Map<String, String> props = propsWithServer(
+                mockProps(), fakeServerCommand("normal", pidFile.toString()), List.of("echo"));
+        try (FakeLlm llmServer = new FakeLlm(
+                        n -> n == 0 ? chatAnswer("Late answer.", 1, 1, null) : chatAnswer("Second answer.", 1, 1, null),
+                        true);
+                AutoCloseable ignored = setProperties(llmProps(props, llmServer))) {
+            PipedOutputStream input = new PipedOutputStream();
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            org.jline.terminal.Terminal jline = TerminalBuilder.builder()
+                    .streams(new PipedInputStream(input, 65536), output)
+                    .type("dumb")
+                    .build();
+            Terminal terminal = new Terminal(jline, null);
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                Future<Integer> exit = executor.submit(() -> HostApplication.run(new String[0], terminal));
+                writeLine(input, "First?");
+                assertThat(llmServer.awaitFirst()).isTrue();
+                jline.raise(org.jline.terminal.Terminal.Signal.INT);
+                awaitQuestionLogLines(log, logOffset, 1);
+                llmServer.releaseFirst();
+                writeLine(input, "Second?");
+                awaitQuestionLogLines(log, logOffset, 2);
+                long serverPid = readPid(pidFile);
+                assertThat(isAlive(serverPid)).isTrue();
+                writeLine(input, "exit");
+                assertThat(exit.get(15, TimeUnit.SECONDS)).isZero();
+                awaitDead(serverPid);
+            } finally {
+                llmServer.releaseFirst();
+                terminal.close();
+                executor.shutdownNow();
+            }
+            List<String> lines = questionLogLines(log, logOffset);
+            assertThat(lines).hasSize(2);
+            assertThat(lines.get(0)).contains("status=\"Stopped\"");
+            assertThat(lines.get(1)).contains("status=\"Success\"");
+            assertThat(output.toString(StandardCharsets.UTF_8))
+                    .contains("Second answer.")
+                    .doesNotContain("Late answer.");
+        }
+    }
+
+    @Test
+    void ctrlCStopsToolCallAndNextQuestionWorks() throws Exception {
+        Path log = Path.of("jarhound.log");
+        long logOffset = Files.exists(log) ? Files.size(log) : 0;
+        Path pidFile = workDir.resolve("interrupt-tool.pid");
+        Path timingFile = workDir.resolve("interrupt-tool.timing");
+        Map<String, String> props = propsWithServer(
+                mockProps(),
+                fakeServerCommand("normal", pidFile.toString(), timingFile.toString()),
+                List.of("slow"));
+        String calls = toolCallsAnswer(
+                "[" + functionCall("c1", "workspace__slow", jsonString("{\"id\":\"a\"}")) + "]", 10, 2);
+        try (FakeLlm llmServer = new FakeLlm(
+                        n -> n == 0 ? calls : chatAnswer("Second answer.", 20, 3, null), false);
+                AutoCloseable ignored = setProperties(llmProps(props, llmServer))) {
+            PipedOutputStream input = new PipedOutputStream();
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            org.jline.terminal.Terminal jline = TerminalBuilder.builder()
+                    .streams(new PipedInputStream(input, 65536), output)
+                    .type("dumb")
+                    .build();
+            Terminal terminal = new Terminal(jline, null);
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                Future<Integer> exit = executor.submit(() -> HostApplication.run(new String[0], terminal));
+                writeLine(input, "Run slow");
+                awaitFileContains(timingFile, "start a");
+                jline.raise(org.jline.terminal.Terminal.Signal.INT);
+                awaitQuestionLogLines(log, logOffset, 1);
+                writeLine(input, "Second?");
+                awaitQuestionLogLines(log, logOffset, 2);
+                long serverPid = readPid(pidFile);
+                assertThat(isAlive(serverPid)).isTrue();
+                writeLine(input, "exit");
+                assertThat(exit.get(15, TimeUnit.SECONDS)).isZero();
+                awaitDead(serverPid);
+            } finally {
+                terminal.close();
+                executor.shutdownNow();
+            }
+            List<String> lines = questionLogLines(log, logOffset);
+            assertThat(lines).hasSize(2);
+            assertThat(lines.get(0)).contains("status=\"Stopped\"");
+            assertThat(lines.get(1)).contains("status=\"Success\"");
+            assertThat(output.toString(StandardCharsets.UTF_8)).contains("Second answer.");
+        }
+    }
+
+    private static Map<String, String> llmProps(Map<String, String> base, FakeLlm llmServer) {
+        Map<String, String> props = new HashMap<>(base);
+        props.put("jarhound.llm.base-url", llmServer.baseUrl());
+        return props;
+    }
+
+    private static final class FakeLlm implements AutoCloseable {
+        private final HttpServer server;
+        private final CountDownLatch firstArrived = new CountDownLatch(1);
+        private final CountDownLatch releaseFirst = new CountDownLatch(1);
+        private final AtomicInteger requests = new AtomicInteger();
+        private final boolean holdFirst;
+        private final IntFunction<String> answerFor;
+
+        FakeLlm(IntFunction<String> answerFor, boolean holdFirst) throws IOException {
+            this.answerFor = answerFor;
+            this.holdFirst = holdFirst;
+            server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+            server.createContext("/v1/chat/completions", exchange -> {
+                try (InputStream body = exchange.getRequestBody()) {
+                    body.readAllBytes();
+                }
+                int number = requests.getAndIncrement();
+                if (holdFirst && number == 0) {
+                    firstArrived.countDown();
+                    try {
+                        releaseFirst.await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                byte[] bytes = answerFor.apply(number).getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, bytes.length);
+                try (OutputStream body = exchange.getResponseBody()) {
+                    body.write(bytes);
+                }
+            });
+            server.start();
+        }
+
+        String baseUrl() {
+            return "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
+        }
+
+        boolean awaitFirst() throws InterruptedException {
+            return firstArrived.await(15, TimeUnit.SECONDS);
+        }
+
+        void releaseFirst() {
+            releaseFirst.countDown();
+        }
+
+        @Override
+        public void close() {
+            releaseFirst.countDown();
+            server.stop(0);
+        }
+    }
+
+    private static AutoCloseable setProperties(Map<String, String> props) {
+        Map<String, String> previous = new HashMap<>();
+        for (Map.Entry<String, String> entry : props.entrySet()) {
+            previous.put(entry.getKey(), System.getProperty(entry.getKey()));
+            System.setProperty(entry.getKey(), entry.getValue());
+        }
+        return () -> previous.forEach((key, value) -> {
+            if (value == null) {
+                System.clearProperty(key);
+            } else {
+                System.setProperty(key, value);
+            }
+        });
+    }
+
+    private static void writeLine(PipedOutputStream input, String line) throws IOException {
+        input.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+        input.flush();
+    }
+
+
+    private static void awaitQuestionLogLines(Path log, long offset, int count) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        while (questionLogLines(log, offset).size() < count) {
+            if (System.nanoTime() > deadline) {
+                throw new AssertionError(
+                        "Expected " + count + " question diagnostics, saw " + questionLogLines(log, offset));
+            }
+            Thread.sleep(20);
+        }
+    }
+
+    private static List<String> questionLogLines(Path log, long offset) {
+        if (!Files.exists(log)) {
+            return List.of();
+        }
+        try {
+            byte[] bytes = Files.readAllBytes(log);
+            if (offset >= bytes.length) {
+                return List.of();
+            }
+            String text = new String(bytes, (int) offset, bytes.length - (int) offset, StandardCharsets.UTF_8);
+            return text.lines()
+                    .filter(line -> line.contains("DiagnosticLogger - diagnostics"))
+                    .map(line -> line.substring(line.indexOf("diagnostics")))
+                    .filter(line -> !line.contains("phase=\"startup\""))
+                    .toList();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static void awaitFileContains(Path file, String text) throws InterruptedException, IOException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!Files.exists(file) || !Files.readString(file).contains(text)) {
+            if (System.nanoTime() > deadline) {
+                throw new AssertionError(file + " did not contain " + text);
+            }
+            Thread.sleep(20);
+        }
+    }
+
 }
