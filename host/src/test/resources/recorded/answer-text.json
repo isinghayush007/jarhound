@@ -1,0 +1,26 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "content": "Log4Shell is a critical zero-day vulnerability in the widely used Apache Log4j Java logging library that allowed remote attackers to execute arbitrary code and take full control of affected servers by tricking them into logging a malicious string.",
+        "extra_content": {
+          "google": {
+            "thought_signature": "c2lnbmF0dXJl"
+          }
+        },
+        "role": "assistant"
+      }
+    }
+  ],
+  "created": 1798554831,
+  "id": "chatcmpl-recorded",
+  "model": "gemini-3.5-flash-lite",
+  "object": "chat.completion",
+  "usage": {
+    "completion_tokens": 46,
+    "prompt_tokens": 11,
+    "total_tokens": 57
+  }
+}
