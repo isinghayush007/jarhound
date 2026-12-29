@@ -34,7 +34,7 @@ public final class DownstreamCall implements AutoCloseable {
 
     long endMillis(long now) {
         long end = endMillis.get();
-        return end == RUNNING ? now : end;
+        return end == RUNNING ? now : Math.min(end, now);
     }
 
     String error() {

@@ -102,7 +102,42 @@ class DiagnosticContextTest {
                 .containsEntry("status", "Failure")
                 .containsEntry("error",
                         "GET https://api.example.com/v1/things Authorization: Bearer [redacted] "
-                                + "api_key = [redacted]");
+                                + "api_key = \"[redacted]\"");
+    }
+
+    @Test
+    void redactsApiKeysInJsonAndHeaderForms() {
+        context.fail(new RuntimeException(
+                "{\"apiKey\":\"sk-live-SECRET123\"} "
+                        + "{\"api_key\": \"sk-live-SECRET456\"} api_key=plainSECRET"));
+
+        assertThat(context.snapshot().get("error"))
+                .isEqualTo("{\"apiKey\":\"[redacted]\"} "
+                        + "{\"api_key\": \"[redacted]\"} api_key=[redacted]")
+                .doesNotContain("SECRET");
+    }
+
+    @Test
+    void stripsQueryStringsFromRelativeRequestTargets() {
+        context.fail(new RuntimeException("GET /v1/things?token=SECRET123 failed"));
+
+        assertThat(context.snapshot().get("error"))
+                .isEqualTo("GET /v1/things failed")
+                .doesNotContain("SECRET123");
+    }
+
+    @Test
+    void snapshotDoesNotCountTimeAfterItsInstant() {
+        DownstreamCall call = context.downstreamCall("cache");
+        clock.advance(150);
+        call.close();
+        clock.set(100);
+
+        assertThat(context.snapshot())
+                .containsEntry("total-latency-ms", "100")
+                .containsEntry("downstream-latency-ms", "100")
+                .containsEntry("downstream-cache-total-ms", "100")
+                .containsEntry("downstream-cache-max-ms", "100");
     }
 
     @Test
@@ -158,6 +193,10 @@ class DiagnosticContextTest {
 
         void advance(long amount) {
             millis += amount;
+        }
+
+        void set(long value) {
+            millis = value;
         }
 
         @Override
