@@ -215,6 +215,25 @@ class RunnerTest(SandboxTestCase):
         self.assertEqual(done["error"]["type"], "SyntaxError")
         self.assertEqual(done["error"]["line"], 2)
 
+    def test_syntax_error_after_start_reports_program_line(self):
+        for code in ("x = 1\nexec('1+')\n", "x = 1\nraise SyntaxError('custom')\n"):
+            with self.subTest(code=code):
+                done, _ = self.sandbox().run_program(code)
+                self.assertEqual(done["error"]["type"], "SyntaxError")
+                self.assertEqual(done["error"]["line"], 2)
+
+    def test_exception_with_broken_str_still_sends_done(self):
+        code = (
+            "print('before')\n"
+            "class E(Exception):\n"
+            "    def __str__(self):\n"
+            "        raise RuntimeError('nope')\n"
+            "raise E()\n"
+        )
+        done, _ = self.sandbox().run_program(code)
+        self.assertEqual(done["output"], "before\n")
+        self.assertEqual(done["error"], {"type": "E", "message": "E", "line": 5})
+
     def test_positional_argument_is_type_error(self):
         code = (
             "try:\n"

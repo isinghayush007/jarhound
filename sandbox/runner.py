@@ -228,9 +228,23 @@ def _program_line(tb):
 
 
 def _error(exc, line=None):
-    if isinstance(exc, SyntaxError):
-        return {"type": type(exc).__name__, "message": exc.msg or str(exc), "line": exc.lineno}
-    return {"type": type(exc).__name__, "message": str(exc) or type(exc).__name__, "line": line}
+    """Build the done.error object; never let the exception's own methods escape."""
+    name = type(exc).__name__
+    nested_line = None
+    message = ""
+    try:
+        if isinstance(exc, SyntaxError):
+            nested_line = exc.lineno
+            message = exc.msg or str(exc)
+        else:
+            message = str(exc)
+    except Exception:
+        message = ""
+    if line is None:
+        line = nested_line
+    if not isinstance(message, str) or not message:
+        message = name
+    return {"type": name, "message": message, "line": line if isinstance(line, int) else None}
 
 
 def _run_program(runner, code, namespaces):
