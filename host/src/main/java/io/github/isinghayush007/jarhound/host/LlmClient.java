@@ -68,8 +68,8 @@ final class LlmClient {
      * Returns the raw assistant message unchanged and marks the downstream call failed when the
      * body is unusable.
      */
-    Completion complete(List<JsonNode> messages, DiagnosticContext diagnostics) {
-        String requestBody = requestBody(messages);
+    Completion complete(List<JsonNode> messages, JsonNode tools, DiagnosticContext diagnostics) {
+        String requestBody = requestBody(messages, tools);
         for (int attempt = 1; ; attempt++) {
             RawResponse response = null;
             String transportError = null;
@@ -172,19 +172,24 @@ final class LlmClient {
                 : usage.path("completion_tokens").longValue(0);
         JsonNode content = message.path("content");
         String text = content.isString() && !content.stringValue().isBlank() ? content.stringValue() : null;
+        JsonNode toolCalls = message.path("tool_calls");
+        boolean hasToolCalls = toolCalls.isArray() && !toolCalls.isEmpty();
         if ("length".equals(finishReason)) {
             call.fail("Answer cut off by token limit");
-        } else if (text == null) {
+        } else if (text == null && !hasToolCalls) {
             call.fail("No answer text");
         }
         return new Completion(message, text, finishReason, inputTokens, outputTokens);
     }
 
-    private String requestBody(List<JsonNode> messages) {
+    private String requestBody(List<JsonNode> messages, JsonNode tools) {
         ObjectNode request = JSON.createObjectNode();
         request.put("model", model);
         ArrayNode array = request.putArray("messages");
         messages.forEach(array::add);
+        if (tools != null && tools.isArray() && !tools.isEmpty()) {
+            request.set("tools", tools);
+        }
         return JSON.writeValueAsString(request);
     }
 

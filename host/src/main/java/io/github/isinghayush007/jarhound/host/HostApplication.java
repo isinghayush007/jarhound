@@ -5,7 +5,9 @@ import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticLogger;
 import java.io.InputStream;
 import java.io.PrintStream;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.springframework.boot.Banner;
+import org.springframework.boot.SpringApplication;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
@@ -45,34 +47,85 @@ public class HostApplication {
                     + LlmErrors.oneLine(LlmErrors.redactedRootCause(e, config.llm().apiKey())));
             return 1;
         }
-        Conversation conversation = new Conversation(client, config.llm().model());
+        DiagnosticContext startupDiagnostics = new DiagnosticContext();
+        startupDiagnostics.add("phase", "startup");
+        ServerConnections servers = new ServerConnections();
+        Object startupLogLock = new Object();
+        AtomicBoolean startupLogged = new AtomicBoolean();
+        AtomicBoolean shuttingDown = new AtomicBoolean();
+        Runnable logStartup = () -> {
+            synchronized (startupLogLock) {
+                if (!shuttingDown.get() && startupLogged.compareAndSet(false, true)) {
+                    DIAGNOSTICS.log(startupDiagnostics);
+                }
+            }
+        };
+        // Spring's shutdown handlers run in reverse order, so this runs before Spring stops logging.
+        Runnable shutdown = () -> {
+            synchronized (startupLogLock) {
+                shuttingDown.set(true);
+            }
+            servers.close();
+            synchronized (startupLogLock) {
+                if (startupLogged.compareAndSet(false, true)) {
+                    DIAGNOSTICS.log(startupDiagnostics);
+                }
+            }
+        };
+        SpringApplication.getShutdownHandlers().add(shutdown);
+        try {
+            servers.connect(config, terminal, startupDiagnostics);
+        } finally {
+            logStartup.run();
+        }
+        if (servers.isClosed()) {
+            return 1;
+        }
         String apiKey = config.llm().apiKey();
 
-        if (args.length > 0) {
-            String question = String.join(" ", args);
-            if (question.isBlank()) {
-                terminal.status("No question given.");
-                return 1;
+        try {
+            ToolCalls tools = new ToolCalls(servers, terminal);
+            Conversation conversation = new Conversation(
+                    client,
+                    config.llm().model(),
+                    tools,
+                    Conversation.systemPrompt(servers.instructions()),
+                    config.maxRounds(),
+                    config.maxTokensPerQuestion());
+            if (args.length > 0) {
+                String question = String.join(" ", args);
+                if (question.isBlank()) {
+                    terminal.status("No question given.");
+                    return 1;
+                }
+                return ask(question, conversation, terminal, apiKey) ? 0 : 1;
             }
-            return ask(question, conversation, terminal, apiKey) ? 0 : 1;
-        }
 
-        boolean asked = false;
-        boolean answered = false;
-        while (true) {
-            Optional<String> question;
+            boolean asked = false;
+            boolean answered = false;
+            while (true) {
+                Optional<String> question;
+                try {
+                    question = terminal.nextQuestion();
+                } catch (RuntimeException e) {
+                    terminal.status("Could not read input: "
+                            + LlmErrors.oneLine(LlmErrors.redactedRootCause(e, apiKey)));
+                    return 1;
+                }
+                if (question.isEmpty()) {
+                    return asked && !answered ? 1 : 0;
+                }
+                asked = true;
+                if (ask(question.get(), conversation, terminal, apiKey)) {
+                    answered = true;
+                }
+            }
+        } finally {
+            servers.close();
             try {
-                question = terminal.nextQuestion();
-            } catch (RuntimeException e) {
-                terminal.status("Could not read input: " + LlmErrors.oneLine(LlmErrors.redactedRootCause(e, apiKey)));
-                return 1;
-            }
-            if (question.isEmpty()) {
-                return asked && !answered ? 1 : 0;
-            }
-            asked = true;
-            if (ask(question.get(), conversation, terminal, apiKey)) {
-                answered = true;
+                SpringApplication.getShutdownHandlers().remove(shutdown);
+            } catch (IllegalStateException ignored) {
+                // The JVM is already shutting down; the handler is running or will run close().
             }
         }
     }

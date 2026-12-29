@@ -203,6 +203,30 @@ class DiagnosticContextTest {
     }
 
     @Test
+    void failedDownstreamCallMakesSuccessPartial() {
+        DownstreamCall call = context.downstreamCall("search");
+        call.fail("boom");
+        call.close();
+
+        assertThat(context.snapshot())
+                .containsEntry("status", "Partial Success")
+                .containsEntry("downstream-search-failures", "1")
+                .doesNotContainKey("error");
+    }
+
+    @Test
+    void failedDownstreamCallKeepsFailure() {
+        context.fail(new IllegalStateException("question failed"));
+        DownstreamCall call = context.downstreamCall("search");
+        call.fail("boom");
+        call.close();
+
+        assertThat(context.snapshot())
+                .containsEntry("status", "Failure")
+                .containsEntry("error", "question failed");
+    }
+
+    @Test
     void addIgnoresNullValues() {
         context.add("present", "yes");
         context.add("absent", null);

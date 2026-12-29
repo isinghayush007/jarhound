@@ -2,12 +2,14 @@ package io.github.isinghayush007.jarhound.host;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 class HostConfigTest {
 
     private static HostConfig config(String baseUrl, String apiKey) {
-        return new HostConfig(new HostConfig.Llm(baseUrl, apiKey, "model", 1000));
+        return new HostConfig(
+                new HostConfig.Llm(baseUrl, apiKey, "model", 1000), Map.of(), 1000, 10, 200000);
     }
 
     @Test
