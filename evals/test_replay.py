@@ -217,6 +217,11 @@ class ReplayTest(unittest.TestCase):
         self.assertIn(b"UNRECORDED", body)
         line = replayer.stderr.readline()
         self.assertIn("UNRECORDED GET /v1/vulns/OSV-UNKNOWN", line)
+        status, body = http("GET", replay_url + "/_jarhound/status")
+        self.assertEqual(status, 200)
+        unrecorded = json.loads(body)["unrecorded"]
+        self.assertEqual(len(unrecorded), 1)
+        self.assertIn("UNRECORDED GET /v1/vulns/OSV-UNKNOWN", unrecorded[0])
 
     def test_chunked_request_bodies_are_read_and_matched(self):
         recorder, record_url = start_replay(

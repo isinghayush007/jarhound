@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -161,19 +162,20 @@ class ReplayServer:
             stop_process(self.process)
             raise
         self.url = line.strip()
-        self.lines = []
-        self.lock = threading.Lock()
-        self.reader = threading.Thread(target=self._read_stderr, daemon=True)
+        self.reader = threading.Thread(target=self._drain_stderr, daemon=True)
         self.reader.start()
 
-    def _read_stderr(self):
-        for line in self.process.stderr:
-            with self.lock:
-                self.lines.append(line.rstrip("\n"))
+    def _drain_stderr(self):
+        for _ in self.process.stderr:
+            pass
 
     def unrecorded(self):
-        with self.lock:
-            return [line for line in self.lines if line.startswith("UNRECORDED")]
+        """Asks the replay server synchronously which requests it could not answer."""
+        try:
+            with urllib.request.urlopen(self.url + "/_jarhound/status", timeout=5) as response:
+                return json.loads(response.read().decode("utf-8"))["unrecorded"]
+        except (OSError, ValueError) as error:
+            raise EvalError(f"Could not ask the replay server about unrecorded requests: {error}")
 
     def stop(self):
         stop_process(self.process)
@@ -186,6 +188,15 @@ class ReplayServer:
                 pass
 
 
+def advisory_environment(replay_url):
+    """The advisory server's three source addresses, all pointing at the replay server."""
+    return {
+        "JARHOUND_ADVISORY_OSV_URL": f"{replay_url}/v1/query",
+        "JARHOUND_ADVISORY_OSV_BATCH_URL": f"{replay_url}/v1/querybatch",
+        "JARHOUND_ADVISORY_DEPS_DEV_URL": f"{replay_url}/v3/systems/maven/packages",
+    }
+
+
 class AdvisoryServer:
     """Starts the advisory server on a free port and points it at the replay server."""
 
@@ -193,9 +204,7 @@ class AdvisoryServer:
         port = free_port()
         environment = os.environ.copy()
         environment["SERVER_PORT"] = str(port)
-        environment["JARHOUND_ADVISORY_OSV_URL"] = f"{replay_url}/v1/query"
-        environment["JARHOUND_ADVISORY_DEPS_DEV_URL"] = f"{replay_url}/v3/systems/maven/packages"
-        environment["JARHOUND_ADVISORY_OSV_BATCH_URL"] = f"{replay_url}/v1/querybatch"
+        environment.update(advisory_environment(replay_url))
 
         descriptor, log_name = tempfile.mkstemp(prefix="jarhound-advisory-", suffix=".log")
         os.close(descriptor)
@@ -262,15 +271,18 @@ def run_host(command, question, environment, timeout):
     """Runs one question in a fresh temporary folder and returns what the host produced."""
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="jarhound-eval-") as folder:
-        process = subprocess.Popen(
-            command + [question],
-            cwd=folder,
-            env=environment,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-        )
+        try:
+            process = subprocess.Popen(
+                command + [question],
+                cwd=folder,
+                env=environment,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            )
+        except OSError as error:
+            raise EvalError(f"Could not start the host command: {error}")
         timed_out = False
         try:
             stdout, stderr = process.communicate(timeout=timeout)
@@ -348,14 +360,29 @@ class ResultsLog:
     def __init__(self, path):
         self.path = Path(path)
         self.records = []
-        if self.path.exists():
-            for number, line in enumerate(self.path.read_text(encoding="utf-8").splitlines(), 1):
-                if not line.strip():
-                    continue
-                try:
-                    self.records.append(json.loads(line))
-                except json.JSONDecodeError as error:
-                    raise EvalError(f"{self.path}:{number}: not valid JSON: {error}")
+        self.needs_newline = False
+        if not self.path.exists():
+            return
+        raw_lines = self.path.read_text(encoding="utf-8").splitlines(keepends=True)
+        valid_lines = []
+        for number, raw in enumerate(raw_lines, 1):
+            line = raw.rstrip("\r\n")
+            if not line.strip():
+                valid_lines.append(raw)
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError as error:
+                if all(not rest.strip() for rest in raw_lines[number:]):
+                    # A hard kill can leave a partial last line; drop it so appending stays valid.
+                    self.path.write_text("".join(valid_lines), encoding="utf-8")
+                    break
+                raise EvalError(f"{self.path}:{number}: not valid JSON: {error}")
+            self.records.append(record)
+            valid_lines.append(raw)
+        else:
+            if raw_lines and not raw_lines[-1].endswith(("\n", "\r")):
+                self.needs_newline = True
 
     def completed(self):
         return {
@@ -377,9 +404,11 @@ class ResultsLog:
     def append(self, record):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a", encoding="utf-8") as file:
-            file.write(json.dumps(record, ensure_ascii=False) + "\n")
+            prefix = "\n" if self.needs_newline else ""
+            file.write(prefix + json.dumps(record, ensure_ascii=False) + "\n")
             file.flush()
             os.fsync(file.fileno())
+        self.needs_newline = False
         self.records.append(record)
 
 

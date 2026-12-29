@@ -389,6 +389,52 @@ class RunEvalsTest(unittest.TestCase):
         self.assertEqual(summary["solved"], 1)
         self.assertEqual(summary["tokens"], 120)
 
+    def test_missing_host_command_fails_cleanly_without_a_traceback(self):
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(RUN_EVALS),
+                "--host",
+                "/nonexistent/jarhound-host",
+                "--results-dir",
+                str(self.results_dir),
+                "--tasks",
+                TASK_ID,
+                "--runs",
+                "1",
+                "--name",
+                "nohost",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Could not start the host command", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_resume_drops_a_torn_last_line_and_rejects_a_broken_middle_line(self):
+        self.write_behaviours([{"kind": "answer", "answer": RIGHT_ANSWER}])
+        first = self.run_evals(["--tasks", TASK_ID, "--runs", "1", "--name", "torn"], timeout=30)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        path = self.results_dir / "torn.jsonl"
+        good_line = path.read_text(encoding="utf-8").splitlines()[0]
+        path.write_text(good_line + "\n" + '{"name": "torn", "task": "no-tool', encoding="utf-8")
+
+        resumed = self.run_evals(["--tasks", TASK_ID, "--runs", "2", "--name", "torn"], timeout=30)
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        records = self.records("torn")
+        self.assertEqual([record["run"] for record in records], [1, 2])
+        self.assertTrue(all(record["outcome"] == "solved" for record in records))
+        self.assertEqual(len(path.read_text(encoding="utf-8").splitlines()), 2)
+
+        broken = self.results_dir / "broken.jsonl"
+        broken.write_text(good_line + "\nnot json\n" + good_line + "\n", encoding="utf-8")
+        failed = self.run_evals(["--tasks", TASK_ID, "--runs", "1", "--name", "broken"], timeout=30)
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn("not valid JSON", failed.stderr)
+        self.assertNotIn("Traceback", failed.stderr)
+
     def test_unknown_task_id_fails_cleanly(self):
         self.write_behaviours([{"kind": "answer", "answer": RIGHT_ANSWER}])
         result = self.run_evals(["--tasks", "does-not-exist", "--runs", "1", "--name", "bad"])

@@ -241,7 +241,11 @@ reads the `diagnostics` line from `jarhound.log`. Every finished run is appended
 options: `--tasks a,b`, `--model`, `--set KEY=VALUE` (environment for the host), `--pause`
 (seconds between runs), `--timeout` (seconds per run, default 180) and `--record`. The runner
 starts the replay server and the advisory server on free ports when a selected question needs
-them, and stops them at the end and on Ctrl-C.
+them, and stops them at the end and on Ctrl-C. It sets `JARHOUND_WORKSPACE` to the repository's
+`samples` folder and, when the advisory server is running, `JARHOUND_ADVISORY_URL` to its MCP
+endpoint for the host; these names must match the host configuration, and `--set` overrides
+them. The advisory server gets `JARHOUND_ADVISORY_OSV_URL`,
+`JARHOUND_ADVISORY_OSV_BATCH_URL` and `JARHOUND_ADVISORY_DEPS_DEV_URL`.
 
 ### Recorded answers
 
@@ -274,9 +278,9 @@ runs that wrote a diagnostics line. `--update-readme` replaces the table between
   advisory published after the answers were recorded.
 - Tokens are what the provider reported as input plus output tokens; there is no cost estimate
   and no measure of answer quality beyond the rules.
-- Time is wall-clock time of one host process on one machine, including startup; medians hide
-  the spread, and crashed or timed-out runs without a diagnostics line are not in the token and
-  time medians.
+- Time is the question's `total-latency-ms` from the diagnostics line on one machine; JVM and
+  Spring startup are not included. Medians hide the spread, and crashed or timed-out runs
+  without a diagnostics line are not in the token and time medians.
 - The rules are regular expressions. They are checked against examples, but an unusual wording
   of a right answer could still be refused, or a wrong answer could pass.
 - The host cannot use the advisory server yet. Questions whose `needs` includes `advisory` only

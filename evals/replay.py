@@ -137,10 +137,22 @@ class ReplayHandler(BaseHTTPRequestHandler):
         path = self.path
         key = request_key(method, path, body)
 
+        if method == "GET" and path == "/_jarhound/status":
+            with self.server.unrecorded_lock:
+                unrecorded = list(self.server.unrecorded)
+            self.respond(
+                200,
+                "application/json",
+                json.dumps({"unrecorded": unrecorded}).encode("utf-8"),
+            )
+            return
+
         if self.server.mode == "replay":
             record = self.server.store.get(key)
             if record is None:
                 message = f"UNRECORDED {method} {path} {body.decode('utf-8', 'replace')}"
+                with self.server.unrecorded_lock:
+                    self.server.unrecorded.append(message)
                 print(message, file=sys.stderr, flush=True)
                 self.respond(501, "text/plain; charset=utf-8", (message + "\n").encode("utf-8"))
                 return
@@ -193,6 +205,8 @@ def main(argv=None):
     server.store = RecordedStore(args.dir)
     server.osv_url = args.osv_url
     server.deps_dev_url = args.deps_dev_url
+    server.unrecorded = []
+    server.unrecorded_lock = threading.Lock()
     print(f"http://127.0.0.1:{server.server_address[1]}", flush=True)
     try:
         server.serve_forever()
