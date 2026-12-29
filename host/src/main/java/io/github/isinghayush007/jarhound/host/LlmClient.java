@@ -89,15 +89,24 @@ final class LlmClient {
                                 }
                             });
                 } catch (ResourceAccessException e) {
+                    if (Thread.currentThread().isInterrupted()) {
+                        throw new LlmException("Stopped.");
+                    }
                     if (LlmErrors.isReadTimeout(e)) {
                         throw new LlmException(
                                 "LLM request timed out after " + RetryWait.formatWait(timeoutMs) + ".");
                     }
                     transportError = LlmErrors.describeTransportFailure(e);
                 } catch (RestClientException e) {
+                    if (Thread.currentThread().isInterrupted()) {
+                        throw new LlmException("Stopped.");
+                    }
                     throw new LlmException(
                             "LLM request failed: " + LlmErrors.redactedRootCause(e, apiKey),
                             "LLM request failed");
+                }
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new LlmException("Stopped.");
                 }
                 if (transportError == null && response.status() >= 200 && response.status() < 300) {
                     return parseCompletion(response, call);
@@ -197,6 +206,9 @@ final class LlmClient {
     private void waitBeforeRetry(long waitMs, String reason) {
         if (waitMs <= 0) {
             return;
+        }
+        if (Thread.interrupted()) {
+            throw new LlmException("Interrupted while waiting to retry.");
         }
         terminal.status("Waiting " + RetryWait.formatWait(waitMs) + " before retrying: " + reason);
         try {

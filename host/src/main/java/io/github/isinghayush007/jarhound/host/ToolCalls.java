@@ -156,7 +156,8 @@ final class ToolCalls {
         List<Prepared> prepared = calls.stream().map(this::prepare).toList();
         ToolResult[] results = new ToolResult[calls.size()];
         List<Integer> approvals = new ArrayList<>();
-        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+        ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+        try {
             List<Pending> pending = new ArrayList<>();
             for (int i = 0; i < prepared.size(); i++) {
                 Prepared item = prepared.get(i);
@@ -173,6 +174,7 @@ final class ToolCalls {
                 try {
                     results[job.index()] = job.future().get();
                 } catch (InterruptedException e) {
+                    pending.forEach(running -> running.future().cancel(true));
                     Thread.currentThread().interrupt();
                     throw new LlmException("Interrupted while running tools.");
                 } catch (ExecutionException e) {
@@ -180,8 +182,13 @@ final class ToolCalls {
                             calls.get(job.index()).id(), "Error: tool call failed: " + failureReason(e), true);
                 }
             }
+        } finally {
+            executor.shutdownNow();
         }
         for (int index : approvals) {
+            if (Thread.interrupted()) {
+                throw new LlmException("Interrupted while running tools.");
+            }
             Prepared item = prepared.get(index);
             Approval.Decision decision = approval.decide(
                     item.tool().server(), item.tool().definition().name(), item.arguments(), diagnostics);
@@ -195,6 +202,9 @@ final class ToolCalls {
                                 + " are longer than " + Approval.MAX_ARGUMENT_CHARS
                                 + " characters, so the user was not asked and the tool was not run.", true);
             };
+            if (Thread.interrupted()) {
+                throw new LlmException("Interrupted while running tools.");
+            }
         }
         return Arrays.asList(results);
     }

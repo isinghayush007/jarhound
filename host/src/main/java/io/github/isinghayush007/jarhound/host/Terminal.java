@@ -9,26 +9,136 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
+import org.jline.reader.Completer;
+import org.jline.reader.EndOfFileException;
+import org.jline.reader.LineReader;
+import org.jline.reader.LineReaderBuilder;
+import org.jline.reader.Parser;
+import org.jline.reader.Reference;
+import org.jline.reader.UserInterruptException;
+import org.jline.terminal.Attributes;
+import org.jline.terminal.TerminalBuilder;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** Reads questions from the terminal, writes answers to stdout and short status lines to stderr. */
 final class Terminal {
 
+    private static final Logger LOG = LoggerFactory.getLogger(Terminal.class);
+    private static final String PROMPT = "> ";
+    private static final String INTERRUPT_WIDGET = "jarhound-interrupt";
+    private static final long DOUBLE_INTERRUPT_NANOS = 1_000_000_000L;
+
     private final BufferedReader in;
     private final PrintStream out;
     private final PrintStream err;
+    private final boolean systemStreams;
     private final ReentrantLock interactionLock = new ReentrantLock();
     private final Object printLock = new Object();
+    private final AtomicReference<Thread> workingThread = new AtomicReference<>();
+    private final AtomicBoolean stopped = new AtomicBoolean();
     private volatile boolean questionOpen;
+    private volatile org.jline.terminal.Terminal jline;
+    private volatile LineReader lineReader;
+    private volatile LineReader answerReader;
+    private volatile ExecutorService answerExecutor;
+    private long lastEmptyInterruptNanos;
 
     Terminal(InputStream in, PrintStream out, PrintStream err) {
         this.in = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
         this.out = out;
         this.err = err;
+        this.systemStreams = in == System.in && out == System.out && err == System.err;
+    }
+
+    Terminal(org.jline.terminal.Terminal jline, Completer completer) {
+        this.in = null;
+        this.out = null;
+        this.err = null;
+        this.systemStreams = false;
+        startJLine(jline, completer);
+    }
+
+    /** Switches to JLine when the host runs in a real terminal; pipes and files keep the plain reader. */
+    void enableJLine(Completer completer) {
+        if (lineReader != null || !systemStreams || System.console() == null) {
+            return;
+        }
+        org.jline.terminal.Terminal terminal;
+        try {
+            terminal = TerminalBuilder.builder().system(true).build();
+        } catch (IOException | RuntimeException e) {
+            // Without a terminal JLine can use, the plain reader still works.
+            LOG.warn("Could not start the interactive terminal; using plain input", e);
+            return;
+        }
+        startJLine(terminal, completer);
+    }
+
+    private void startJLine(org.jline.terminal.Terminal terminal, Completer completer) {
+        LineReaderBuilder builder = LineReaderBuilder.builder()
+                .terminal(terminal)
+                .option(LineReader.Option.DISABLE_EVENT_EXPANSION, true)
+                .option(LineReader.Option.CASE_INSENSITIVE, true)
+                .option(LineReader.Option.COMPLETE_MATCHER_TYPO, false);
+        if (completer != null) {
+            builder.completer(completer);
+            if (completer instanceof Parser parser) {
+                builder.parser(parser);
+            }
+        }
+        lineReader = builder.build();
+        answerReader = LineReaderBuilder.builder()
+                .terminal(terminal)
+                .option(LineReader.Option.DISABLE_EVENT_EXPANSION, true)
+                .build();
+        bindInterruptKey(lineReader);
+        bindInterruptKey(answerReader);
+        answerExecutor = Executors.newSingleThreadExecutor(
+                runnable -> Thread.ofPlatform().daemon(true).name("jarhound-question-reader").unstarted(runnable));
+        terminal.handle(org.jline.terminal.Terminal.Signal.INT, signal -> {
+            Thread worker = workingThread.get();
+            if (worker != null) {
+                stopped.set(true);
+                worker.interrupt();
+            }
+        });
+        this.jline = terminal;
+    }
+
+    // Handles Ctrl-C as a key while reading a line so JLine never races an OS signal with its input reader.
+    private static void bindInterruptKey(LineReader reader) {
+        reader.getWidgets().put(INTERRUPT_WIDGET, () -> {
+            throw new UserInterruptException(reader.getBuffer().toString());
+        });
+        reader.getKeyMaps().get(LineReader.MAIN).bind(new Reference(INTERRUPT_WIDGET), "\u0003");
+    }
+
+    private <T> T withInterruptAsKey(Supplier<T> read) {
+        Attributes original = jline.getAttributes();
+        Attributes quiet = new Attributes(original);
+        quiet.setLocalFlag(Attributes.LocalFlag.ISIG, false);
+        jline.setAttributes(quiet);
+        try {
+            return read.get();
+        } finally {
+            jline.setAttributes(original);
+        }
     }
 
     /** Reads the next non-blank line, stopping only at end of input. */
     Optional<String> nextQuestion() {
+        if (lineReader != null) {
+            return nextQuestionJLine();
+        }
         while (true) {
             String line;
             try {
@@ -46,6 +156,53 @@ final class Terminal {
         }
     }
 
+    // Ctrl-C clears the typed line; two empty Ctrl-C within a second or Ctrl-D end the session.
+    private Optional<String> nextQuestionJLine() {
+        while (true) {
+            String line;
+            try {
+                line = withInterruptAsKey(() -> lineReader.readLine(PROMPT));
+            } catch (UserInterruptException e) {
+                Thread.interrupted();
+                String partial = e.getPartialLine();
+                if (partial != null && !partial.isEmpty()) {
+                    lastEmptyInterruptNanos = 0;
+                    continue;
+                }
+                long now = System.nanoTime();
+                if (lastEmptyInterruptNanos != 0 && now - lastEmptyInterruptNanos <= DOUBLE_INTERRUPT_NANOS) {
+                    lastEmptyInterruptNanos = 0;
+                    return Optional.empty();
+                }
+                lastEmptyInterruptNanos = now;
+                continue;
+            } catch (EndOfFileException e) {
+                return Optional.empty();
+            }
+            lastEmptyInterruptNanos = 0;
+            if (line.trim().isEmpty()) {
+                continue;
+            }
+            return Optional.of(line);
+        }
+    }
+
+    /** Marks the work of one question so Ctrl-C interrupts it instead of ending the host. */
+    void beginWork() {
+        Thread.interrupted();
+        stopped.set(false);
+        workingThread.set(Thread.currentThread());
+    }
+
+    void endWork() {
+        workingThread.set(null);
+        Thread.interrupted();
+    }
+
+    boolean wasStopped() {
+        return stopped.get();
+    }
+
     /** Begins one question to the user; a second question waits until this one ends. */
     void beginQuestion() {
         interactionLock.lock();
@@ -60,34 +217,114 @@ final class Terminal {
     /** Prints one line of a question. Call between {@link #beginQuestion()} and {@link #endQuestion()}. */
     void question(String line) {
         synchronized (printLock) {
-            err.println(withoutControl(line));
-            err.flush();
+            if (jline != null) {
+                jline.writer().println(withoutControl(line));
+                jline.writer().flush();
+            } else {
+                err.println(withoutControl(line));
+                err.flush();
+            }
         }
     }
 
     /** Reads one line, including a blank one; empty only at end of input. */
     Optional<String> readLine() {
+        if (answerReader == null) {
+            try {
+                return Optional.ofNullable(in.readLine());
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
+        return readAnswerLine();
+    }
+
+    // Answer questions on a platform thread so JLine's synchronized reads never pin a virtual thread.
+    // Ctrl-C there cancels the question, which is a no for an approval and /cancel for a form.
+    private Optional<String> readAnswerLine() {
+        Future<Optional<String>> future = answerExecutor.submit(() -> {
+            try {
+                return withInterruptAsKey(() -> Optional.of(answerReader.readLine("")));
+            } catch (UserInterruptException e) {
+                Thread.interrupted();
+                return Optional.of("/cancel");
+            } catch (EndOfFileException e) {
+                return Optional.empty();
+            } finally {
+                try {
+                    answerReader.getHistory().purge();
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            }
+        });
         try {
-            return Optional.ofNullable(in.readLine());
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+            return future.get();
+        } catch (InterruptedException e) {
+            future.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new UncheckedIOException(new IOException("Interrupted while reading an answer", e));
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            if (cause instanceof Error error) {
+                throw error;
+            }
+            throw new IllegalStateException(cause);
         }
     }
 
     void answer(String text) {
         synchronized (printLock) {
-            out.println(withoutControl(text));
-            out.flush();
+            if (jline != null) {
+                jline.writer().println(withoutControl(text));
+                jline.writer().flush();
+            } else {
+                out.println(withoutControl(text));
+                out.flush();
+            }
         }
     }
 
     void status(String line) {
+        notice(line);
+    }
+
+    /** Prints a line above the one being typed; question lines and open questions stay in its way. */
+    void notice(String line) {
         synchronized (printLock) {
             if (questionOpen) {
                 return;
             }
-            err.println(withoutControl(line));
-            err.flush();
+            if (lineReader != null) {
+                lineReader.printAbove(withoutControl(line));
+            } else {
+                err.println(withoutControl(line));
+                err.flush();
+            }
+        }
+    }
+
+    void close() {
+        synchronized (printLock) {
+            org.jline.terminal.Terminal terminal = jline;
+            jline = null;
+            lineReader = null;
+            answerReader = null;
+            if (terminal != null) {
+                try {
+                    terminal.close();
+                } catch (IOException ignored) {
+                    // The terminal is already gone.
+                }
+            }
+        }
+        ExecutorService executor = answerExecutor;
+        answerExecutor = null;
+        if (executor != null) {
+            executor.shutdownNow();
         }
     }
 

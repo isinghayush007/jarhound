@@ -100,6 +100,11 @@ public final class DiagnosticContext {
         status.compareAndSet(Status.SUCCESS, Status.PARTIAL);
     }
 
+    /** Marks work that was stopped on purpose, such as a question interrupted by the user. */
+    public void stop() {
+        status.set(Status.STOPPED);
+    }
+
     /** A sorted copy of all added values plus the computed ones. Running calls count up to now. */
     public Map<String, String> snapshot() {
         long now = clock.millis();
@@ -195,7 +200,8 @@ public final class DiagnosticContext {
     private enum Status {
         SUCCESS("Success"),
         PARTIAL("Partial Success"),
-        FAILURE("Failure");
+        FAILURE("Failure"),
+        STOPPED("Stopped");
 
         private final String text;
 
