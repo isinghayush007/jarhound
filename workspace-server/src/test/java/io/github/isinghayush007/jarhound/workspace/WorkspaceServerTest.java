@@ -9,6 +9,7 @@ import io.modelcontextprotocol.modern.McpException;
 import io.modelcontextprotocol.modern.McpSchema.CallToolResult;
 import io.modelcontextprotocol.modern.McpSchema.DiscoverResult;
 import io.modelcontextprotocol.modern.McpSchema.ListToolsResult;
+import io.modelcontextprotocol.modern.McpSchema.TextContent;
 import io.modelcontextprotocol.modern.McpSchema.Tool;
 import io.modelcontextprotocol.modern.client.McpSyncClient;
 import java.io.IOException;
@@ -49,7 +50,9 @@ class WorkspaceServerTest {
             Tool tool = page.tools().get(0);
             assertThat(tool.name()).isEqualTo("list_services");
             assertThat(tool.description()).isNotBlank();
-            assertThat(tool.inputSchema()).containsEntry("type", "object");
+            assertThat(tool.inputSchema())
+                    .containsEntry("type", "object")
+                    .containsEntry("additionalProperties", false);
             assertThat(tool.outputSchema()).containsEntry("type", "object");
             assertThat(tool.annotations().readOnlyHint()).isTrue();
             assertThat(page.ttlMs()).isEqualTo(300_000L);
@@ -58,7 +61,7 @@ class WorkspaceServerTest {
     }
 
     @Test
-    void listsTopMostServicesSortedAndIgnoresHiddenNestedAndOutsideDirectories() throws Exception {
+    void listsTopMostServicesSortedAndIgnoresHiddenNestedAndLinkedDirectories() throws Exception {
         Path workspace = tempDir.resolve("workspace");
         writePom(workspace.resolve("zeta"), pom("com.example", "zeta", "1.0.0"));
         writePom(workspace.resolve("alpha"), pomWithParent("com.example.parent", "parent", "2.0.0", "alpha"));
@@ -66,6 +69,9 @@ class WorkspaceServerTest {
         writePom(workspace.resolve("beta"), pom("com.example", "beta", "1.0.0"));
         writePom(workspace.resolve("beta/submodule"), pom("com.example", "submodule", "1.0.0"));
         writePom(workspace.resolve(".hidden"), pom("com.example", "hidden", "1.0.0"));
+        writePom(workspace.resolve(".secret/hidden-svc"), pom("com.example", "hidden-svc", "1.0.0"));
+        writePom(workspace.resolve("orders"), pom("com.example", "orders", "1.0.0"));
+        writePom(workspace.resolve("orders/module-a"), pom("com.example", "module-a", "1.0.0"));
         writePom(workspace.resolve("multi/child"), pom("com.example", "child", "1.0.0"));
         Files.writeString(
                 workspace.resolve("multi/pom.xml"),
@@ -85,13 +91,16 @@ class WorkspaceServerTest {
         Path outside = tempDir.resolve("outside-service");
         writePom(outside, pom("com.example", "outside", "1.0.0"));
         Files.createSymbolicLink(workspace.resolve("linked-out"), outside);
+        Files.createSymbolicLink(workspace.resolve("link-to-module"), workspace.resolve("orders/module-a"));
+        Files.createSymbolicLink(workspace.resolve("link-to-hidden"), workspace.resolve(".secret/hidden-svc"));
+        Files.createSymbolicLink(workspace.resolve("alias-of-zeta"), workspace.resolve("zeta"));
 
         Path escapedPom = tempDir.resolve("escaped-pom.xml");
-        writePom(escapedPom.getParent(), pom("com.example", "escaped", "1.0.0"));
-        Files.move(escapedPom.getParent().resolve("pom.xml"), escapedPom);
-        Path escapedDir = workspace.resolve("escaped");
-        Files.createDirectories(escapedDir);
-        Files.createSymbolicLink(escapedDir.resolve("pom.xml"), escapedPom);
+        Files.writeString(escapedPom, pom("com.example", "escaped", "1.0.0"));
+        Files.createDirectories(workspace.resolve("escaped"));
+        Files.createSymbolicLink(workspace.resolve("escaped/pom.xml"), escapedPom);
+        Files.createDirectories(workspace.resolve("inner-link"));
+        Files.createSymbolicLink(workspace.resolve("inner-link/pom.xml"), workspace.resolve("alpha/pom.xml"));
 
         try (var server = McpWorkspaceServer.start(workspace)) {
             CallToolResult result = server.client().tool("list_services").call();
@@ -100,18 +109,16 @@ class WorkspaceServerTest {
 
             assertThat(content).containsOnlyKeys("services", "problems");
             assertThat(services(content))
-                    .extracting(service -> service.get("path"))
-                    .containsExactly("alpha", "beta", "multi", "zeta");
-            assertThat(services(content))
                     .containsExactly(
                             service("alpha", "alpha", "com.example.parent", "alpha", "2.0.0"),
                             service("beta", "beta", "com.example", "beta", "1.0.0"),
                             service("multi", "multi", "com.example", "multi", "1.0.0"),
+                            service("orders", "orders", "com.example", "orders", "1.0.0"),
                             service("zeta", "zeta", "com.example", "zeta", "1.0.0"));
             assertThat(problems(content))
-                    .containsExactly(Map.of(
-                            "path", "escaped/pom.xml",
-                            "message", "pom.xml points outside the workspace folder"));
+                    .containsExactly(
+                            Map.of("path", "escaped/pom.xml", "message", "pom.xml is a symbolic link"),
+                            Map.of("path", "inner-link/pom.xml", "message", "pom.xml is a symbolic link"));
         }
     }
 
@@ -222,7 +229,14 @@ class WorkspaceServerTest {
         try (var server = McpWorkspaceServer.start(workspace)) {
             McpSyncClient client = server.client();
             client.discover();
-            client.tools().list();
+            client.listTools().list();
+            assertThat(server.diagnosticLines()).isEmpty();
+
+            CallToolResult invalid = client
+                    .tool("list_services")
+                    .arguments(Map.of("unexpected", true))
+                    .call();
+            assertThat(invalid.isError()).isTrue();
             assertThat(server.diagnosticLines()).isEmpty();
 
             CallToolResult success = client.tool("list_services").call();
@@ -233,17 +247,16 @@ class WorkspaceServerTest {
                     .contains("tool=\"list_services\"")
                     .contains("status=\"Success\"");
 
-            CallToolResult failure = client
-                    .tool("list_services")
-                    .arguments(Map.of("unexpected", true))
-                    .call();
+            Files.move(workspace, tempDir.resolve("moved-workspace"));
+            CallToolResult failure = client.tool("list_services").call();
             assertThat(failure.isError()).isTrue();
+            assertThat(resultText(failure)).contains("Could not read the workspace folder");
             List<String> afterFailure = server.awaitDiagnosticLines(2);
             assertThat(afterFailure).hasSize(2);
             assertThat(afterFailure.get(1))
                     .contains("tool=\"list_services\"")
                     .contains("status=\"Failure\"")
-                    .contains("list_services takes no arguments");
+                    .contains("Could not read the workspace folder");
 
             Tool unknown = Tool.builder("unknown_tool", Map.of("type", "object")).build();
             assertThatThrownBy(() -> client.tool(unknown).call()).isInstanceOf(McpException.class);
@@ -255,6 +268,15 @@ class WorkspaceServerTest {
 
             assertEveryStdoutLineIsJsonRpc(server);
         }
+    }
+
+    private static String resultText(CallToolResult result) {
+        return result.content().stream()
+                .filter(TextContent.class::isInstance)
+                .map(TextContent.class::cast)
+                .map(TextContent::text)
+                .findFirst()
+                .orElse("");
     }
 
     @Test

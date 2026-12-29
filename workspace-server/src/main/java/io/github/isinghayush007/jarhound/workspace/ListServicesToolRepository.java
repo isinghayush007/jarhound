@@ -3,7 +3,6 @@ package io.github.isinghayush007.jarhound.workspace;
 import io.modelcontextprotocol.modern.McpException;
 import io.modelcontextprotocol.modern.McpSchema.CacheScope;
 import io.modelcontextprotocol.modern.McpSchema.CallToolOutcome;
-import io.modelcontextprotocol.modern.McpSchema.CallToolRequest;
 import io.modelcontextprotocol.modern.McpSchema.CallToolResult;
 import io.modelcontextprotocol.modern.McpSchema.TextContent;
 import io.modelcontextprotocol.modern.McpSchema.Tool;
@@ -23,9 +22,8 @@ final class ListServicesToolRepository implements McpSyncToolRepository {
     static final String TOOL_NAME = "list_services";
     static final long TOOL_LIST_TTL_MS = 300_000;
 
-    // The tool takes no arguments. Keep the schema open so the SDK's pre-handler validation lets the
-    // call reach the handler, where a diagnostic line is recorded for every tools/call.
-    private static final Map<String, Object> INPUT_SCHEMA = Map.of("type", "object");
+    private static final Map<String, Object> INPUT_SCHEMA =
+            Map.of("type", "object", "additionalProperties", false);
 
     private static final Map<String, Object> OUTPUT_SCHEMA = Map.of(
             "type", "object",
@@ -73,7 +71,7 @@ final class ListServicesToolRepository implements McpSyncToolRepository {
                                 .openWorldHint(false)
                                 .build())
                         .build(),
-                this::call);
+                (context, request) -> call());
     }
 
     @Override
@@ -89,13 +87,11 @@ final class ListServicesToolRepository implements McpSyncToolRepository {
         return TOOL_NAME.equals(name) ? tool : null;
     }
 
-    private McpSyncResponse<CallToolOutcome> call(McpRequestContext context, CallToolRequest request) {
-        if (request.arguments() != null && !request.arguments().isEmpty()) {
-            return error("list_services takes no arguments");
-        }
+    private McpSyncResponse<CallToolOutcome> call() {
         try {
-            Map<String, Object> result = scanner.scan().toMap();
-            return McpSyncResponse.result(CallToolResult.builder().structuredContent(result).build());
+            return McpSyncResponse.result(CallToolResult.builder()
+                    .structuredContent(scanner.scan())
+                    .build());
         } catch (IOException e) {
             return error("Could not read the workspace folder: " + e.getMessage());
         }

@@ -12,24 +12,15 @@ import io.modelcontextprotocol.modern.server.McpSyncResponse;
 import io.modelcontextprotocol.modern.server.feature.McpSyncTool;
 import io.modelcontextprotocol.modern.server.feature.McpSyncToolRepository;
 import io.modelcontextprotocol.modern.server.feature.ToolsPage;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /** Records one diagnostic line for every tools/call, without ever changing the tool's result. */
 final class DiagnosticToolRepository implements McpSyncToolRepository {
 
-    private static final Logger log = LoggerFactory.getLogger(DiagnosticToolRepository.class);
-
     private final McpSyncToolRepository delegate;
-    private final DiagnosticLogger diagnosticsLogger;
+    private final DiagnosticLogger diagnosticsLogger = new DiagnosticLogger();
 
     DiagnosticToolRepository(McpSyncToolRepository delegate) {
-        this(delegate, new DiagnosticLogger());
-    }
-
-    DiagnosticToolRepository(McpSyncToolRepository delegate, DiagnosticLogger diagnosticsLogger) {
         this.delegate = delegate;
-        this.diagnosticsLogger = diagnosticsLogger;
     }
 
     @Override
@@ -56,54 +47,30 @@ final class DiagnosticToolRepository implements McpSyncToolRepository {
             String name, McpSyncTool.Handler handler, McpRequestContext context, CallToolRequest request) {
         var diagnostics = new DiagnosticContext();
         try {
-            recordTool(diagnostics, name);
+            diagnostics.add("tool", name);
             McpSyncResponse<CallToolOutcome> response = handler.call(context, request);
             recordOutcome(diagnostics, response);
             return response;
         } catch (RuntimeException | Error e) {
-            recordFailure(diagnostics, e);
+            diagnostics.fail(e);
             throw e;
         } finally {
-            writeDiagnostics(diagnostics);
+            diagnosticsLogger.log(diagnostics);
         }
     }
 
     private void logUnknownTool(String name) {
         var diagnostics = new DiagnosticContext();
-        recordTool(diagnostics, name);
-        recordFailure(diagnostics, McpException.invalidParams("Unknown tool: " + name));
-        writeDiagnostics(diagnostics);
-    }
-
-    private static void recordTool(DiagnosticContext diagnostics, String name) {
-        try {
-            diagnostics.add("tool", name);
-        } catch (RuntimeException e) {
-            log.warn("Failed to record tool name in diagnostics", e);
-        }
+        diagnostics.add("tool", name);
+        diagnostics.fail(McpException.invalidParams("Unknown tool: " + name));
+        diagnosticsLogger.log(diagnostics);
     }
 
     private static void recordOutcome(DiagnosticContext diagnostics, McpSyncResponse<CallToolOutcome> response) {
         if (response instanceof McpSyncResponse.Result<?> result
                 && result.result() instanceof CallToolResult callResult
                 && Boolean.TRUE.equals(callResult.isError())) {
-            recordFailure(diagnostics, new RuntimeException(errorMessage(callResult)));
-        }
-    }
-
-    private static void recordFailure(DiagnosticContext diagnostics, Throwable failure) {
-        try {
-            diagnostics.fail(failure);
-        } catch (RuntimeException e) {
-            log.warn("Failed to record failure in diagnostics", e);
-        }
-    }
-
-    private void writeDiagnostics(DiagnosticContext diagnostics) {
-        try {
-            diagnosticsLogger.log(diagnostics);
-        } catch (RuntimeException e) {
-            log.warn("Failed to log diagnostics", e);
+            diagnostics.fail(new RuntimeException(errorMessage(callResult)));
         }
     }
 
