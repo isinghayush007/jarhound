@@ -130,6 +130,13 @@ public final class FakeMcpServer {
             add("protocolError", noArgs, true, request -> {
                 throw McpException.invalidParams("server protocol complaint");
             });
+            add("huge", noArgs, true, request -> text("x".repeat(3_000_000)));
+            add("hugeError", noArgs, true, request -> CallToolResult.builder()
+                    .addContent(TextContent.builder("E".repeat(3_000_000)).build())
+                    .isError(true)
+                    .build());
+            add("surrogate", noArgs, true, request -> text(
+                    "a".repeat(49_999) + String.valueOf(Character.toChars(0x1F600)) + "b".repeat(1_000)));
 
             Map<String, Object> pathSchema = Map.of(
                     "type", "object",

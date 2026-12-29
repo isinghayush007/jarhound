@@ -430,7 +430,7 @@ class HostCliTest {
         List<String> lines = questionDiagnosticLines(result.log());
         assertThat(lines).hasSize(1);
         assertThat(lines.get(0))
-                .contains("status=\"Success\"")
+                .contains("status=\"Partial Success\"")
                 .contains("downstream-llm-calls=\"2\"")
                 .contains("downstream-llm-failures=\"1\"")
                 .contains("downstream-llm-errors=\"HTTP 429\"")
@@ -593,7 +593,7 @@ class HostCliTest {
         assertThat(result.stderr()).contains("Waiting 1s").contains("connection closed");
         assertThat(seen).hasSize(2);
         assertThat(questionDiagnosticLines(result.log()).get(0))
-                .contains("status=\"Success\"")
+                .contains("status=\"Partial Success\"")
                 .contains("downstream-llm-calls=\"2\"")
                 .contains("downstream-llm-failures=\"1\"")
                 .contains("input-tokens=\"5\"")
@@ -924,7 +924,7 @@ class HostCliTest {
         List<String> lines = questionDiagnosticLines(result.log());
         assertThat(lines).hasSize(1);
         assertThat(lines.get(0))
-                .contains("status=\"Success\"")
+                .contains("status=\"Partial Success\"")
                 .contains("llm-requests=\"2\"")
                 .contains("tool-calls=\"7\"")
                 .contains("tool-errors=\"6\"")
@@ -1164,7 +1164,7 @@ class HostCliTest {
         List<String> lines = questionDiagnosticLines(result.log());
         assertThat(lines).hasSize(1);
         assertThat(lines.get(0))
-                .contains("status=\"Success\"")
+                .contains("status=\"Partial Success\"")
                 .contains("llm-requests=\"2\"")
                 .contains("tool-calls=\"1\"")
                 .contains("tool-errors=\"1\"")
@@ -1197,7 +1197,7 @@ class HostCliTest {
         List<String> lines = questionDiagnosticLines(result.log());
         assertThat(lines).hasSize(1);
         assertThat(lines.get(0))
-                .contains("status=\"Success\"")
+                .contains("status=\"Partial Success\"")
                 .contains("tool-calls=\"1\"")
                 .contains("tool-errors=\"1\"")
                 .contains("downstream-workspace-calls=\"1\"")
@@ -1460,5 +1460,86 @@ class HostCliTest {
         });
         assertThat(seen).hasSize(2);
         assertThat(JSON.readTree(seen.get(1).body()).path("messages").size()).isEqualTo(4);
+    }
+
+    @Test
+    void largeToolResultsAreCutWithANoteAndDoNotSplitSurrogatePairs() throws Exception {
+        String toolCalls = "[" + String.join(",",
+                functionCall("call_huge", "workspace__huge", "{}"),
+                functionCall("call_huge_error", "workspace__hugeError", "{}"),
+                functionCall("call_surrogate", "workspace__surrogate", "{}"))
+                + "]";
+        String callsAnswer = toolCallsAnswer(toolCalls, 10, 2);
+        List<Seen> seen = replyWith(n -> jsonResponse(200, n == 0 ? callsAnswer : chatAnswer("Done.", 20, 4, null)));
+        Map<String, String> props = propsWithServer(
+                mockProps(), fakeServerCommand("normal"), List.of("huge", "hugeError", "surrogate"));
+
+        Result result = run(List.of("Give me huge results"), "", props, Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Done.\n");
+        JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
+        assertThat(messages.size()).isEqualTo(6);
+        String hugeNote = "[cut: 2,950,000 more characters left out]";
+        String huge = messages.get(3).path("content").stringValue();
+        assertThat(huge)
+                .endsWith("\n" + hugeNote)
+                .hasSize(ToolCalls.TOOL_RESULT_LIMIT + 1 + hugeNote.length());
+        assertThat(huge.substring(0, ToolCalls.TOOL_RESULT_LIMIT))
+                .isEqualTo("x".repeat(ToolCalls.TOOL_RESULT_LIMIT));
+        String hugeError = messages.get(4).path("content").stringValue();
+        assertThat(hugeError)
+                .endsWith("\n" + hugeNote)
+                .hasSize(ToolCalls.TOOL_RESULT_LIMIT + 1 + hugeNote.length());
+        assertThat(hugeError.substring(0, ToolCalls.TOOL_RESULT_LIMIT))
+                .isEqualTo("E".repeat(ToolCalls.TOOL_RESULT_LIMIT));
+        assertThat(messages.get(5).path("content").stringValue())
+                .isEqualTo("a".repeat(49_999) + "\n[cut: 1,002 more characters left out]");
+        List<String> lines = questionDiagnosticLines(result.log());
+        assertThat(lines).hasSize(1);
+        assertThat(lines.get(0))
+                .contains("status=\"Partial Success\"")
+                .contains("tool-calls=\"3\"")
+                .contains("tool-errors=\"1\"")
+                .contains("downstream-workspace-calls=\"3\"")
+                .contains("downstream-workspace-failures=\"1\"")
+                .doesNotContain("xxxxx")
+                .doesNotContain("EEEEE");
+    }
+
+    @Test
+    void failedDownstreamCallMakesQuestionPartialSuccessWhileHostRefusalsStaySuccess() throws Exception {
+        String protocolErrorCall = toolCallsAnswer(
+                "[" + functionCall("call_protocol", "workspace__protocolError", "{}") + "]", 10, 2);
+        String unknownCall = toolCallsAnswer(
+                "[" + functionCall("call_unknown", "workspace__nope", "{}") + "]", 10, 2);
+        List<Seen> seen = replyWith(n -> switch (n) {
+            case 0 -> jsonResponse(200, protocolErrorCall);
+            case 1 -> jsonResponse(200, chatAnswer("First answer.", 20, 3, null));
+            case 2 -> jsonResponse(200, unknownCall);
+            default -> jsonResponse(200, chatAnswer("Second answer.", 20, 3, null));
+        });
+        Map<String, String> props = propsWithServer(
+                mockProps(), fakeServerCommand("normal"), List.of("protocolError"));
+
+        Result result = run(List.of(), "First question?\nSecond question?\nexit\n", props, Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("First answer.\nSecond answer.\n");
+        assertThat(seen).hasSize(4);
+        List<String> lines = questionDiagnosticLines(result.log());
+        assertThat(lines).hasSize(2);
+        assertThat(lines.get(0))
+                .contains("status=\"Partial Success\"")
+                .contains("tool-calls=\"1\"")
+                .contains("tool-errors=\"1\"")
+                .contains("downstream-workspace-calls=\"1\"")
+                .contains("downstream-workspace-failures=\"1\"")
+                .doesNotContain("error=\"");
+        assertThat(lines.get(1))
+                .contains("status=\"Success\"")
+                .contains("tool-calls=\"1\"")
+                .contains("tool-errors=\"1\"")
+                .doesNotContain("downstream-workspace-");
     }
 }
