@@ -57,6 +57,8 @@ public class HostApplication {
             return ask(question, conversation, terminal, apiKey) ? 0 : 1;
         }
 
+        boolean asked = false;
+        boolean answered = false;
         while (true) {
             Optional<String> question;
             try {
@@ -66,9 +68,12 @@ public class HostApplication {
                 return 1;
             }
             if (question.isEmpty()) {
-                return 0;
+                return asked && !answered ? 1 : 0;
             }
-            ask(question.get(), conversation, terminal, apiKey);
+            asked = true;
+            if (ask(question.get(), conversation, terminal, apiKey)) {
+                answered = true;
+            }
         }
     }
 
@@ -80,12 +85,12 @@ public class HostApplication {
             terminal.answer(answer);
             return true;
         } catch (RuntimeException e) {
-            String message = LlmClient.oneLine(LlmClient.redact(
-                    e.getMessage() == null ? e.getClass().getName() : e.getMessage(), apiKey));
-            message = redactQuestion(message, question);
-            String diagnostic = e instanceof LlmException llm ? llm.diagnosticMessage() : message;
-            diagnostic = redactQuestion(LlmClient.redact(diagnostic, apiKey), question);
-            diagnostics.fail(new LlmException(LlmClient.oneLine(diagnostic)));
+            String raw = e.getMessage() == null ? e.getClass().getName() : e.getMessage();
+            String message = LlmClient.oneLine(redactQuestion(LlmClient.redact(raw, apiKey), question));
+            String diagnosticSource = e instanceof LlmException llm ? llm.diagnosticMessage() : raw;
+            String diagnostic = LlmClient.oneLine(
+                    redactQuestion(LlmClient.redact(diagnosticSource, apiKey), question));
+            diagnostics.fail(new LlmException(diagnostic));
             terminal.status(message);
             return false;
         } finally {
@@ -94,8 +99,9 @@ public class HostApplication {
     }
 
     // Provider error text can echo anything it received; never let the question appear in output or logs.
+    // Skip very short questions because replacing them would mangle ordinary words in the message.
     private static String redactQuestion(String message, String question) {
-        if (question == null || question.isBlank()) {
+        if (question == null || question.length() < 4) {
             return message;
         }
         return message.replace(question, "[question]");

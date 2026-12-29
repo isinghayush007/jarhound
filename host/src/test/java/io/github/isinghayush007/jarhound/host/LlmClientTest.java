@@ -2,6 +2,9 @@ package io.github.isinghayush007.jarhound.host;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.net.ConnectException;
+import java.net.http.HttpTimeoutException;
+import java.nio.channels.ClosedChannelException;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
@@ -79,5 +82,18 @@ class LlmClientTest {
         assertThat(LlmClient.formatWait(3_600_000)).isEqualTo("3600s");
         assertThat(LlmClient.formatWait(500)).isEqualTo("500ms");
         assertThat(LlmClient.formatWait(0)).isEqualTo("0ms");
+    }
+
+    @Test
+    void describesTransportFailuresInPlainWords() {
+        assertThat(LlmClient.describeTransportFailure(new RuntimeException(new ConnectException())))
+                .isEqualTo("connection refused");
+        assertThat(LlmClient.describeTransportFailure(
+                        new RuntimeException(new HttpTimeoutException("Request cancelled"))))
+                .isEqualTo("connection timed out");
+        assertThat(LlmClient.describeTransportFailure(new RuntimeException(new ClosedChannelException())))
+                .isEqualTo("connection closed");
+        assertThat(LlmClient.describeTransportFailure(new RuntimeException(new IllegalStateException())))
+                .isEqualTo("connection failed");
     }
 }

@@ -2,7 +2,14 @@ package io.github.isinghayush007.jarhound.host;
 
 import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticContext;
 import io.github.isinghayush007.jarhound.common.diagnostics.DownstreamCall;
+import io.github.isinghayush007.jarhound.common.diagnostics.RestClientInterceptor;
+import java.io.EOFException;
+import java.io.IOException;
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
 import java.net.http.HttpClient;
+import java.net.http.HttpTimeoutException;
+import java.nio.channels.ClosedChannelException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -10,6 +17,8 @@ import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.http.HttpHeaders;
@@ -56,7 +65,7 @@ final class LlmClient {
         requestFactory.setReadTimeout(Duration.ofMillis(llm.timeout()));
         RestClient.Builder builder = RestClient.builder()
                 .requestFactory(requestFactory)
-                .requestInterceptor(new LlmInterceptor(apiKey))
+                .requestInterceptor(new RestClientInterceptor())
                 .defaultHeader(HttpHeaders.ACCEPT, MediaType.APPLICATION_JSON_VALUE);
         if (!apiKey.isBlank()) {
             builder.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey);
@@ -85,7 +94,7 @@ final class LlmClient {
                     response = restClient.post()
                             .uri(endpoint)
                             .contentType(MediaType.APPLICATION_JSON)
-                            .attribute(LlmInterceptor.DOWNSTREAM_CALL_ATTRIBUTE, call)
+                            .attribute(RestClientInterceptor.DOWNSTREAM_CALL_ATTRIBUTE, call)
                             .body(requestBody)
                             .exchange((request, raw) -> {
                                 try (var stream = raw.getBody()) {
@@ -96,10 +105,10 @@ final class LlmClient {
                                 }
                             });
                 } catch (ResourceAccessException e) {
-                    transportError = redactedRootCause(e, apiKey);
+                    transportError = describeTransportFailure(e);
                 } catch (RestClientException e) {
                     throw new LlmException(
-                            "LLM request failed: " + oneLine(redactedRootCause(e, apiKey)),
+                            "LLM request failed: " + redactedRootCause(e, apiKey),
                             "LLM request failed");
                 }
                 if (transportError == null && response.status() >= 200 && response.status() < 300) {
@@ -110,9 +119,9 @@ final class LlmClient {
             if (transportError != null) {
                 if (attempt >= MAX_ATTEMPTS) {
                     throw new LlmException("Could not reach the LLM after " + MAX_ATTEMPTS
-                            + " attempts: " + oneLine(transportError));
+                            + " attempts: " + transportError);
                 }
-                waitBeforeRetry(defaultWaitMillis(attempt), "connection failed: " + oneLine(transportError));
+                waitBeforeRetry(defaultWaitMillis(attempt), transportError);
                 continue;
             }
 
@@ -136,7 +145,7 @@ final class LlmClient {
                         "LLM request failed after " + MAX_ATTEMPTS + " attempts: " + providerLine,
                         "LLM request failed after " + MAX_ATTEMPTS + " attempts: HTTP " + status);
             }
-            waitBeforeRetry(waitMs, providerLine);
+            waitBeforeRetry(waitMs, "HTTP " + status);
         }
     }
 
@@ -290,13 +299,15 @@ final class LlmClient {
         return status == 429 || status == 500 || status == 502 || status == 503 || status == 504;
     }
 
+    // Keeps the provider text whole and redacted for the key; HostApplication redacts the question
+    // and only then shortens it to one line.
     private String providerErrorLine(int status, String body) {
         String message = providerErrorMessage(body);
         if (message != null && !message.isBlank()) {
-            return "HTTP " + status + ": " + oneLine(redact(message, apiKey));
+            return "HTTP " + status + ": " + redact(message, apiKey);
         }
-        String fallback = oneLine(redact(body == null ? "" : body, apiKey));
-        return fallback.isEmpty() ? "HTTP " + status : "HTTP " + status + ": " + fallback;
+        String fallback = redact(body == null ? "" : body, apiKey);
+        return fallback.isBlank() ? "HTTP " + status : "HTTP " + status + ": " + fallback;
     }
 
     private static String providerErrorMessage(String body) {
@@ -334,6 +345,51 @@ final class LlmClient {
             return text;
         }
         return text.replace(secret, "[redacted]");
+    }
+
+    // Turns JDK HttpClient and network exception chains into a short reason a user can act on.
+    static String describeTransportFailure(Throwable failure) {
+        boolean timeout = false;
+        boolean refused = false;
+        boolean closed = false;
+        for (Throwable current = failure; current != null;
+                current = current.getCause() == current ? null : current.getCause()) {
+            if (current instanceof HttpTimeoutException
+                    || current instanceof SocketTimeoutException
+                    || current instanceof TimeoutException) {
+                timeout = true;
+            }
+            if (current instanceof ConnectException) {
+                refused = true;
+            }
+            if (current instanceof ClosedChannelException
+                    || current instanceof EOFException
+                    || (current instanceof IOException && isClosedMessage(current.getMessage()))) {
+                closed = true;
+            }
+        }
+        if (timeout) {
+            return "connection timed out";
+        }
+        if (refused) {
+            return "connection refused";
+        }
+        if (closed) {
+            return "connection closed";
+        }
+        return "connection failed";
+    }
+
+    private static boolean isClosedMessage(String message) {
+        if (message == null) {
+            return false;
+        }
+        String lower = message.toLowerCase(Locale.ROOT);
+        return lower.contains("closed")
+                || lower.contains("premature eof")
+                || lower.contains("eof reached")
+                || lower.contains("fixed content-length")
+                || lower.contains("subscription cancelled");
     }
 
     static String redactedRootCause(Throwable failure, String secret) {

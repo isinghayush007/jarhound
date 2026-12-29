@@ -1,6 +1,5 @@
-package io.github.isinghayush007.jarhound.host;
+package io.github.isinghayush007.jarhound.common.diagnostics;
 
-import io.github.isinghayush007.jarhound.common.diagnostics.DownstreamCall;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -11,16 +10,10 @@ import org.springframework.http.client.ClientHttpRequestExecution;
 import org.springframework.http.client.ClientHttpRequestInterceptor;
 import org.springframework.http.client.ClientHttpResponse;
 
-/** Records each LLM HTTP attempt on the DownstreamCall the call site put on the request. */
-final class LlmInterceptor implements ClientHttpRequestInterceptor {
+/** Records each HTTP attempt on the DownstreamCall the call site put on the request as an attribute. */
+public final class RestClientInterceptor implements ClientHttpRequestInterceptor {
 
-    static final String DOWNSTREAM_CALL_ATTRIBUTE = "jarhound.downstreamCall";
-
-    private final String apiKey;
-
-    LlmInterceptor(String apiKey) {
-        this.apiKey = apiKey;
-    }
+    public static final String DOWNSTREAM_CALL_ATTRIBUTE = "jarhound.downstreamCall";
 
     @Override
     public ClientHttpResponse intercept(HttpRequest request, byte[] body, ClientHttpRequestExecution execution)
@@ -33,7 +26,7 @@ final class LlmInterceptor implements ClientHttpRequestInterceptor {
         try {
             response = execution.execute(request, body);
         } catch (IOException | RuntimeException e) {
-            call.fail(LlmClient.redactedRootCause(e, apiKey));
+            call.fail(e);
             throw e;
         }
         try {
@@ -46,7 +39,7 @@ final class LlmInterceptor implements ClientHttpRequestInterceptor {
             }
             return new BufferedResponse(response, responseBody);
         } catch (IOException e) {
-            call.fail(LlmClient.redactedRootCause(e, apiKey));
+            call.fail(e);
             throw e;
         }
     }

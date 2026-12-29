@@ -381,7 +381,7 @@ class HostCliTest {
         assertThat(result.exitCode()).isZero();
         assertThat(result.stdout()).isEqualTo("Full answer.\n");
         assertThat(result.stdout()).doesNotContain("partial ans");
-        assertThat(result.stderr()).contains("Waiting 1s").contains("connection failed");
+        assertThat(result.stderr()).contains("Waiting 1s").contains("connection closed");
         assertThat(seen).hasSize(2);
         assertThat(diagnosticLines(result.log()).get(0))
                 .contains("status=\"Success\"")
@@ -502,6 +502,43 @@ class HostCliTest {
                 .contains("request rejected");
         assertThat(result.log()).doesNotContain(key).doesNotContain(question);
         assertThat(diagnosticLines(result.log())).hasSize(1);
+    }
+
+    @Test
+    void redactsALongEchoedQuestionBeforeTruncation() throws Exception {
+        String question = "SECRET-PROJECT-" + "x".repeat(240);
+        replyWith(n -> jsonResponse(400,
+                "{\"error\":{\"message\":\"Bad request for " + question + " was rejected\"}}"));
+
+        Result result = run(List.of(question), "", mockProps(), Map.of());
+
+        assertThat(result.exitCode()).isEqualTo(1);
+        assertThat(result.stdout()).isEmpty();
+        assertThat(result.stderr())
+                .doesNotContain("SECRET-PROJECT-")
+                .contains("[question]")
+                .contains("was rejected");
+        assertThat(result.log()).doesNotContain("SECRET-PROJECT-");
+        assertThat(diagnosticLines(result.log())).hasSize(1);
+    }
+
+    @Test
+    void interactiveSessionWithNoAnswerExitsOneAndKeepsShortQuestionTextIntact() throws Exception {
+        replyWith(n -> jsonResponse(400,
+                "{\"error\":{\"message\":\"Invalid request: question q is not supported\"}}"));
+
+        Result result = run(List.of(), "q\nexit\n", mockProps(), Map.of());
+
+        assertThat(result.exitCode()).isEqualTo(1);
+        assertThat(result.stdout()).isEmpty();
+        assertThat(result.stderr())
+                .contains("Invalid request: question q is not supported")
+                .doesNotContain("[question]");
+        List<String> lines = diagnosticLines(result.log());
+        assertThat(lines).hasSize(1);
+        assertThat(lines.get(0))
+                .contains("status=\"Failure\"")
+                .contains("error=\"LLM request failed: HTTP 400\"");
     }
 
     @Test

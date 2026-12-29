@@ -1,10 +1,8 @@
-package io.github.isinghayush007.jarhound.host;
+package io.github.isinghayush007.jarhound.common.diagnostics;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticContext;
-import io.github.isinghayush007.jarhound.common.diagnostics.DownstreamCall;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -19,7 +17,7 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.http.client.ClientHttpRequestExecution;
 import org.springframework.http.client.ClientHttpResponse;
 
-class LlmInterceptorTest {
+class RestClientInterceptorTest {
 
     private static HttpRequest request(Map<String, Object> attributes) {
         HttpHeaders headers = new HttpHeaders();
@@ -55,7 +53,7 @@ class LlmInterceptorTest {
         FakeResponse response = response(200, "ok", false);
         ClientHttpRequestExecution execution = (request, body) -> response;
 
-        ClientHttpResponse result = new LlmInterceptor("secret")
+        ClientHttpResponse result = new RestClientInterceptor()
                 .intercept(request(Map.of()), new byte[0], execution);
 
         assertThat(result).isSameAs(response);
@@ -66,9 +64,9 @@ class LlmInterceptorTest {
         DiagnosticContext diagnostics = new DiagnosticContext();
         try (DownstreamCall call = diagnostics.downstreamCall("llm")) {
             FakeResponse response = response(200, "hello", false);
-            ClientHttpResponse result = new LlmInterceptor("secret")
+            ClientHttpResponse result = new RestClientInterceptor()
                     .intercept(
-                            request(Map.of(LlmInterceptor.DOWNSTREAM_CALL_ATTRIBUTE, call)),
+                            request(Map.of(RestClientInterceptor.DOWNSTREAM_CALL_ATTRIBUTE, call)),
                             new byte[0],
                             (req, body) -> response);
 
@@ -86,9 +84,9 @@ class LlmInterceptorTest {
     void failsTheAttemptOnHttp300AndAbove() throws Exception {
         DiagnosticContext diagnostics = new DiagnosticContext();
         try (DownstreamCall call = diagnostics.downstreamCall("llm")) {
-            new LlmInterceptor("secret")
+            new RestClientInterceptor()
                     .intercept(
-                            request(Map.of(LlmInterceptor.DOWNSTREAM_CALL_ATTRIBUTE, call)),
+                            request(Map.of(RestClientInterceptor.DOWNSTREAM_CALL_ATTRIBUTE, call)),
                             new byte[0],
                             (req, body) -> response(429, "slow down", false));
         }
@@ -102,9 +100,9 @@ class LlmInterceptorTest {
     void failsTheAttemptOnA3xxStatus() throws Exception {
         DiagnosticContext diagnostics = new DiagnosticContext();
         try (DownstreamCall call = diagnostics.downstreamCall("llm")) {
-            new LlmInterceptor("secret")
+            new RestClientInterceptor()
                     .intercept(
-                            request(Map.of(LlmInterceptor.DOWNSTREAM_CALL_ATTRIBUTE, call)),
+                            request(Map.of(RestClientInterceptor.DOWNSTREAM_CALL_ATTRIBUTE, call)),
                             new byte[0],
                             (req, body) -> response(302, "", false));
         }
@@ -115,31 +113,31 @@ class LlmInterceptorTest {
     }
 
     @Test
-    void failsTheAttemptOnATransportExceptionAndRedactsTheKey() {
+    void failsTheAttemptOnATransportExceptionAndLetsErrorTextRedactSecrets() {
         DiagnosticContext diagnostics = new DiagnosticContext();
         try (DownstreamCall call = diagnostics.downstreamCall("llm")) {
-            assertThatThrownBy(() -> new LlmInterceptor("secret-key")
+            assertThatThrownBy(() -> new RestClientInterceptor()
                     .intercept(
-                            request(Map.of(LlmInterceptor.DOWNSTREAM_CALL_ATTRIBUTE, call)),
+                            request(Map.of(RestClientInterceptor.DOWNSTREAM_CALL_ATTRIBUTE, call)),
                             new byte[0],
                             (req, body) -> {
-                                throw new IOException("bad key secret-key");
+                                throw new IOException("bad key Bearer secret-key");
                             }))
                     .isInstanceOf(IOException.class);
         }
 
         assertThat(diagnostics.snapshot())
                 .containsEntry("downstream-llm-failures", "1")
-                .containsEntry("downstream-llm-errors", "bad key [redacted]");
+                .containsEntry("downstream-llm-errors", "bad key Bearer [redacted]");
     }
 
     @Test
     void failsTheAttemptWhenReadingTheBodyFails() {
         DiagnosticContext diagnostics = new DiagnosticContext();
         try (DownstreamCall call = diagnostics.downstreamCall("llm")) {
-            assertThatThrownBy(() -> new LlmInterceptor("secret")
+            assertThatThrownBy(() -> new RestClientInterceptor()
                     .intercept(
-                            request(Map.of(LlmInterceptor.DOWNSTREAM_CALL_ATTRIBUTE, call)),
+                            request(Map.of(RestClientInterceptor.DOWNSTREAM_CALL_ATTRIBUTE, call)),
                             new byte[0],
                             (req, body) -> response(200, null, true)))
                     .isInstanceOf(IOException.class);
