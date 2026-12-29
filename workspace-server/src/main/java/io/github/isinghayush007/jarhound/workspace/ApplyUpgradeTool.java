@@ -25,7 +25,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 import org.apache.maven.artifact.versioning.ComparableVersion;
 
@@ -93,8 +92,6 @@ final class ApplyUpgradeTool {
     private final WorkspaceScanner scanner;
     private final ServiceDependencies dependencies;
     private final McpJsonMapper json = McpJsonDefaults.getMapper();
-    // One lock for all files is enough: an edit takes milliseconds.
-    private final ReentrantLock editing = new ReentrantLock();
 
     private ApplyUpgradeTool(WorkspaceScanner scanner, ServiceDependencies dependencies) {
         this.scanner = scanner;
@@ -270,7 +267,7 @@ final class ApplyUpgradeTool {
 
     private CallToolOutcome apply(Upgrade upgrade, DiagnosticContext diagnostics) throws IOException {
         PomEdit.Result edit;
-        editing.lock();
+        PomFile.EDITING.lock();
         try {
             PomFile pom = PomFile.read(scanner.root(), upgrade.path());
             if (upgrade.fingerprint() != null && !upgrade.fingerprint().equals(pom.fingerprint())) {
@@ -280,7 +277,7 @@ final class ApplyUpgradeTool {
             edit = edit(pom, upgrade, upgrade.toVersion());
             pom.write(edit.text(), pom.fingerprint());
         } finally {
-            editing.unlock();
+            PomFile.EDITING.unlock();
         }
         String message = "Upgraded " + upgrade.arguments().pkg() + " from " + upgrade.fromVersion() + " to "
                 + upgrade.toVersion() + " in " + file(upgrade) + ".";

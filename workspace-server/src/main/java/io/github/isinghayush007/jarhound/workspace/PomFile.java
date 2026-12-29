@@ -3,6 +3,8 @@ package io.github.isinghayush007.jarhound.workspace;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -11,9 +13,11 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.NotDirectoryException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -22,6 +26,10 @@ record PomFile(Path path, String text, Charset charset, boolean byteOrderMark, S
 
     private static final Pattern XML_ENCODING = Pattern.compile("^\\s*<\\?xml[^>]*encoding\\s*=\\s*[\"']([^\"']+)");
     private static final String BYTE_ORDER_MARK = "\uFEFF";
+    // The file lock throws OverlappingFileLockException for a second thread of this process, so this lock is needed first.
+    static final ReentrantLock EDITING = new ReentrantLock();
+    private static final Path LOCK_FILE =
+            Path.of(System.getProperty("java.io.tmpdir"), "jarhound-" + System.getProperty("user.name") + ".lock");
 
     /** Reads the pom.xml of a folder of the workspace; one outside it or behind a symbolic link is refused. */
     static PomFile read(Path workspace, String folder) throws IOException {
@@ -67,11 +75,17 @@ record PomFile(Path path, String text, Charset charset, boolean byteOrderMark, S
             } catch (UnsupportedOperationException ignored) {
                 // Non-POSIX filesystem: keep the temporary file's permissions.
             }
-            // Not a lock: this stops an editor or another server that changed the file after the edit was based on it; only the move remains.
-            if (!expectedFingerprint.equals(sha256(Files.readAllBytes(path)))) {
-                throw new EditException("The pom.xml changed while the upgrade was being made; start again.");
+            EDITING.lock();
+            try (FileChannel channel = FileChannel.open(LOCK_FILE, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                    FileLock ignored = channel.lock()) {
+                // The lock is for other JarHound servers; the comparison is for editors.
+                if (!expectedFingerprint.equals(sha256(Files.readAllBytes(path)))) {
+                    throw new EditException("The pom.xml changed while the upgrade was being made; start again.");
+                }
+                Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE);
+            } finally {
+                EDITING.unlock();
             }
-            Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE);
         } finally {
             Files.deleteIfExists(temporary);
         }
