@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -35,6 +36,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.UnaryOperator;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -145,6 +148,72 @@ class WorkspaceNoticesTest {
             assertThat(server.diagnosticLines())
                     .anyMatch(line -> line.contains("method=\"resources/updated\"") && line.contains("uris=\"1\""));
             listener.assertNoErrors();
+        }
+    }
+
+    @Test
+    void projectAddedInPreexistingNestedFolderIsAnnounced() throws Exception {
+        Path workspace = workspaceWith("orders", simplePom("orders", "1.0.0"));
+        Files.createDirectories(workspace.resolve("team/nested"));
+
+        try (var server = McpWorkspaceServer.start(workspace)) {
+            McpSyncClient client = server.client();
+            Listener listener = open(client, spec -> spec.resourcesChanged().resourceUpdates(SERVICES));
+            awaitSubscribed(listener);
+
+            Files.writeString(workspace.resolve("team/nested/pom.xml"), simplePom("nested", "2.0.0"));
+            await(listener, 1, listener::resourcesListChanged, "resources/list_changed for nested project");
+            await(listener, 1, () -> listener.updated(SERVICES), "services updated for nested project");
+            assertThat(readText(client, SERVICES)).contains("\"path\":\"team/nested\"");
+            assertThat(readText(client, "repo://team%2Fnested/pom.xml")).contains("<version>2.0.0</version>");
+            listener.assertNoErrors();
+        }
+    }
+
+    @Test
+    void hiddenConfigFolderIsWatched() throws Exception {
+        Path workspace = workspaceWith("orders", simplePom("orders", "1.0.0"));
+        Path config = Files.createDirectories(tempDir.resolve(".hidden-config"));
+        Files.writeString(config.resolve("workspace.properties"), "edits=off\n");
+
+        try (var server = McpWorkspaceServer.start(workspace, config)) {
+            McpSyncClient client = server.client();
+            Listener listener = open(client, spec -> spec.toolsChanged());
+            awaitSubscribed(listener);
+            assertThat(toolNames(client)).doesNotContain("apply_upgrade");
+
+            Files.writeString(config.resolve("workspace.properties"), "edits=on\n");
+            await(listener, 1, listener::toolsChanged, "tools/list_changed for hidden config folder");
+            assertThat(toolNames(client)).contains("apply_upgrade");
+            listener.assertNoErrors();
+        }
+    }
+
+    @Test
+    void noticeDelayUsesTheChangedFilesModificationTime() throws Exception {
+        Path workspace = workspaceWith("orders", simplePom("orders", "1.0.0"));
+        try (var server = McpWorkspaceServer.start(workspace)) {
+            McpSyncClient client = server.client();
+            Listener listener = open(client, spec -> spec.resourceUpdates(ORDERS_POM));
+            awaitSubscribed(listener);
+
+            Path pom = workspace.resolve("orders/pom.xml");
+            Files.writeString(pom, simplePom("orders", "1.0.1"));
+            Files.setLastModifiedTime(pom, FileTime.fromMillis(System.currentTimeMillis() - 5_000));
+            await(listener, 1, () -> listener.updated(ORDERS_POM), "notice with an old modification time");
+            awaitUntil(
+                    () -> server.diagnosticLines().stream()
+                            .anyMatch(line -> line.contains("phase=\"notice\"")
+                                    && line.contains("method=\"resources/updated\"")),
+                    "notice diagnostics line");
+            String line = server.diagnosticLines().stream()
+                    .filter(diagnostic -> diagnostic.contains("phase=\"notice\"")
+                            && diagnostic.contains("method=\"resources/updated\""))
+                    .findFirst()
+                    .orElseThrow();
+            Matcher matcher = Pattern.compile("delay-ms=\"(\\d+)\"").matcher(line);
+            assertThat(matcher.find()).isTrue();
+            assertThat(Long.parseLong(matcher.group(1))).isGreaterThanOrEqualTo(4_000L);
         }
     }
 

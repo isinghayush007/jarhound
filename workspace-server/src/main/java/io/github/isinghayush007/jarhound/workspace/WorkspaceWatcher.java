@@ -11,10 +11,7 @@ import java.nio.file.WatchEvent;
 import java.nio.file.WatchKey;
 import java.nio.file.WatchService;
 import java.util.HashMap;
-import java.util.HashSet;
-import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
@@ -22,9 +19,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Watches the folders that matter in the workspace (folders with a pom.xml and their parents) and the
- * config folder with its prompts folder. Bursts of events are reported as one batch after 200 ms without
- * another event, and at most 1000 ms after the first one. It knows about files only, not about MCP.
+ * Watches the folders in the workspace except hidden ones, target and node_modules, plus the config folder
+ * with its prompts folder. Bursts of events are reported as one batch after 200 ms without another event,
+ * and at most 1000 ms after the first one. It knows about files only, not about MCP.
  *
  * <p>On macOS the JDK's WatchService polls every 2 seconds; the public API has no way to shorten that,
  * so a notice can arrive up to about 2 seconds after a file changes.
@@ -76,42 +73,25 @@ final class WorkspaceWatcher implements AutoCloseable {
             }
             register(configFolder.resolve(PromptFolder.DIRECTORY));
         }
-        Set<Path> pomDirs = new HashSet<>();
-        collectPomDirs(workspace, pomDirs);
-        pomDirs.forEach(this::register);
+        registerWorkspaceDirectories(workspace);
     }
 
-    // Walks the workspace without following symbolic links, collecting every folder with a pom.xml and its
-    // parents up to the workspace root, skipping hidden folders, target and node_modules.
-    private void collectPomDirs(Path directory, Set<Path> result) {
-        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(directory)) {
-            return;
-        }
-        Path pom = directory.resolve("pom.xml");
-        if (Files.isRegularFile(pom, LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(pom)) {
-            Path current = directory;
-            while (current != null && current.startsWith(workspace)) {
-                result.add(current);
-                if (current.equals(workspace)) {
-                    break;
-                }
-                current = current.getParent();
-            }
-        }
-        List<Path> children;
-        try (Stream<Path> stream = Files.list(directory)) {
-            children = stream.toList();
+    // Registers every existing folder under the workspace, skipping hidden folders, target, node_modules and
+    // symbolic links, so a pom.xml created later in an empty folder is still noticed.
+    private void registerWorkspaceDirectories(Path directory) {
+        try (Stream<Path> children = Files.list(directory)) {
+            children.filter(child -> {
+                        String name = child.getFileName() == null ? "" : child.getFileName().toString();
+                        return !WorkspaceScanner.ignoredDirectory(name)
+                                && Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)
+                                && !Files.isSymbolicLink(child);
+                    })
+                    .forEach(child -> {
+                        register(child);
+                        registerWorkspaceDirectories(child);
+                    });
         } catch (IOException e) {
-            return;
-        }
-        for (Path child : children) {
-            String name = child.getFileName() == null ? "" : child.getFileName().toString();
-            if (WorkspaceScanner.ignoredDirectory(name)) {
-                continue;
-            }
-            if (Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(child)) {
-                collectPomDirs(child, result);
-            }
+            // The folder vanished or cannot be read; the next batch sees its state.
         }
     }
 
@@ -120,14 +100,14 @@ final class WorkspaceWatcher implements AutoCloseable {
         if (normalized == null || keys.containsKey(normalized)) {
             return;
         }
-        if (!normalized.equals(workspace) && normalized.getFileName() != null
-                && WorkspaceScanner.ignoredDirectory(normalized.getFileName().toString())) {
-            return;
-        }
         boolean inWorkspace = normalized.startsWith(workspace);
         boolean inConfig = configFolder != null
                 && (normalized.startsWith(configFolder) || normalized.equals(configFolder.getParent()));
         if (!inWorkspace && !inConfig) {
+            return;
+        }
+        if (!normalized.equals(workspace) && !inConfig && normalized.getFileName() != null
+                && WorkspaceScanner.ignoredDirectory(normalized.getFileName().toString())) {
             return;
         }
         if (!Files.isDirectory(normalized, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(normalized)) {

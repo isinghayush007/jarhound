@@ -39,6 +39,7 @@ final class PromptFolder {
     private final Path folder;
     private final Map<String, Entry> entries = new HashMap<>();
     private volatile Snapshot snapshot = new Snapshot(List.of());
+    private volatile long lastTemplateChangeMillis = -1;
 
     PromptFolder(Path configFolder) {
         this.folder = configFolder == null ? null : configFolder.resolve(DIRECTORY);
@@ -52,6 +53,7 @@ final class PromptFolder {
         List<Path> files = listFiles();
         Map<String, Entry> next = new HashMap<>();
         List<Template> templates = new ArrayList<>();
+        long changedAt = Long.MAX_VALUE;
         for (Path file : files) {
             String fileName = file.getFileName().toString();
             byte[] bytes;
@@ -69,6 +71,15 @@ final class PromptFolder {
             String hash = sha256(bytes);
             Entry previous = entries.get(fileName);
             Entry entry = previous != null && previous.hash.equals(hash) ? previous : parse(fileName, bytes);
+            if (entry.template != null || (previous != null && previous.template != null)) {
+                if (!hash.equals(previous == null ? null : previous.hash)) {
+                    try {
+                        changedAt = Math.min(changedAt, Files.getLastModifiedTime(file).toMillis());
+                    } catch (IOException ignored) {
+                        // Fall back to the watch event time.
+                    }
+                }
+            }
             next.put(fileName, entry);
             if (entry.template != null) {
                 templates.add(entry.template);
@@ -78,6 +89,7 @@ final class PromptFolder {
         entries.putAll(next);
         templates.sort(Comparator.comparing(template -> template.definition().name()));
         snapshot = new Snapshot(List.copyOf(templates));
+        lastTemplateChangeMillis = changedAt == Long.MAX_VALUE ? -1 : changedAt;
     }
 
     // Lists the *.md files directly in the prompts folder, sorted by file name; a missing folder has none.
@@ -156,6 +168,11 @@ final class PromptFolder {
 
     Snapshot snapshot() {
         return snapshot;
+    }
+
+    /** The earliest modification time of a valid prompt file whose content changed in the last refresh, or -1. */
+    long lastTemplateChangeMillis() {
+        return lastTemplateChangeMillis;
     }
 
     Optional<Template> find(String name) {

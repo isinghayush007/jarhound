@@ -54,6 +54,7 @@ final class WorkspaceNotices {
     private final WorkspaceSettings settings;
     private final PromptFolder promptFolder;
     private final Path workspace;
+    private final Path configFolder;
     private final McpChangeFeed feed = new McpChangeFeed();
     private final DiagnosticLogger diagnosticsLogger = new DiagnosticLogger();
 
@@ -73,6 +74,7 @@ final class WorkspaceNotices {
         this.settings = settings;
         this.promptFolder = promptFolder;
         this.workspace = scanner.root();
+        this.configFolder = configFolder;
         WorkspaceWatcher watcher = null;
         try {
             watcher = new WorkspaceWatcher(workspace, configFolder, this::onBatch);
@@ -224,7 +226,6 @@ final class WorkspaceNotices {
     // Works out which resources, lists and prompts differ from the last snapshot and sends only the notices
     // that at least one open stream asked for.
     private void publish(Snapshot previous, Snapshot next, WorkspaceWatcher.Batch batch) {
-        long delayMs = Math.max(0, System.currentTimeMillis() - batch.firstEventMillis());
         ScanResult oldScan = previous.scan();
         ScanResult newScan = next.scan();
         boolean resourcesListChanged = !next.resources().equals(previous.resources());
@@ -259,6 +260,9 @@ final class WorkspaceNotices {
                 changedDependencyServices.add(service.path());
             }
         }
+
+        long changeMillis = changeMillis(next, changedPoms, toolsChanged, promptsChanged, batch);
+        long delayMs = Math.max(0, System.currentTimeMillis() - changeMillis);
 
         Set<String> updatedUris = new LinkedHashSet<>();
         if (servicesUpdated && activeUris.containsKey(WorkspaceResourceRepository.SERVICES_URI)) {
@@ -302,6 +306,39 @@ final class WorkspaceNotices {
         }
     }
 
+    // The earliest modification time of the files that changed, or the watch event time when none can be read.
+    private long changeMillis(
+            Snapshot next,
+            Set<String> changedPoms,
+            boolean toolsChanged,
+            boolean promptsChanged,
+            WorkspaceWatcher.Batch batch) {
+        long earliest = Long.MAX_VALUE;
+        for (String path : changedPoms) {
+            Long modified = next.pomModifiedMillis().get(path);
+            if (modified != null) {
+                earliest = Math.min(earliest, modified);
+            }
+        }
+        if (toolsChanged && configFolder != null) {
+            Path file = configFolder.resolve(WorkspaceSettings.FILE_NAME);
+            try {
+                if (Files.isRegularFile(file)) {
+                    earliest = Math.min(earliest, Files.getLastModifiedTime(file).toMillis());
+                }
+            } catch (IOException e) {
+                // Fall back to the watch event time.
+            }
+        }
+        if (promptsChanged) {
+            long modified = promptFolder.lastTemplateChangeMillis();
+            if (modified >= 0) {
+                earliest = Math.min(earliest, modified);
+            }
+        }
+        return earliest == Long.MAX_VALUE ? batch.firstEventMillis() : earliest;
+    }
+
     private void notify(String method, ServerChange change, int uris, long delayMs) {
         feed.broadcast(change);
         log("phase", "notice", "method", method, "uris", uris, "delay-ms", delayMs);
@@ -312,8 +349,9 @@ final class WorkspaceNotices {
         promptFolder.refresh();
         ScanResult scan = scanner.scan();
         Map<String, String> hashes = new TreeMap<>();
+        Map<String, Long> modified = new HashMap<>();
         Map<String, PomInfo> infos = new HashMap<>();
-        collectPoms(workspace, hashes, infos);
+        collectPoms(workspace, hashes, modified, infos);
         Map<String, List<String>> byCoordinates = new HashMap<>();
         infos.forEach((path, info) -> byCoordinates
                 .computeIfAbsent(coordinateKey(info.coordinates()), key -> new ArrayList<>())
@@ -326,6 +364,7 @@ final class WorkspaceNotices {
                 scan,
                 WorkspaceResourceRepository.resources(scan),
                 Map.copyOf(hashes),
+                Map.copyOf(modified),
                 Map.copyOf(closures),
                 promptFolder.snapshot(),
                 settings.editsEnabled());
@@ -358,8 +397,9 @@ final class WorkspaceNotices {
         return Set.copyOf(closure);
     }
 
-    // Walks every pom.xml in the workspace, recording its content hash and its coordinates, parent and modules.
-    private void collectPoms(Path directory, Map<String, String> hashes, Map<String, PomInfo> infos) {
+    // Walks every pom.xml in the workspace, recording its hash, modification time and build relationships.
+    private void collectPoms(
+            Path directory, Map<String, String> hashes, Map<String, Long> modified, Map<String, PomInfo> infos) {
         if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(directory)) {
             return;
         }
@@ -368,6 +408,7 @@ final class WorkspaceNotices {
             String relative = relativePath(pom);
             try {
                 hashes.put(relative, sha256(Files.readAllBytes(pom)));
+                modified.put(relative, Files.getLastModifiedTime(pom).toMillis());
             } catch (IOException e) {
                 // The file vanished or cannot be read; the next batch sees its state.
             }
@@ -389,7 +430,7 @@ final class WorkspaceNotices {
             children.filter(child -> !WorkspaceScanner.ignoredDirectory(nameOf(child)))
                     .filter(child -> Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)
                             && !Files.isSymbolicLink(child))
-                    .forEach(child -> collectPoms(child, hashes, infos));
+                    .forEach(child -> collectPoms(child, hashes, modified, infos));
         } catch (IOException e) {
             // The folder vanished or cannot be read; the next batch sees its state.
         }
@@ -448,6 +489,7 @@ final class WorkspaceNotices {
             ScanResult scan,
             List<Resource> resources,
             Map<String, String> pomHashes,
+            Map<String, Long> pomModifiedMillis,
             Map<String, Set<String>> closures,
             PromptFolder.Snapshot prompts,
             boolean editsEnabled) {
