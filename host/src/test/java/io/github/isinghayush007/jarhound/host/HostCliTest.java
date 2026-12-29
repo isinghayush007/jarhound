@@ -5078,6 +5078,101 @@ class HostCliTest {
     }
 
     @Test
+    void answerImmediatelyAfterApprovalPromptIsAccepted() throws Exception {
+        Path log = workDir.resolve("jarhound.log");
+        long logOffset = Files.exists(log) ? Files.size(log) : 0;
+        String calls = toolCallsAnswer(
+                "[" + functionCall("c1", "workspace__approve", jsonString("{\"id\":\"a1\"}")) + "]", 10, 2);
+        Map<String, String> props = fakeProps(List.of("echo"), List.of("approve"));
+        try (FakeLlm llmServer = new FakeLlm(
+                n -> n == 0 ? calls : chatAnswer("Second answer.", 20, 3, null), false)) {
+            String output = runPty(
+                    "approval",
+                    workDir.resolve("pty-approval.marker"),
+                    workDir.resolve("pty-approval.pid"),
+                    hostCommand(List.of(), llmProps(props, llmServer)));
+            assertThat(output).contains("PTY-OK");
+        }
+        assertThat(questionLogLines(log, logOffset)).singleElement().asString()
+                .contains("status=\"Success\"")
+                .contains("approvals-denied=\"1\"");
+    }
+
+    @Test
+    void ctrlCImmediatelyAfterApprovalPromptDeniesIt() throws Exception {
+        Path log = workDir.resolve("jarhound.log");
+        long logOffset = Files.exists(log) ? Files.size(log) : 0;
+        String calls = toolCallsAnswer(
+                "[" + functionCall("c1", "workspace__approve", jsonString("{\"id\":\"a1\"}")) + "]", 10, 2);
+        Map<String, String> props = fakeProps(List.of("echo"), List.of("approve"));
+        try (FakeLlm llmServer = new FakeLlm(
+                n -> n == 0 ? calls : chatAnswer("Second answer.", 20, 3, null), false)) {
+            String output = runPty(
+                    "approval_ctrl_c",
+                    workDir.resolve("pty-approval-int.marker"),
+                    workDir.resolve("pty-approval-int.pid"),
+                    hostCommand(List.of(), llmProps(props, llmServer)));
+            assertThat(output).contains("PTY-OK");
+        }
+        assertThat(questionLogLines(log, logOffset)).singleElement().asString()
+                .contains("status=\"Success\"")
+                .contains("approvals-denied=\"1\"");
+    }
+
+    @Test
+    void pastedAnswersImmediatelyAfterFirstFormFieldAreAccepted() throws Exception {
+        Path log = workDir.resolve("jarhound.log");
+        long logOffset = Files.exists(log) ? Files.size(log) : 0;
+        String calls = toolCallsAnswer(
+                "[" + functionCall("c1", "workspace__elicit", "{}") + "]", 10, 2);
+        Map<String, String> props = fakeProps(List.of("elicit"), List.of());
+        try (FakeLlm llmServer = new FakeLlm(
+                n -> n == 0 ? calls : chatAnswer("Second answer.", 20, 3, null), false)) {
+            String output = runPty(
+                    "form",
+                    workDir.resolve("pty-form.marker"),
+                    workDir.resolve("pty-form.pid"),
+                    hostCommand(List.of(), llmProps(props, llmServer)));
+            assertThat(output).contains("PTY-OK");
+            assertThat(llmServer.bodies()).hasSize(2);
+            JsonNode messages = JSON.readTree(llmServer.bodies().get(1)).path("messages");
+            assertThat(messages.get(messages.size() - 1).path("content").stringValue())
+                    .contains("action=ACCEPT")
+                    .contains("\"name\":\"abc\"")
+                    .contains("\"count\":3")
+                    .contains("\"choice\":\"red\"");
+        }
+        assertThat(questionLogLines(log, logOffset)).singleElement().asString()
+                .contains("status=\"Success\"")
+                .contains("elicitations=\"1\"");
+    }
+
+    @Test
+    void ctrlCImmediatelyAfterFirstFormFieldCancelsTheForm() throws Exception {
+        Path log = workDir.resolve("jarhound.log");
+        long logOffset = Files.exists(log) ? Files.size(log) : 0;
+        String calls = toolCallsAnswer(
+                "[" + functionCall("c1", "workspace__elicit", "{}") + "]", 10, 2);
+        Map<String, String> props = fakeProps(List.of("elicit"), List.of());
+        try (FakeLlm llmServer = new FakeLlm(
+                n -> n == 0 ? calls : chatAnswer("Second answer.", 20, 3, null), false)) {
+            String output = runPty(
+                    "form_ctrl_c",
+                    workDir.resolve("pty-form-int.marker"),
+                    workDir.resolve("pty-form-int.pid"),
+                    hostCommand(List.of(), llmProps(props, llmServer)));
+            assertThat(output).contains("PTY-OK");
+            assertThat(llmServer.bodies()).hasSize(2);
+            JsonNode messages = JSON.readTree(llmServer.bodies().get(1)).path("messages");
+            assertThat(messages.get(messages.size() - 1).path("content").stringValue())
+                    .contains("action=CANCEL");
+        }
+        assertThat(questionLogLines(log, logOffset)).singleElement().asString()
+                .contains("status=\"Success\"")
+                .contains("elicitations=\"1\"");
+    }
+
+    @Test
     void aChangeWhileTypingShowsAboveTheLineAndUpdatesToolsForTheNextQuestion() throws Exception {
         Path log = Path.of("jarhound.log");
         long logOffset = Files.exists(log) ? Files.size(log) : 0;
@@ -5210,6 +5305,7 @@ class HostCliTest {
         private final CountDownLatch firstArrived = new CountDownLatch(1);
         private final CountDownLatch releaseFirst = new CountDownLatch(1);
         private final AtomicInteger requests = new AtomicInteger();
+        private final List<String> bodies = Collections.synchronizedList(new ArrayList<>());
         private final boolean holdFirst;
         private final Path arrivedFile;
         private final IntFunction<String> answerFor;
@@ -5225,9 +5321,11 @@ class HostCliTest {
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
             server.createContext("/v1/chat/completions", exchange -> {
+                String requestBody;
                 try (InputStream body = exchange.getRequestBody()) {
-                    body.readAllBytes();
+                    requestBody = new String(body.readAllBytes(), StandardCharsets.UTF_8);
                 }
+                bodies.add(requestBody);
                 int number = requests.getAndIncrement();
                 if (holdFirst && number == 0) {
                     firstArrived.countDown();
@@ -5252,6 +5350,12 @@ class HostCliTest {
 
         String baseUrl() {
             return "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
+        }
+
+        List<String> bodies() {
+            synchronized (bodies) {
+                return List.copyOf(bodies);
+            }
         }
 
         boolean awaitFirst() throws InterruptedException {

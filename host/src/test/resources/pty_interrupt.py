@@ -51,6 +51,35 @@ def main():
     try:
         if not read_until(b"> ", 30):
             fail("no prompt at startup", output)
+        if scenario in ("approval", "approval_ctrl_c", "form", "form_ctrl_c"):
+            send(b"Fill\n" if scenario in ("form", "form_ctrl_c") else b"Act\n")
+            if scenario in ("form", "form_ctrl_c"):
+                if not read_until(b"workspace: Name (required)", 15):
+                    fail("form did not appear", output)
+                before_answer = len(output)
+                send(b"\x03" if scenario == "form_ctrl_c" else b"abc\r\r1\ry\r")
+            else:
+                if not read_until(b"Allow this? [y/N]", 15):
+                    fail("approval did not appear", output)
+                before_answer = len(output)
+                send(b"\x03" if scenario == "approval_ctrl_c" else b"n\r")
+            if not read_until(b"Second answer.", 15, before_answer):
+                fail("question did not continue after the answer", output)
+            send(b"exit\n")
+            deadline = time.time() + 15
+            while True:
+                wpid, status = os.waitpid(pid, os.WNOHANG)
+                if wpid == pid:
+                    code = os.waitstatus_to_exitcode(status)
+                    break
+                if time.time() > deadline:
+                    os.kill(pid, signal.SIGKILL)
+                    fail("host did not exit", output)
+                time.sleep(0.05)
+            if code != 0:
+                fail("host exited with %d" % code, output)
+            print("PTY-OK")
+            return
         send(b"First?\n" if scenario == "llm" else b"Run slow\n")
         deadline = time.time() + 15
         while not marker_seen():

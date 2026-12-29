@@ -170,10 +170,6 @@ final class Terminal {
                 if (closed) {
                     return;
                 }
-                if (questionOpen) {
-                    // A question is being shown or sits between its lines: early keys are never answers.
-                    continue;
-                }
                 if (character == 3) {
                     Thread worker = workingThread.get();
                     if (worker != null) {
@@ -198,7 +194,7 @@ final class Terminal {
     }
 
     private boolean watchingInput() {
-        return questionOpen || workingThread.get() != null;
+        return workingThread.get() != null && !questionOpen;
     }
 
     private void signalInputChanged() {
@@ -213,8 +209,6 @@ final class Terminal {
     private Optional<String> readAnswerWithEmptyInput() {
         inputLock.lock();
         try {
-            pendingInput.setLength(0);
-            discardTerminalInput();
             return Optional.of(answerReader.readLine(""));
         } finally {
             inputLock.unlock();
@@ -328,10 +322,11 @@ final class Terminal {
     /** Begins one question to the user; a second question waits until this one ends. */
     void beginQuestion() {
         interactionLock.lock();
-        questionOpen = true;
         inputLock.lock();
         try {
+            questionOpen = true;
             pendingInput.setLength(0);
+            discardTerminalInput();
             inputChanged.signalAll();
         } finally {
             inputLock.unlock();
