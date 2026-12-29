@@ -1,0 +1,111 @@
+package io.github.isinghayush007.jarhound.workspace;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+class BuildOutputTest {
+
+    @Test
+    void readsMavenThreeMavenFourAndOtherGoalLines() {
+        List<String> messages = new ArrayList<>();
+        BuildOutput output = new BuildOutput(Path.of("/tmp/workspace"), "orders-service", messages::add);
+
+        output.accept("[INFO] --- resources:3.3.1:resources (default-resources) @ orders-service ---");
+        output.accept("[INFO] --- compiler:compile (default-compile) @ orders-service ---");
+        output.accept("[INFO] --- org.apache.maven.plugins:maven-surefire-plugin:3.2.5:test "
+                + "(default-test) @ orders-service ---");
+        output.accept("[INFO] --- maven-jar-plugin:3.4.1:jar @ orders-service ---");
+        output.accept("[INFO] --- not a goal line at all ---");
+        output.accept("[INFO] ------------------------------------------------------------------------");
+
+        assertThat(messages).containsExactly(
+                "orders-service: resources:resources",
+                "orders-service: compiler:compile",
+                "orders-service: surefire:test",
+                "orders-service: jar:jar");
+        assertThat(output.failedStep()).isEqualTo("jar:jar");
+    }
+
+    @Test
+    void prefixesTheReactorPositionInABuildOfSeveralModules() {
+        List<String> messages = new ArrayList<>();
+        BuildOutput output = new BuildOutput(Path.of("/tmp/workspace"), "multi", messages::add);
+
+        output.accept("[INFO] Building multi 1.0.0 [1/3]");
+        output.accept("[INFO] --- resources:3.3.1:resources (default-resources) @ multi ---");
+        output.accept("[INFO] Building b 1.0.0                                                    [3/3]");
+        output.accept("[INFO] --- compiler:3.13.0:compile (default-compile) @ b ---");
+
+        assertThat(messages).containsExactly("[1/3] multi: resources:resources", "[3/3] b: compiler:compile");
+    }
+
+    @Test
+    void makesPathsRelativeAndKeepsOrderWithoutDuplicatesHelpOrStackTraces() {
+        BuildOutput output = new BuildOutput(Path.of("/home/user/workspace"), "orders-service", null);
+
+        output.accept("[INFO] --- compiler:3.13.0:compile (default-compile) @ orders-service ---");
+        output.accept("[ERROR] COMPILATION ERROR : ");
+        output.accept("[ERROR] /home/user/workspace/orders-service/src/main/java/App.java:[2,65] cannot find symbol");
+        output.accept("[INFO] 1 error");
+        output.accept("[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.13.0:compile "
+                + "(default-compile) on project orders-service: Compilation failure");
+        output.accept("[ERROR] /home/user/workspace/orders-service/src/main/java/App.java:[2,65] cannot find symbol");
+        output.accept("[ERROR]   symbol:   variable foo");
+        output.accept("[ERROR]   location: class com.example.App");
+        output.accept("[ERROR] -> [Help 1]");
+        output.accept("[ERROR] ");
+        output.accept("[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.");
+        output.accept("[ERROR] Re-run Maven using the -X switch to enable full debug logging.");
+        output.accept("[ERROR] For more information about the errors and possible solutions, please read the "
+                + "following articles:");
+        output.accept("[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException");
+
+        assertThat(output.errors()).containsExactly(
+                "orders-service/src/main/java/App.java:[2,65] cannot find symbol",
+                "Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.13.0:compile "
+                        + "(default-compile) on project orders-service: Compilation failure",
+                "symbol:   variable foo",
+                "location: class com.example.App");
+    }
+
+    @Test
+    void namesAFailedTestWithItsClassMethodAndMessage() {
+        BuildOutput output = new BuildOutput(Path.of("/home/user/workspace"), "test-fail", null);
+
+        output.accept("[INFO] --- surefire:3.2.5:test (default-test) @ test-fail ---");
+        output.accept("[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.021 s "
+                + "<<< FAILURE! -- in com.example.AppTest");
+        output.accept("[ERROR] com.example.AppTest.adds -- Time elapsed: 0.012 s <<< FAILURE!");
+        output.accept("org.opentest4j.AssertionFailedError: expected: <3> but was: <2>");
+        output.accept("\tat org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:531)");
+        output.accept("\tat com.example.AppTest.adds(AppTest.java:4)");
+        output.accept("[INFO] ");
+        output.accept("[ERROR] Failures: ");
+        output.accept("[ERROR]   AppTest.adds:4 expected: <3> but was: <2>");
+        output.accept("[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0");
+        output.accept("[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.5:test "
+                + "(default-test) on project test-fail: There are test failures.");
+
+        assertThat(output.errors()).containsExactly(
+                "com.example.AppTest.adds: org.opentest4j.AssertionFailedError: expected: <3> but was: <2>",
+                "Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.5:test "
+                        + "(default-test) on project test-fail: There are test failures.");
+    }
+
+    @Test
+    void capsErrorsAtTwentyLinesAndFourThousandCharacters() {
+        BuildOutput output = new BuildOutput(Path.of("/tmp/workspace"), "big", null);
+
+        for (int i = 0; i < 30; i++) {
+            output.accept("[ERROR] " + "x".repeat(300) + " line " + i);
+        }
+
+        assertThat(output.errors()).hasSizeLessThanOrEqualTo(20);
+        assertThat(output.errors().stream().mapToInt(String::length).sum()).isLessThanOrEqualTo(4_000);
+        assertThat(String.join("", output.errors())).contains("line 0");
+    }
+}

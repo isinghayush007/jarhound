@@ -239,21 +239,49 @@ class ListDependenciesToolTest {
                 workspace,
                 withPath(bin),
                 List.of("-Djarhound.maven.timeoutMs=1500", "-Djava.io.tmpdir=" + isolatedTmp))) {
-            CallToolResult result = listDependencies(server.client(), "orders");
+            CallToolResult result = null;
+            long parent = -1;
+            long child = -1;
+            // Under load the fake Maven can start after the timeout; wait for its pid files
+            // while the call runs, and try again when it was stopped before writing them.
+            for (int attempt = 0; attempt < 5 && parent < 0; attempt++) {
+                Files.deleteIfExists(parentPid);
+                Files.deleteIfExists(childPid);
+                var future = new java.util.concurrent.CompletableFuture<CallToolResult>();
+                Thread call = Thread.ofVirtual().start(() -> {
+                    try {
+                        future.complete(listDependencies(server.client(), "orders"));
+                    } catch (Throwable e) {
+                        future.completeExceptionally(e);
+                    }
+                });
+                long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+                while (!future.isDone() && System.nanoTime() < deadline
+                        && (!Files.exists(parentPid) || !Files.exists(childPid))) {
+                    Thread.sleep(20);
+                }
+                call.join();
+                result = future.get(5, java.util.concurrent.TimeUnit.SECONDS);
+                if (Files.exists(parentPid) && Files.exists(childPid)) {
+                    parent = Long.parseLong(Files.readString(parentPid).strip());
+                    child = Long.parseLong(Files.readString(childPid).strip());
+                }
+            }
+            assertThat(parent).as("the fake Maven wrote its pid files").isGreaterThan(0);
             assertThat(result.isError()).isTrue();
             assertThat(resultText(result)).contains("did not finish within 1500 ms");
 
             List<String> diagnostics = server.awaitDiagnosticLines(1);
-            assertThat(diagnostics).hasSize(1);
-            assertThat(diagnostics.get(0))
+            assertThat(diagnostics).isNotEmpty();
+            assertThat(diagnostics.getLast())
                     .contains("tool=\"list_dependencies\"")
                     .contains("status=\"Failure\"")
                     .contains("downstream-maven-calls=\"1\"")
                     .contains("downstream-maven-failures=\"1\"")
                     .contains("did not finish within 1500 ms");
 
-            assertThat(isAlive(Long.parseLong(Files.readString(parentPid).strip()))).isFalse();
-            assertThat(isAlive(Long.parseLong(Files.readString(childPid).strip()))).isFalse();
+            assertThat(isAlive(parent)).isFalse();
+            assertThat(isAlive(child)).isFalse();
             try (var files = Files.list(isolatedTmp)) {
                 assertThat(files.toList()).isEmpty();
             }

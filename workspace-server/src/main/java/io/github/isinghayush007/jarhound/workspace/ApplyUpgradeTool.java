@@ -18,6 +18,7 @@ import io.modelcontextprotocol.modern.McpSchema.Tool;
 import io.modelcontextprotocol.modern.McpSchema.ToolAnnotations;
 import io.modelcontextprotocol.modern.server.InputResponses;
 import io.modelcontextprotocol.modern.server.McpRequestContext;
+import io.modelcontextprotocol.modern.server.McpSyncResponse;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.HashSet;
@@ -110,8 +111,12 @@ final class ApplyUpgradeTool {
                         .openWorldHint(true)
                         .build())
                 .build();
+        ApplyUpgradeTool tool = new ApplyUpgradeTool(scanner, dependencies);
         return new WorkspaceTool(
-                definition, new ApplyUpgradeTool(scanner, dependencies)::call, settings::editsEnabled);
+                definition,
+                (context, request, diagnostics) ->
+                        McpSyncResponse.result(tool.call(context, request, diagnostics)),
+                settings::editsEnabled);
     }
 
     /** The arguments of a call. A retry must bring the same ones as the call that asked the question. */
