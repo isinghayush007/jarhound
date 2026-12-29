@@ -237,7 +237,13 @@ class WorkspaceServerTest {
 
             assertThat(services(content))
                     .extracting(service -> service.get("path"))
-                    .containsExactly("inventory-service", "orders-service", "payments-service");
+                    .containsExactly(
+                            "inventory-service",
+                            "notifications-service",
+                            "orders-service",
+                            "payments-service",
+                            "reports-service",
+                            "storefront-service");
             assertThat(services(content)
                             .stream()
                             .filter(service -> service.get("path").equals("orders-service"))

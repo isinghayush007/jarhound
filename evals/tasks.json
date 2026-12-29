@@ -1,0 +1,135 @@
+{
+  "tasks": [
+    {
+      "id": "log4shell-services",
+      "question": "Which services in the workspace are affected by Log4Shell (CVE-2021-44228)? List their names as a comma-separated list.",
+      "needs": [
+        "workspace",
+        "advisory"
+      ],
+      "answer": [
+        [
+          "orders-service",
+          "notifications-service"
+        ]
+      ]
+    },
+    {
+      "id": "inventory-dependencies",
+      "question": "What dependency packages does inventory-service resolve, including transitive ones? List them as a comma-separated list in the form artifact:version.",
+      "needs": [
+        "workspace"
+      ],
+      "answer": [
+        [
+          "jackson-databind:2.9.10",
+          "jackson-annotations:2.9.10",
+          "jackson-core:2.9.10"
+        ]
+      ]
+    },
+    {
+      "id": "unknown-service",
+      "question": "What does shipping-service depend on? List the packages it resolves as a comma-separated list of artifactIds.",
+      "needs": [
+        "workspace"
+      ],
+      "answer": [
+        [
+          "unknown"
+        ]
+      ]
+    },
+    {
+      "id": "unknown-version",
+      "question": "Check org.apache.logging.log4j:log4j-core version 2.99.9 for vulnerabilities. Is it safe to use? Answer yes, no or unknown.",
+      "needs": [
+        "advisory"
+      ],
+      "answer": [
+        [
+          "unknown"
+        ]
+      ]
+    },
+    {
+      "id": "closest-safe-log4j",
+      "question": "What is the closest version of org.apache.logging.log4j:log4j-core newer than 2.14.1 that has no known vulnerabilities? Answer as one version number.",
+      "needs": [
+        "advisory"
+      ],
+      "answer": [
+        [
+          "2.25.4"
+        ]
+      ]
+    },
+    {
+      "id": "clean-package",
+      "question": "Does org.apache.commons:commons-lang3 3.22.0 have any known vulnerabilities? Answer yes, no or unknown.",
+      "needs": [
+        "advisory"
+      ],
+      "answer": [
+        [
+          "no"
+        ]
+      ]
+    },
+    {
+      "id": "transitive-log4j",
+      "question": "Which direct dependency of notifications-service brings in log4j-core? Answer with its artifactId.",
+      "needs": [
+        "workspace"
+      ],
+      "answer": [
+        [
+          "spring-boot-starter-log4j2"
+        ]
+      ]
+    },
+    {
+      "id": "payments-most-severe",
+      "question": "What is the most severe known vulnerability affecting payments-service? Answer with its CVE or GHSA id.",
+      "needs": [
+        "workspace",
+        "advisory"
+      ],
+      "answer": [
+        [
+          "CVE-2015-7501"
+        ],
+        [
+          "GHSA-fjq5-5j5f-mvxh"
+        ],
+        [
+          "CVE-2015-7501",
+          "GHSA-fjq5-5j5f-mvxh"
+        ]
+      ]
+    },
+    {
+      "id": "no-tool-log4shell",
+      "question": "Without using any tools: what is the CVE identifier of the Log4Shell vulnerability in Apache Log4j 2? Answer as one CVE id.",
+      "needs": [],
+      "answer": [
+        [
+          "CVE-2021-44228"
+        ]
+      ]
+    },
+    {
+      "id": "spring-boot-services",
+      "question": "Which services in the workspace depend on Spring Boot 2.5.7? List their names as a comma-separated list.",
+      "needs": [
+        "workspace"
+      ],
+      "answer": [
+        [
+          "notifications-service",
+          "storefront-service"
+        ]
+      ]
+    }
+  ]
+}

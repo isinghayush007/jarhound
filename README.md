@@ -12,6 +12,7 @@ Status: the workspace server, the raw client and the host chat work today. The h
 - `raw-client`: an MCP 2026-07-28 client written by hand, with no SDK, used as a smoke test and to show the real messages. It runs `server/discover`, `tools/list` and an optional `--call`, and can trace every message.
 - `host`: the program you run. It reads config, asks an LLM in the OpenAI chat format, keeps the conversation, and writes one diagnostic line per question to `jarhound.log`.
 - `sandbox`: a Docker container that runs Python code written by the LLM and talks to the host in lines of JSON over stdin and stdout. The LLM calls our MCP tools as Python functions through it.
+- `evals`: the evaluation questions, a replay server for OSV.dev and deps.dev, the runner and the report (Python, standard library only). See [Evaluation](#evaluation).
 
 Warning: Maven can load extensions from a project (`.mvn/`, build extensions), so point the server only at folders you trust.
 
@@ -122,7 +123,7 @@ See the real messages with `--trace`:
 java -jar raw-client/target/raw-client.jar --trace --call list_services -- java -jar workspace-server/target/workspace-server.jar samples
 ```
 
-Trimmed output (server log lines are omitted; `...` marks where long lines are shortened):
+Trimmed output (server log lines are omitted; `...` marks where long lines are shortened; captured before the three newer samples were added):
 
 ```text
 sent: {"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",...}}}
@@ -207,6 +208,96 @@ java -jar advisory-server/target/advisory-server.jar
 ```
 
 It listens on `127.0.0.1:8090` only, with the MCP endpoint at `http://127.0.0.1:8090/mcp`. Requests that send an `Origin` header, or a foreign `Host` header, are refused.
+
+## Evaluation
+
+The evaluation checks whether the agent gives right answers on the sample services, and later
+measures what tool search, generated code and caching save. Questions and their accepted
+answers are in `evals/tasks.json`: each has an `id`, a `question`, `needs` (the servers it uses,
+`workspace` and/or `advisory`) and `answer`, a list of accepted answer sets. The runner adds the
+same instruction to every question: end with one line `ANSWER: ...` (or `ANSWER: unknown`).
+A question counts as solved when the last `ANSWER` line matches one of its accepted answer sets
+after trimming, lower case and removing quotes, markdown marks and a final full stop. The text
+around the answer line is not judged, and a missing `ANSWER` line counts as not solved.
+
+A run stopped by a rate limit or an overloaded model is not counted as a wrong answer: it is
+kept apart, retried, and counted in its own column. A crash, timeout or other host error is
+recorded as an error and counts as not solved. A run whose answer has no diagnostics line is
+recorded as an error and left out of the medians.
+
+### Run the evaluation
+
+Build the jars first, get an API key and export it (the key stays in the environment and is
+never written to a result file):
+
+```sh
+mvn --batch-mode --no-transfer-progress verify
+export GEMINI_API_KEY=your-key
+python3 evals/run_evals.py --runs 3 --name baseline
+```
+
+Each run gets a fresh temporary folder, runs `java -jar host/target/host.jar "<question>"`, and
+reads the `diagnostics` line from `jarhound.log`. Every finished run is appended at once to
+`evals/results/<name>.jsonl`; run the same command again to continue where it stopped. Useful
+options: `--tasks a,b`, `--model`, `--set KEY=VALUE` (environment for the host), `--pause`
+(seconds between runs), `--timeout` (seconds per run, default 180) and `--record`. The runner
+starts the replay server and the advisory server on free ports when a selected question needs
+them, and stops them at the end and on Ctrl-C. It sets `JARHOUND_WORKSPACE` to the repository's
+`samples` folder and, when the advisory server is running, `JARHOUND_ADVISORY_URL` to its MCP
+endpoint for the host; these names must match the host configuration, and `--set` overrides
+them. The advisory server gets `JARHOUND_ADVISORY_OSV_URL`,
+`JARHOUND_ADVISORY_OSV_BATCH_URL` and `JARHOUND_ADVISORY_DEPS_DEV_URL`.
+
+### Recorded answers
+
+OSV.dev answers change when a new advisory is published, so the evaluation replays recorded
+answers instead of calling the real services. `evals/recorded/recorded.json` holds answers
+recorded on 2026-12-29 for every package in the samples, `log4j-core` 2.99.9, and the
+version lists and batch queries for `log4j-core`, `commons-lang3` and `commons-collections`.
+Run with `--record` during the first real runs: it answers from the recording where it can,
+calls OSV.dev and deps.dev only for requests that are missing, and saves those. In normal
+replay mode a request that was not recorded gets HTTP 501, is printed, and stops the evaluation
+with an error, so a stale recording shows up at once. `evals/replay.py --record` and `--replay`
+can also be run by hand; the advisory server is pointed at it with
+`JARHOUND_ADVISORY_OSV_URL`, `JARHOUND_ADVISORY_OSV_BATCH_URL` and
+`JARHOUND_ADVISORY_DEPS_DEV_URL`.
+
+### Report
+
+```sh
+python3 evals/report.py baseline
+python3 evals/report.py baseline tools --update-readme
+```
+
+The report prints one Markdown table with one row per results file: model, UTC date, runs,
+solved percent, median tokens (input plus output), median LLM requests, median tool calls,
+median time in milliseconds, the number of runs without an `ANSWER` line and the number of
+rate-limited attempts kept apart. Medians cover runs that wrote a diagnostics line.
+`--update-readme` replaces the table between the `evals-results:start` and
+`evals-results:end` comments in this README.
+
+### What the numbers do not say
+
+- The samples are six tiny services with ten questions, not a benchmark of real projects.
+- A row is one model on one date. It says nothing about another model, a later date, or a new
+  advisory published after the answers were recorded.
+- Tokens are what the provider reported as input plus output tokens; there is no cost estimate
+  and no measure of answer quality beyond the accepted answers.
+- Time is the question's `total-latency-ms` from the diagnostics line on one machine; JVM and
+  Spring startup are not included. Medians hide the spread, and crashed or timed-out runs
+  without a diagnostics line are not in the token and time medians.
+- Only the last `ANSWER` line is judged. A right answer written only in prose, or with an extra
+  value on the line, counts as not solved.
+- Two of the ten questions accept `unknown`, so an agent that always answers `ANSWER: unknown`
+  solves 2 of 10; read the table with that baseline in mind.
+- The host cannot use the advisory server yet. Questions whose `needs` includes `advisory` only
+  work once the host can, and then only from the recorded answers in `evals/recorded/`.
+
+## Evaluation results
+
+<!-- evals-results:start -->
+_No results recorded yet._
+<!-- evals-results:end -->
 
 ## raw-client
 
