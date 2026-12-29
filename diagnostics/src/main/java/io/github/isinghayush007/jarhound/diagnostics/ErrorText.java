@@ -6,12 +6,11 @@ import java.util.regex.Pattern;
 final class ErrorText {
 
     private static final int MAX_LENGTH = 200;
-    private static final Pattern URL_QUERY = Pattern.compile(
-            "(?i)((?:[a-z][a-z0-9+.-]*://|www\\.)[^\\s?]*|[^\\s?]*[./][^\\s?]*)\\?[^\\s]*");
+    private static final Pattern URL_QUERY = Pattern.compile("(?<=\\S)\\?[^\\s\"'<>]+");
     private static final Pattern BEARER =
             Pattern.compile("(?i)\\bBearer\\s+[A-Za-z0-9._~+/=-]+");
     private static final Pattern API_KEY = Pattern.compile(
-            "(?i)([\"']?\\bapi[_-]?key\\b[\"']?)(\\s*[=:]\\s*)([\"']?)[^\\s,;&\"']+\\3");
+            "(?i)(\\bapi[_-]?key\\b[\"']?\\s*[=:]\\s*[\"']?)[^\\s,;&\"']+");
 
     private ErrorText() {
     }
@@ -32,9 +31,9 @@ final class ErrorText {
             return "Unknown error";
         }
         String text = message.replaceAll("\\R+", " ");
-        text = URL_QUERY.matcher(text).replaceAll("$1");
+        text = URL_QUERY.matcher(text).replaceAll("");
         text = BEARER.matcher(text).replaceAll("Bearer [redacted]");
-        text = API_KEY.matcher(text).replaceAll("$1$2$3[redacted]$3");
+        text = API_KEY.matcher(text).replaceAll("$1[redacted]");
         text = text.trim();
         return text.length() <= MAX_LENGTH ? text : text.substring(0, MAX_LENGTH);
     }

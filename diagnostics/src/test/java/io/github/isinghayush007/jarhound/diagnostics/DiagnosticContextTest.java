@@ -2,9 +2,11 @@ package io.github.isinghayush007.jarhound.diagnostics;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import java.io.IOException;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
@@ -118,12 +120,34 @@ class DiagnosticContextTest {
     }
 
     @Test
+    void redactsCutOffJsonApiKey() {
+        context.fail(new RuntimeException("{\"apiKey\":\"sk-live-SECRET123"));
+
+        assertThat(context.snapshot().get("error"))
+                .isEqualTo("{\"apiKey\":\"[redacted]")
+                .doesNotContain("SECRET123");
+    }
+
+    @Test
     void stripsQueryStringsFromRelativeRequestTargets() {
         context.fail(new RuntimeException("GET /v1/things?token=SECRET123 failed"));
-
         assertThat(context.snapshot().get("error"))
                 .isEqualTo("GET /v1/things failed")
                 .doesNotContain("SECRET123");
+
+        var second = new DiagnosticContext(clock);
+        second.fail(new RuntimeException("login?token=SECRET123"));
+        assertThat(second.snapshot().get("error")).isEqualTo("login");
+    }
+
+    @Test
+    void sanitizesLongBodiesWithoutSpacesQuickly() {
+        String body = "{\"file\":\"a/b.c\",\"v\":\"1.2.3\"},".repeat(200);
+
+        assertTimeoutPreemptively(Duration.ofSeconds(2), () -> {
+            context.fail(new RuntimeException(body));
+            assertThat(context.snapshot().get("error")).hasSize(200);
+        });
     }
 
     @Test
