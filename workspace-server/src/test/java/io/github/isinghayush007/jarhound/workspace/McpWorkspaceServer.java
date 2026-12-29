@@ -30,20 +30,35 @@ final class McpWorkspaceServer implements AutoCloseable {
     private final Thread stderrPump;
 
     static McpWorkspaceServer start(Path folder) throws IOException {
-        return new McpWorkspaceServer(folder, Map.of(), List.of());
+        return new McpWorkspaceServer(folder, null, Map.of(), List.of());
     }
 
     static McpWorkspaceServer start(Path folder, Map<String, String> environment) throws IOException {
-        return new McpWorkspaceServer(folder, environment, List.of());
+        return new McpWorkspaceServer(folder, null, environment, List.of());
     }
 
     static McpWorkspaceServer start(Path folder, Map<String, String> environment, List<String> jvmOptions)
             throws IOException {
-        return new McpWorkspaceServer(folder, environment, jvmOptions);
+        return new McpWorkspaceServer(folder, null, environment, jvmOptions);
+    }
+
+    static McpWorkspaceServer start(Path folder, Path configFolder) throws IOException {
+        return new McpWorkspaceServer(folder, configFolder, Map.of(), List.of());
+    }
+
+    static McpWorkspaceServer start(Path folder, Path configFolder, List<String> jvmOptions) throws IOException {
+        return new McpWorkspaceServer(folder, configFolder, Map.of(), jvmOptions);
+    }
+
+    static McpWorkspaceServer start(
+            Path folder, Path configFolder, Map<String, String> environment, List<String> jvmOptions)
+            throws IOException {
+        return new McpWorkspaceServer(folder, configFolder, environment, jvmOptions);
     }
 
     /** Starts the server process with the given environment and JVM options, then connects the stdio client. */
-    private McpWorkspaceServer(Path folder, Map<String, String> environment, List<String> jvmOptions)
+    private McpWorkspaceServer(
+            Path folder, Path configFolder, Map<String, String> environment, List<String> jvmOptions)
             throws IOException {
         List<String> command = new ArrayList<>();
         command.add(javaExecutable());
@@ -53,6 +68,9 @@ final class McpWorkspaceServer implements AutoCloseable {
                 testClasspath(),
                 WorkspaceServer.class.getName(),
                 folder.toString()));
+        if (configFolder != null) {
+            command.add(configFolder.toString());
+        }
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.environment().putAll(environment);
         this.process = builder.start();

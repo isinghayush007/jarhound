@@ -7,7 +7,7 @@ Status: the workspace server, the advisory server, the raw client and the host w
 ## Modules
 
 - `common`: code that at least two modules need, one package per topic. Its `diagnostics` package keeps one diagnostic context per unit of work, records downstream calls and logs one structured line at the end.
-- `workspace-server`: an MCP server over stdio. It lists the Maven projects under a folder, reads their dependencies, exposes them as resources, and offers a prompt that starts an upgrade plan.
+- `workspace-server`: an MCP server over stdio. It lists the Maven projects under a folder, reads their dependencies, exposes them as resources, offers a prompt that starts an upgrade plan, and can apply a version upgrade to a service's own `pom.xml` when edits are switched on.
 - `advisory-server`: an MCP server over Streamable HTTP at `/mcp`, built with Spring Boot, Spring AI and the modern MCP protocol. It looks up known vulnerabilities and versions for Maven packages in OSV.dev and deps.dev.
 - `raw-client`: an MCP 2026-07-28 client written by hand, with no SDK, used as a smoke test and to show the real messages. It runs `server/discover`, `tools/list` and an optional `--call`, and can trace every message.
 - `host`: the program you run. It reads config, asks an LLM in the OpenAI chat format, keeps the conversation, calls the MCP servers, and writes one diagnostic line per question to `jarhound.log`.
@@ -23,11 +23,29 @@ Warning: Maven can load extensions from a project (`.mvn/`, build extensions), s
 | --- | --- | --- |
 | Tool | `list_services` | Lists the Maven services under the workspace folder. |
 | Tool | `list_dependencies` | Lists one service's direct and transitive dependencies by running Maven. |
+| Tool | `apply_upgrade` | Sets one Maven package to a new version in a service's own `pom.xml`, asking the user when needed. Only listed when edits are switched on. |
 | Resource | `repo://services` | The services list as JSON, the same content as `list_services`. |
 | Resource template | `repo://{service}/pom.xml` | The raw `pom.xml` of one service, as XML. |
 | Resource template | `repo://{service}/dependencies` | The dependency list of one service as JSON, the same content as `list_dependencies`. |
 | Prompt | `plan_upgrades` | Starts an upgrade plan for one service, with the required `service` argument. |
 | Completion | `service` argument of `plan_upgrades` and both templates | Completes service names or paths as the user types, ignoring case. |
+
+## Switch edits on
+
+`apply_upgrade` changes a file, so it is off by default. Start the server with a second argument: a config folder whose `workspace.properties` contains `edits=on`:
+
+```sh
+java -jar workspace-server/target/workspace-server.jar samples config/workspace
+```
+
+The repository's `config/workspace/workspace.properties` has `edits=off` and a comment. The config folder is kept outside the workspace folder on purpose, so a cloned project cannot switch edits on. Without the config folder, the file, or the line, edits are off: `apply_upgrade` is not listed and calling it is answered like an unknown tool. The file is read again every time tools are listed or looked up.
+
+`apply_upgrade` has the arguments `service`, `package` (`groupId:artifactId`), and either `version` or `options` (versions the user may choose from, for example from `find_safe_version` of the advisory server). It asks the user at most two questions, as MCP form elicitation requests:
+
+- *Which version?* when only `options` was given. Each option shows its version and the current one, and marks a new major version.
+- *Continue?* when the chosen version's first number differs from the current one, because a major version may break the code. Answering "no" is the same as declining.
+
+The server keeps no state between requests; the signed `requestState` carries what it needs and expires after 10 minutes. If a client cannot ask, the tool returns a clear error instead: it lists the options so the LLM can ask in chat, or says that a major change needs a client that can ask. A declined or cancelled question changes nothing. The edit changes only the version text (a direct version, a property, or a new `dependencyManagement` entry for a transitive package) and leaves comments, formatting, line endings and encoding as they were. Uncommon forms are refused with a message that says to change the file by hand, such as a version range, a property from another file, a profile, a version set in a module's own `pom.xml`, or a self-closing `dependencyManagement`.
 
 ## What the advisory server offers
 

@@ -70,7 +70,12 @@ final class ListDependenciesTool {
                         .build())
                 .build();
         return new WorkspaceTool(
-                definition, (arguments, diagnostics) -> call(scanner, dependencies, arguments, diagnostics));
+                definition,
+                (context, request, diagnostics) -> call(
+                        scanner,
+                        dependencies,
+                        request.arguments() == null ? Map.of() : request.arguments(),
+                        diagnostics));
     }
 
     /** Finds the requested service, asks Maven for its dependency trees and returns the merged list. */

@@ -40,6 +40,10 @@ final class WorkspaceScanner {
         return root.resolve(service.path()).normalize();
     }
 
+    Path root() {
+        return root;
+    }
+
     /** Records a pom.xml in this folder as a service or a problem, or else visits its non-hidden child folders. */
     private void walk(Path directory, Path relative, List<ServiceInfo> services, List<Problem> problems) {
         Path pom = directory.resolve(POM);

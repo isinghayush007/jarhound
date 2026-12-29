@@ -17,7 +17,6 @@
 
   <properties>
     <spring-ai.version>2.1.1</spring-ai.version>
-    <maven-artifact.version>3.9.9</maven-artifact.version>
     <mockserver.version>9.4.1</mockserver.version>
     <spring-boot-maven-plugin.version>4.2.1</spring-boot-maven-plugin.version>
   </properties>
