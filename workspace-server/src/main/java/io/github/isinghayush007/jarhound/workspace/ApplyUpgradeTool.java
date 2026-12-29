@@ -932,9 +932,16 @@ final class ApplyUpgradeTool {
             } catch (ToolFailure | IOException e) {
                 continue;
             }
-            if (PomEdit.moduleSetsVersion(content.text(), pkg)) {
+            Path modulePom = dirReal.resolve("pom.xml");
+            boolean setsVersion;
+            try {
+                setsVersion = PomEdit.moduleSetsVersion(content.text(), pkg);
+            } catch (EditException e) {
+                throw new ToolFailure("Module pom " + rootReal.relativize(modulePom) + ": " + e.getMessage());
+            }
+            if (setsVersion) {
                 throw new ToolFailure("Package " + pkg + " has its version set in module pom "
-                        + rootReal.relativize(dirReal.resolve("pom.xml")) + "; cannot change it from the "
+                        + rootReal.relativize(modulePom) + "; cannot change it from the "
                         + "service's own pom.xml.");
             }
             checkModuleList(rootReal, dirReal, PomEdit.modules(content.text()), pkg, visited);

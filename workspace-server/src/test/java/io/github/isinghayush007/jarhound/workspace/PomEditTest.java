@@ -378,10 +378,221 @@ class PomEditTest {
     }
 
     @Test
-    void detectsModulePomsAndModuleLists() {
+    void resolvesPropertyExpressionsInDependencyCoordinatesAndRefusesUnresolvedOnes() throws Exception {
+        String pom = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <project>
+                  <modelVersion>4.0.0</modelVersion>
+                  <groupId>io.netty</groupId>
+                  <artifactId>netty-handler</artifactId>
+                  <version>4.1.100.Final</version>
+                  <properties>
+                    <netty.group>io.netty</netty.group>
+                  </properties>
+                  <dependencies>
+                    <dependency>
+                      <groupId>${project.groupId}</groupId>
+                      <artifactId>netty-common</artifactId>
+                      <version>4.1.100.Final</version>
+                    </dependency>
+                    <dependency>
+                      <groupId>${netty.group}</groupId>
+                      <artifactId>netty-buffer</artifactId>
+                      <version>4.1.100.Final</version>
+                    </dependency>
+                  </dependencies>
+                </project>
+                """;
+
+        PomEdit.Result projectGroup =
+                PomEdit.apply(pom, "io.netty:netty-common", "4.1.100.Final", "4.1.108.Final");
+        assertThat(projectGroup.changedIn()).isEqualTo("dependency");
+        assertThat(projectGroup.text())
+                .contains("<artifactId>netty-common</artifactId>\n      <version>4.1.108.Final</version>")
+                .doesNotContain("<dependencyManagement>");
+        assertThat(projectGroup.text()).contains(
+                "<artifactId>netty-buffer</artifactId>\n      <version>4.1.100.Final</version>");
+
+        PomEdit.Result ownProperty =
+                PomEdit.apply(pom, "io.netty:netty-buffer", "4.1.100.Final", "4.1.108.Final");
+        assertThat(ownProperty.changedIn()).isEqualTo("dependency");
+        assertThat(ownProperty.text()).contains(
+                "<artifactId>netty-buffer</artifactId>\n      <version>4.1.108.Final</version>");
+
+        String inheritedVersion = """
+                <project>
+                  <parent>
+                    <groupId>io.netty</groupId>
+                    <artifactId>netty-parent</artifactId>
+                    <version>4.1.100.Final</version>
+                  </parent>
+                  <artifactId>netty-handler</artifactId>
+                  <dependencies>
+                    <dependency>
+                      <groupId>${project.groupId}</groupId>
+                      <artifactId>netty-common</artifactId>
+                      <version>${project.version}</version>
+                    </dependency>
+                  </dependencies>
+                </project>
+                """;
+        assertThatThrownBy(() -> PomEdit.apply(
+                        inheritedVersion, "io.netty:netty-common", "4.1.100.Final", "4.1.108.Final"))
+                .isInstanceOf(PomEdit.EditException.class)
+                .hasMessageContaining("not defined");
+
+        String unresolved = """
+                <project>
+                  <groupId>io.netty</groupId>
+                  <dependencies>
+                    <dependency>
+                      <groupId>${unknown.group}</groupId>
+                      <artifactId>thing</artifactId>
+                      <version>1.0</version>
+                    </dependency>
+                  </dependencies>
+                </project>
+                """;
+        assertThatThrownBy(() -> PomEdit.apply(unresolved, "io.netty:other", "1.0", "2.0"))
+                .isInstanceOf(PomEdit.EditException.class)
+                .hasMessageContaining("unresolved property")
+                .hasMessageContaining("cannot tell");
+
+        String profileExpression = """
+                <project>
+                  <groupId>io.netty</groupId>
+                  <profiles>
+                    <profile>
+                      <dependencies>
+                        <dependency>
+                          <groupId>${project.groupId}</groupId>
+                          <artifactId>netty-common</artifactId>
+                          <version>4.1.100.Final</version>
+                        </dependency>
+                      </dependencies>
+                    </profile>
+                  </profiles>
+                </project>
+                """;
+        assertThatThrownBy(() -> PomEdit.apply(profileExpression, "io.netty:netty-common", "4.1.100.Final",
+                        "4.1.108.Final"))
+                .isInstanceOf(PomEdit.EditException.class)
+                .hasMessageContaining("profile");
+    }
+
+    @Test
+    void derivesIndentationFromElementLinesNotCommentsOrText() throws Exception {
+        String licensePom = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                + "<project xmlns=\"http://maven.apache.org/POM/4.0.0\">\n"
+                + "  <!--\n"
+                + " Licensed to the Apache Software Foundation (ASF) under one\n"
+                + " or more contributor license agreements. See the NOTICE file\n"
+                + " -->\n"
+                + "  <modelVersion>4.0.0</modelVersion>\n"
+                + "  <groupId>com.example</groupId>\n"
+                + "  <artifactId>svc</artifactId>\n"
+                + "  <version>1.0.0</version>\n"
+                + "  <dependencies>\n"
+                + "    <dependency>\n"
+                + "      <groupId>org.apache.logging.log4j</groupId>\n"
+                + "      <artifactId>log4j-core</artifactId>\n"
+                + "      <version>2.14.1</version>\n"
+                + "    </dependency>\n"
+                + "  </dependencies>\n"
+                + "</project>\n";
+
+        PomEdit.Result license =
+                PomEdit.apply(licensePom, "org.apache.logging.log4j:log4j-api", "2.14.1", "2.25.4");
+
+        assertThat(license.text()).contains("""
+                  <dependencyManagement>
+                    <dependencies>
+                      <dependency>
+                        <groupId>org.apache.logging.log4j</groupId>
+                        <artifactId>log4j-api</artifactId>
+                        <version>2.25.4</version>
+                      </dependency>
+                    </dependencies>
+                  </dependencyManagement>
+                """);
+        assertThat(license.text()).doesNotContain("     <dependencies>");
+
+        String tabBlockPom = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                + "<project>\n"
+                + "  <modelVersion>4.0.0</modelVersion>\n"
+                + "  <groupId>com.example</groupId>\n"
+                + "  <artifactId>svc</artifactId>\n"
+                + "  <version>1.0.0</version>\n"
+                + "  <properties>\n"
+                + "    <x>1</x>\n"
+                + "  </properties>\n"
+                + "  <dependencies>\n"
+                + "    <dependency>\n"
+                + "      <groupId>org.apache.logging.log4j</groupId>\n"
+                + "      <artifactId>log4j-core</artifactId>\n"
+                + "      <version>2.14.1</version>\n"
+                + "    </dependency>\n"
+                + "  </dependencies>\n"
+                + "\t<build>\n"
+                + "\t\t<plugins>\n"
+                + "\t\t\t<plugin>\n"
+                + "\t\t\t\t<groupId>org.apache.maven.plugins</groupId>\n"
+                + "\t\t\t\t<artifactId>maven-compiler-plugin</artifactId>\n"
+                + "\t\t\t</plugin>\n"
+                + "\t\t</plugins>\n"
+                + "\t</build>\n"
+                + "</project>\n";
+
+        PomEdit.Result tabBlock =
+                PomEdit.apply(tabBlockPom, "org.apache.logging.log4j:log4j-api", "2.14.1", "2.25.4");
+
+        assertThat(tabBlock.text()).contains("""
+                  <dependencyManagement>
+                    <dependencies>
+                      <dependency>
+                        <groupId>org.apache.logging.log4j</groupId>
+                        <artifactId>log4j-api</artifactId>
+                        <version>2.25.4</version>
+                      </dependency>
+                    </dependencies>
+                  </dependencyManagement>
+                """);
+        String inserted = tabBlock.text().substring(
+                tabBlock.text().indexOf("<dependencyManagement>") - 2,
+                tabBlock.text().indexOf("</dependencyManagement>") + "</dependencyManagement>".length());
+        assertThat(inserted).doesNotContain("\t");
+    }
+
+    @Test
+    void detectsModulePomsAndModuleLists() throws Exception {
         assertThat(PomEdit.modules("""
                 <project><modules><module>app</module><module>lib</module></modules></project>
                 """)).containsExactly("app", "lib");
+        assertThat(PomEdit.modules("""
+                <project>
+                  <profiles><profile><modules><module>profile-module</module></modules></profile></profiles>
+                  <modules><module>app</module></modules>
+                </project>
+                """)).containsExactly("app", "profile-module");
+        assertThat(PomEdit.moduleSetsVersion("""
+                <project>
+                  <parent><groupId>com.fasterxml.jackson.core</groupId><artifactId>parent</artifactId>
+                    <version>1.0</version></parent>
+                  <artifactId>module</artifactId>
+                  <dependencies><dependency>
+                    <groupId>${project.groupId}</groupId><artifactId>jackson-databind</artifactId>
+                    <version>2.9.10</version>
+                  </dependency></dependencies>
+                </project>
+                """, JACKSON)).isTrue();
+        assertThatThrownBy(() -> PomEdit.moduleSetsVersion("""
+                <project><dependencies><dependency>
+                  <groupId>${unknown.group}</groupId><artifactId>jackson-databind</artifactId>
+                  <version>2.9.10</version>
+                </dependency></dependencies></project>
+                """, JACKSON))
+                .isInstanceOf(PomEdit.EditException.class)
+                .hasMessageContaining("unresolved property");
         assertThat(PomEdit.modules("<project></project>")).isEmpty();
         assertThat(PomEdit.moduleSetsVersion("""
                 <project><dependencies><dependency>

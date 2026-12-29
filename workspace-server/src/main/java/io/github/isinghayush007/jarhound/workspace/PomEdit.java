@@ -4,8 +4,10 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Deque;
-import java.util.LinkedHashSet;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -42,11 +44,13 @@ final class PomEdit {
         String artifactId = coords[1];
 
         Element project = readProject(text);
+        ProjectContext context = projectContext(project);
+        String unit = indentUnit(text, project);
 
-        List<Element> declarations = declarations(project, groupId, artifactId);
+        List<Element> declarations = declarations(project, context, pkg, groupId, artifactId);
         if (declarations.isEmpty()) {
-            checkProfiles(project, pkg, Set.of());
-            return addToDependencyManagement(text, project, groupId, artifactId, newVersion);
+            checkProfiles(project, context, pkg, Set.of());
+            return addToDependencyManagement(text, project, groupId, artifactId, newVersion, unit);
         }
 
         List<Versioned> versioned = new ArrayList<>();
@@ -61,7 +65,7 @@ final class PomEdit {
         }
 
         if (versioned.isEmpty()) {
-            checkProfiles(project, pkg, Set.of());
+            checkProfiles(project, context, pkg, Set.of());
             List<Element> managed = new ArrayList<>();
             for (Element declaration : unversioned) {
                 if (isInDependencyManagement(declaration)) {
@@ -73,11 +77,11 @@ final class PomEdit {
             }
             if (managed.size() == 1) {
                 Element declaration = managed.get(0);
-                String newText = insertVersionElement(text, declaration, newVersion);
+                String newText = insertVersionElement(text, declaration, newVersion, unit);
                 verifyInsert(text, newText, declaration.path, spec("version", newVersion));
                 return new Result(newText, "dependencyManagement", List.of());
             }
-            return addToDependencyManagement(text, project, groupId, artifactId, newVersion);
+            return addToDependencyManagement(text, project, groupId, artifactId, newVersion, unit);
         }
 
         Set<String> propertyNames = new LinkedHashSet<>();
@@ -86,7 +90,7 @@ final class PomEdit {
                 propertyNames.add(propertyRef.name());
             }
         }
-        checkProfiles(project, pkg, propertyNames);
+        checkProfiles(project, context, pkg, propertyNames);
         Map<String, PropertyInfo> properties = new LinkedHashMap<>();
         Set<String> effective = new LinkedHashSet<>();
         for (Versioned item : versioned) {
@@ -127,7 +131,7 @@ final class PomEdit {
             PropertyInfo property = properties.get(propertyName);
             String newText = replaceValue(text, property.element(), newVersion);
             verifyReplace(text, newText, Map.of(property.element().path, fromVersion), newVersion);
-            return new Result(newText, "property", alsoChanges(project, pkg, propertyName));
+            return new Result(newText, "property", alsoChanges(project, context, pkg, propertyName));
         }
 
         Map<String, String> targets = new TreeMap<>();
@@ -150,43 +154,58 @@ final class PomEdit {
         return new Result(newText, inDependencies ? "dependency" : "dependencyManagement", List.of());
     }
 
-    /** Returns the module paths listed in the root pom, or an empty list when there are none. */
+    /** Returns the module paths listed in the pom (including modules in profiles), or an empty list when none. */
     static List<String> modules(String text) {
         try {
             Element project = readProject(text);
-            Element modules = child(project, "modules");
-            if (modules == null) {
-                return List.of();
-            }
-            List<String> names = new ArrayList<>();
-            for (Element module : children(modules, "module")) {
-                if (module.children.isEmpty()) {
-                    String value = text(module);
-                    if (!value.isEmpty()) {
-                        names.add(value);
-                    }
+            LinkedHashSet<String> names = new LinkedHashSet<>();
+            addModules(project, names);
+            Element profiles = child(project, "profiles");
+            if (profiles != null) {
+                for (Element profile : children(profiles, "profile")) {
+                    addModules(profile, names);
                 }
             }
-            return names;
+            return List.copyOf(names);
         } catch (EditException e) {
             return List.of();
         }
     }
 
-    /** True when this (module) pom declares the package and sets its version, literally or with a property. */
-    static boolean moduleSetsVersion(String text, String pkg) {
-        try {
-            String[] coords = splitPackage(pkg);
-            Element project = readProject(text);
-            for (Element dependency : allDependencyDeclarations(project)) {
-                if (isPackage(dependency, coords[0], coords[1]) && child(dependency, "version") != null) {
-                    return true;
+    private static void addModules(Element container, Set<String> names) throws EditException {
+        Element modules = child(container, "modules");
+        if (modules == null) {
+            return;
+        }
+        for (Element module : children(modules, "module")) {
+            if (module.children.isEmpty()) {
+                String value = text(module);
+                if (!value.isEmpty()) {
+                    names.add(value);
                 }
             }
-            return false;
-        } catch (EditException e) {
-            return false;
         }
+    }
+
+    /** True when this (module) pom declares the package and sets its version, literally or with a property. */
+    static boolean moduleSetsVersion(String text, String pkg) throws EditException {
+        String[] coords = splitPackage(pkg);
+        Element project = readProject(text);
+        ProjectContext context = projectContext(project);
+        List<String> unresolved = new ArrayList<>();
+        for (Element dependency : allDependencyDeclarations(project)) {
+            DependencyMatch match = matchDependency(dependency, context, coords[0], coords[1]);
+            if (match.unresolved()) {
+                unresolved.add(match.raw());
+            } else if (match.matched() && child(dependency, "version") != null) {
+                return true;
+            }
+        }
+        if (!unresolved.isEmpty()) {
+            throw new EditException("A dependency uses an unresolved property in <groupId> or <artifactId> ("
+                    + String.join(", ", unresolved) + "); cannot tell whether it sets the version of " + pkg + ".");
+        }
+        return false;
     }
 
     /** Returns dependency entries from dependencies, dependencyManagement and profiles, not plugins. */
@@ -242,26 +261,28 @@ final class PomEdit {
         return root;
     }
 
-    private static List<Element> declarations(Element project, String groupId, String artifactId) throws EditException {
+    private static List<Element> declarations(
+            Element project, ProjectContext context, String pkg, String groupId, String artifactId)
+            throws EditException {
+        List<Element> all = new ArrayList<>();
+        addDependencyEntries(project, all);
         List<Element> found = new ArrayList<>();
-        Element dependencies = child(project, "dependencies");
-        if (dependencies != null) {
-            for (Element dependency : children(dependencies, "dependency")) {
-                if (isPackage(dependency, groupId, artifactId)) {
-                    found.add(dependency);
-                }
+        List<String> unresolved = new ArrayList<>();
+        for (Element dependency : all) {
+            DependencyMatch match = matchDependency(dependency, context, groupId, artifactId);
+            if (match.unresolved()) {
+                unresolved.add(match.raw());
+            } else if (match.matched()) {
+                found.add(dependency);
             }
         }
-        Element management = child(project, "dependencyManagement");
-        if (management != null) {
-            Element managedDependencies = child(management, "dependencies");
-            if (managedDependencies != null) {
-                for (Element dependency : children(managedDependencies, "dependency")) {
-                    if (isPackage(dependency, groupId, artifactId)) {
-                        found.add(dependency);
-                    }
-                }
-            }
+        if (!found.isEmpty()) {
+            return found;
+        }
+        if (!unresolved.isEmpty()) {
+            throw new EditException("A dependency uses an unresolved property in <groupId> or <artifactId> ("
+                    + String.join(", ", unresolved) + "); cannot tell whether it is " + pkg
+                    + ", so it cannot be changed safely.");
         }
         return found;
     }
@@ -277,7 +298,8 @@ final class PomEdit {
     }
 
     /** Checks that no profile declares the package, and no named property is set in a profile. */
-    private static void checkProfiles(Element project, String pkg, Set<String> propertyNames) throws EditException {
+    private static void checkProfiles(
+            Element project, ProjectContext context, String pkg, Set<String> propertyNames) throws EditException {
         String[] coords = splitPackage(pkg);
         Element profiles = child(project, "profiles");
         if (profiles == null) {
@@ -287,7 +309,13 @@ final class PomEdit {
             List<Element> profileDependencies = new ArrayList<>();
             addDependencyEntries(profile, profileDependencies);
             for (Element dependency : profileDependencies) {
-                if (isPackage(dependency, coords[0], coords[1])) {
+                DependencyMatch match = matchDependency(dependency, context, coords[0], coords[1]);
+                if (match.unresolved()) {
+                    throw new EditException("A profile declares a dependency with an unresolved property in "
+                            + "<groupId> or <artifactId> (" + match.raw() + "); cannot change " + pkg
+                            + " safely.");
+                }
+                if (match.matched()) {
                     throw new EditException("Package " + pkg + " is declared in a profile; cannot change it safely.");
                 }
             }
@@ -305,16 +333,158 @@ final class PomEdit {
         }
     }
 
-    private static boolean isPackage(Element dependency, String groupId, String artifactId) throws EditException {
+    // ---- resolving dependency coordinates (groupId/artifactId may be ${...} expressions) ----
+
+    private record ProjectContext(
+            String groupId,
+            String artifactId,
+            String version,
+            String parentGroupId,
+            String parentArtifactId,
+            String parentVersion,
+            Map<String, String> properties) {
+    }
+
+    private record Resolved(String value, boolean unresolved) {
+    }
+
+    private record DependencyMatch(boolean matched, boolean unresolved, String raw) {
+    }
+
+    /** Reads the project's own and parent coordinates plus its top-level properties for resolving expressions. */
+    private static ProjectContext projectContext(Element project) {
+        Element parent = child(project, "parent");
+        String parentGroupId = optionalText(parent == null ? null : child(parent, "groupId"));
+        String parentArtifactId = optionalText(parent == null ? null : child(parent, "artifactId"));
+        String parentVersion = optionalText(parent == null ? null : child(parent, "version"));
+        String ownGroupId = optionalText(child(project, "groupId"));
+        String ownVersion = optionalText(child(project, "version"));
+        Map<String, String> properties = new HashMap<>();
+        Element propertiesElement = child(project, "properties");
+        if (propertiesElement != null) {
+            for (Element property : propertiesElement.children) {
+                if (property.children.isEmpty()) {
+                    String value = optionalText(property);
+                    if (value != null) {
+                        properties.put(property.name, value);
+                    }
+                }
+            }
+        }
+        return new ProjectContext(
+                ownGroupId != null ? ownGroupId : parentGroupId,
+                optionalText(child(project, "artifactId")),
+                ownVersion != null ? ownVersion : parentVersion,
+                parentGroupId,
+                parentArtifactId,
+                parentVersion,
+                properties);
+    }
+
+    private static String optionalText(Element element) {
+        if (element == null || !element.children.isEmpty()) {
+            return null;
+        }
+        try {
+            return text(element);
+        } catch (EditException e) {
+            return null;
+        }
+    }
+
+    /** Expands ${...} with project/parent coordinates and the pom's own properties; unresolved stays pending. */
+    private static Resolved resolveExpression(String raw, ProjectContext context) {
+        if (raw == null) {
+            return new Resolved(null, false);
+        }
+        if (!raw.contains("${")) {
+            return new Resolved(raw, false);
+        }
+        return resolveExpression(raw, context, new HashSet<>(), 0);
+    }
+
+    private static Resolved resolveExpression(
+            String value, ProjectContext context, Set<String> active, int depth) {
+        if (depth > 10) {
+            return new Resolved(value, true);
+        }
+        StringBuilder result = new StringBuilder();
+        boolean unresolved = false;
+        int i = 0;
+        while (i < value.length()) {
+            int start = value.indexOf("${", i);
+            if (start < 0) {
+                result.append(value, i, value.length());
+                break;
+            }
+            result.append(value, i, start);
+            int end = value.indexOf('}', start + 2);
+            if (end < 0) {
+                unresolved = true;
+                result.append(value, start, value.length());
+                break;
+            }
+            String expression = value.substring(start + 2, end).strip();
+            String replacement = builtin(expression, context);
+            if (replacement == null) {
+                replacement = context.properties().get(expression);
+            }
+            if (replacement == null || active.contains(expression)) {
+                unresolved = true;
+                result.append(value, start, end + 1);
+            } else {
+                active.add(expression);
+                Resolved nested = resolveExpression(replacement, context, active, depth + 1);
+                active.remove(expression);
+                if (nested.unresolved()) {
+                    unresolved = true;
+                    result.append(value, start, end + 1);
+                } else {
+                    result.append(nested.value());
+                }
+            }
+            i = end + 1;
+        }
+        return new Resolved(result.toString(), unresolved);
+    }
+
+    private static String builtin(String expression, ProjectContext context) {
+        return switch (expression) {
+            case "project.groupId", "pom.groupId" -> context.groupId();
+            case "project.artifactId", "pom.artifactId" -> context.artifactId();
+            case "project.version", "pom.version" -> context.version();
+            case "project.parent.groupId", "pom.parent.groupId" -> context.parentGroupId();
+            case "project.parent.artifactId", "pom.parent.artifactId" -> context.parentArtifactId();
+            case "project.parent.version", "pom.parent.version" -> context.parentVersion();
+            default -> null;
+        };
+    }
+
+    private static DependencyMatch matchDependency(
+            Element dependency, ProjectContext context, String groupId, String artifactId) {
         if (!"dependency".equals(dependency.name)) {
-            return false;
+            return new DependencyMatch(false, false, "");
         }
-        Element g = child(dependency, "groupId");
-        Element a = child(dependency, "artifactId");
-        if (g == null || a == null) {
-            return false;
+        Element groupElement = child(dependency, "groupId");
+        Element artifactElement = child(dependency, "artifactId");
+        if (groupElement == null || artifactElement == null) {
+            return new DependencyMatch(false, false, "");
         }
-        return groupId.equals(text(g)) && artifactId.equals(text(a));
+        String rawGroup = optionalText(groupElement);
+        String rawArtifact = optionalText(artifactElement);
+        if (rawGroup == null || rawArtifact == null) {
+            return new DependencyMatch(false, true, "?:" + (rawArtifact == null ? "?" : rawArtifact));
+        }
+        Resolved resolvedGroup = resolveExpression(rawGroup, context);
+        Resolved resolvedArtifact = resolveExpression(rawArtifact, context);
+        String raw = rawGroup + ":" + rawArtifact;
+        if (resolvedGroup.unresolved() || resolvedArtifact.unresolved()) {
+            return new DependencyMatch(false, true, raw);
+        }
+        return new DependencyMatch(
+                groupId.equals(resolvedGroup.value()) && artifactId.equals(resolvedArtifact.value()),
+                false,
+                raw);
     }
 
     /** Reads a <version> element as an explicit, property or refused version. */
@@ -375,7 +545,8 @@ final class PomEdit {
     }
 
     /** Returns every other package whose <version> is exactly the property, in document order. */
-    private static List<String> alsoChanges(Element project, String pkg, String propertyName) throws EditException {
+    private static List<String> alsoChanges(
+            Element project, ProjectContext context, String pkg, String propertyName) throws EditException {
         String reference = "${" + propertyName + "}";
         LinkedHashSet<String> packages = new LinkedHashSet<>();
         for (Element el : walk(project)) {
@@ -391,7 +562,11 @@ final class PomEdit {
             if (g == null || a == null || !g.children.isEmpty() || !a.children.isEmpty()) {
                 continue;
             }
-            String other = text(g) + ":" + text(a);
+            Resolved group = resolveExpression(text(g), context);
+            Resolved artifact = resolveExpression(text(a), context);
+            String other = group.unresolved() || artifact.unresolved()
+                    ? text(g) + ":" + text(a)
+                    : group.value() + ":" + artifact.value();
             if (!other.equals(pkg) && !other.equals(":")) {
                 packages.add(other);
             }
@@ -402,32 +577,34 @@ final class PomEdit {
     // ---- making the edit ----
 
     private static Result addToDependencyManagement(
-            String text, Element project, String groupId, String artifactId, String newVersion) throws EditException {
+            String text, Element project, String groupId, String artifactId, String newVersion, String unit)
+            throws EditException {
         Element management = child(project, "dependencyManagement");
         Spec dependency = dependencySpec(groupId, artifactId, newVersion);
         if (management == null) {
-            String newText = createDependencyManagement(text, project, groupId, artifactId, newVersion);
+            String newText = createDependencyManagement(text, project, groupId, artifactId, newVersion, unit);
             verifyInsert(text, newText, project.path, spec("dependencyManagement", List.of(spec("dependencies",
                     List.of(dependency)))));
             return new Result(newText, "dependencyManagement", List.of());
         }
         Element dependencies = child(management, "dependencies");
         if (dependencies == null) {
-            String newText = createDependenciesInManagement(text, management, groupId, artifactId, newVersion);
+            String newText =
+                    createDependenciesInManagement(text, management, groupId, artifactId, newVersion, unit);
             verifyInsert(text, newText, management.path,
                     spec("dependencies", List.of(dependency)));
             return new Result(newText, "dependencyManagement", List.of());
         }
-        String newText = insertDependency(text, dependencies, groupId, artifactId, newVersion);
+        String newText = insertDependency(text, dependencies, groupId, artifactId, newVersion, unit);
         verifyInsert(text, newText, dependencies.path, dependency);
         return new Result(newText, "dependencyManagement", List.of());
     }
 
     /** Inserts a new <dependencyManagement> section into the project before <dependencies> or <build>, or at the end. */
     private static String createDependencyManagement(
-            String text, Element project, String groupId, String artifactId, String newVersion) throws EditException {
+            String text, Element project, String groupId, String artifactId, String newVersion, String unit)
+            throws EditException {
         String eol = eol(text);
-        String unit = indentUnit(text);
         String base = projectIndent(text, project);
         String childIndent = firstChildIndent(text, project, base + unit);
         String l2 = childIndent + unit;
@@ -453,10 +630,9 @@ final class PomEdit {
 
     /** Inserts a <dependencies> section with one dependency into an existing <dependencyManagement>. */
     private static String createDependenciesInManagement(
-            String text, Element management, String groupId, String artifactId, String newVersion)
+            String text, Element management, String groupId, String artifactId, String newVersion, String unit)
             throws EditException {
         String eol = eol(text);
-        String unit = indentUnit(text);
         String mgmtIndent = lineIndent(text, management.start);
         String depsIndent = firstChildIndent(text, management, mgmtIndent + unit);
         String depIndent = depsIndent + unit;
@@ -478,10 +654,9 @@ final class PomEdit {
 
     /** Inserts a new <dependency> into an existing <dependencies> element, following its indentation and line endings. */
     private static String insertDependency(
-            String text, Element dependencies, String groupId, String artifactId, String newVersion)
+            String text, Element dependencies, String groupId, String artifactId, String newVersion, String unit)
             throws EditException {
         String eol = eol(text);
-        String unit = indentUnit(text);
         if (dependencies.selfClosing) {
             String parentIndent = lineIndent(text, dependencies.start);
             String depIndent = parentIndent + unit;
@@ -531,9 +706,9 @@ final class PomEdit {
     }
 
     /** Adds a <version> element to an existing dependency entry, after <artifactId> when there is one. */
-    private static String insertVersionElement(String text, Element dependency, String newVersion) throws EditException {
+    private static String insertVersionElement(
+            String text, Element dependency, String newVersion, String unit) throws EditException {
         String eol = eol(text);
-        String unit = indentUnit(text);
         Element anchor = child(dependency, "artifactId");
         if (anchor == null) {
             anchor = child(dependency, "groupId");
@@ -855,37 +1030,69 @@ final class PomEdit {
         return lf > 0 ? "\n" : (cr > 0 ? "\r" : "\n");
     }
 
-    private static String indentUnit(String text) {
-        List<String> indents = new ArrayList<>();
-        int start = 0;
-        while (start <= text.length()) {
-            int end = start;
-            while (end < text.length() && text.charAt(end) != '\n' && text.charAt(end) != '\r') {
-                end++;
+    /** Derives the indentation unit from pairs of parent and first-level XML element lines only. */
+    private static String indentUnit(String text, Element project) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        collectIndentUnits(text, project, counts);
+        String preferred = firstDirectChildIndent(text, project);
+        String best = null;
+        int bestCount = 0;
+        for (Map.Entry<String, Integer> entry : counts.entrySet()) {
+            if (!isUniformIndent(entry.getKey())) {
+                continue;
             }
-            String line = text.substring(start, end);
-            int i = 0;
-            while (i < line.length() && (line.charAt(i) == ' ' || line.charAt(i) == '\t')) {
-                i++;
-            }
-            if (i < line.length()) {
-                String indent = line.substring(0, i);
-                if (!indent.isEmpty()) {
-                    indents.add(indent);
-                }
-            }
-            if (end >= text.length()) {
-                break;
-            }
-            if (text.charAt(end) == '\r' && end + 1 < text.length() && text.charAt(end + 1) == '\n') {
-                start = end + 2;
-            } else {
-                start = end + 1;
+            if (entry.getValue() > bestCount
+                    || (entry.getValue() == bestCount && entry.getKey().equals(preferred))) {
+                best = entry.getKey();
+                bestCount = entry.getValue();
             }
         }
-        return indents.stream()
-                .min(Comparator.comparingInt(String::length))
-                .orElse("  ");
+        if (best != null) {
+            return best;
+        }
+        return preferred != null && !preferred.isEmpty() ? preferred : "  ";
+    }
+
+    private static void collectIndentUnits(String text, Element parent, Map<String, Integer> counts) {
+        boolean parentOwnLine = onlyIndentBefore(text, parent.start);
+        String parentIndent = parentOwnLine ? lineIndent(text, parent.start) : null;
+        for (Element child : parent.children) {
+            if (parentIndent != null && onlyIndentBefore(text, child.start)) {
+                String childIndent = lineIndent(text, child.start);
+                if (childIndent.length() > parentIndent.length() && childIndent.startsWith(parentIndent)) {
+                    counts.merge(childIndent.substring(parentIndent.length()), 1, Integer::sum);
+                }
+            }
+            collectIndentUnits(text, child, counts);
+        }
+    }
+
+    private static String firstDirectChildIndent(String text, Element project) {
+        for (Element child : project.children) {
+            if (onlyIndentBefore(text, child.start)) {
+                String indent = lineIndent(text, child.start);
+                if (!indent.isEmpty()) {
+                    return indent;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean isUniformIndent(String value) {
+        if (value.isEmpty()) {
+            return false;
+        }
+        char first = value.charAt(0);
+        if (first != ' ' && first != '\t') {
+            return false;
+        }
+        for (int i = 1; i < value.length(); i++) {
+            if (value.charAt(i) != first) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String projectIndent(String text, Element project) {
