@@ -78,15 +78,13 @@ final class AdvisoryToolRepository implements McpSyncToolRepository {
 
     private McpSyncTool wrap(McpSyncTool tool) {
         Tool definition = AdvisoryTool.TOOL_NAME.equals(tool.definition().name())
-                ? AdvisoryTool.withSchemas(tool.definition())
+                ? AdvisoryTool.withInputSchema(tool.definition())
                 : tool.definition();
         McpSyncTool.Handler handler = (context, request) -> requests.record(
                 McpSchema.METHOD_TOOLS_CALL, "tool", definition.name(), diagnostics -> {
                     CURRENT.set(diagnostics);
                     try {
-                        McpSyncResponse<CallToolOutcome> response = tool.handler().call(context, request);
-                        recordOutcome(diagnostics, response);
-                        return response;
+                        return normalizeResponse(diagnostics, tool.handler().call(context, request));
                     } finally {
                         CURRENT.remove();
                     }
@@ -94,12 +92,29 @@ final class AdvisoryToolRepository implements McpSyncToolRepository {
         return McpSyncTool.of(definition, handler);
     }
 
-    private static void recordOutcome(DiagnosticContext diagnostics, McpSyncResponse<CallToolOutcome> response) {
+    // Spring AI turns a thrown RuntimeException into an error result containing the message and
+    // the root cause message again; keep one clean line for the LLM.
+    private static McpSyncResponse<CallToolOutcome> normalizeResponse(
+            DiagnosticContext diagnostics, McpSyncResponse<CallToolOutcome> response) {
         if (response instanceof McpSyncResponse.Result<?> result
                 && result.result() instanceof CallToolResult toolResult
                 && Boolean.TRUE.equals(toolResult.isError())) {
-            diagnostics.fail(new RuntimeException(errorMessage(toolResult)));
+            String message = firstLine(errorMessage(toolResult));
+            diagnostics.fail(new RuntimeException(message));
+            return McpSyncResponse.result(CallToolResult.builder()
+                    .addContent(TextContent.builder(message).build())
+                    .isError(true)
+                    .build());
         }
+        return response;
+    }
+
+    private static String firstLine(String text) {
+        return text.lines()
+                .map(String::strip)
+                .filter(line -> !line.isEmpty())
+                .findFirst()
+                .orElse("Tool returned an error result");
     }
 
     private static String errorMessage(CallToolResult result) {

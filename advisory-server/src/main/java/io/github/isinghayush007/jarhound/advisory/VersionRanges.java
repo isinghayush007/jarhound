@@ -52,7 +52,7 @@ final class VersionRanges {
             if (event.introduced() != null) {
                 introduced = event.introduced();
             } else if (event.fixed() != null) {
-                if (contains(askedVersion, introduced, event.fixed(), false)) {
+                if (contains(askedVersion, introduced, event.fixed())) {
                     return event.fixed();
                 }
                 introduced = null;
@@ -65,13 +65,12 @@ final class VersionRanges {
         return null;
     }
 
-    private static boolean contains(String asked, String introduced, String end, boolean endInclusive) {
+    private static boolean contains(String asked, String introduced, String end) {
         ComparableVersion askedVersion = new ComparableVersion(asked);
         if (introduced != null && !"0".equals(introduced)
                 && askedVersion.compareTo(new ComparableVersion(introduced)) < 0) {
             return false;
         }
-        int toEnd = askedVersion.compareTo(new ComparableVersion(end));
-        return endInclusive ? toEnd <= 0 : toEnd < 0;
+        return askedVersion.compareTo(new ComparableVersion(end)) < 0;
     }
 }

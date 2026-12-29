@@ -5,7 +5,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticContext;
 import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticLogger;
+import io.github.isinghayush007.jarhound.common.diagnostics.RestClientInterceptor;
 import io.modelcontextprotocol.json.McpJsonDefaults;
 import io.modelcontextprotocol.modern.McpSchema;
 import io.modelcontextprotocol.modern.McpSchema.CallToolResult;
@@ -20,6 +22,10 @@ import java.io.OutputStream;
 import java.net.Socket;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -45,6 +51,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.web.client.RestClient;
+import tools.jackson.databind.json.JsonMapper;
 
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -109,7 +117,9 @@ class AdvisoryServerTest {
         assertThat(asMap(tool.outputSchema().get("properties")))
                 .containsKeys("package", "version", "status", "vulnerabilities");
         assertThat(asStrings(tool.outputSchema().get("required")))
-                .containsExactly("package", "version", "status", "vulnerabilities");
+                .containsExactlyInAnyOrder("package", "version", "status", "vulnerabilities");
+        assertThat(asMap(asMap(tool.outputSchema().get("properties")).get("status")).get("enum"))
+                .isEqualTo(List.of("vulnerable", "none_known", "unknown"));
         assertThat(listing.ttlMs()).isEqualTo(300_000L);
         assertThat(listing.cacheScope()).isEqualTo(CacheScope.PUBLIC);
 
@@ -413,6 +423,40 @@ class AdvisoryServerTest {
     }
 
     @Test
+    void sourceClientsCloseTheirDownstreamCalls() {
+        stubOsv(jsonResponse("{}"));
+        stubDeps("org.example:demo", "1.0.0", 200, "{}");
+        MutableClock clock = new MutableClock();
+        DiagnosticContext diagnostics = new DiagnosticContext(clock);
+        RestClient restClient = RestClient.builder()
+                .requestInterceptor(new RestClientInterceptor())
+                .build();
+        JsonMapper mapper = JsonMapper.builder().build();
+        OsvClient osv = new OsvClient(
+                restClient,
+                mapper,
+                "http://127.0.0.1:" + SOURCE.getPort() + "/v1/query",
+                1_000);
+        DepsDevClient depsDev = new DepsDevClient(
+                restClient,
+                mapper,
+                "http://127.0.0.1:" + SOURCE.getPort() + "/v3/systems/maven/packages",
+                1_000);
+
+        osv.query("org.example:demo", "1.0.0", diagnostics);
+        depsDev.knows("org.example:demo", "1.0.0", diagnostics);
+        clock.advance(1_000);
+
+        assertThat(diagnostics.snapshot())
+                .containsEntry("downstream-osv-calls", "1")
+                .containsEntry("downstream-osv-total-ms", "0")
+                .containsEntry("downstream-osv-max-ms", "0")
+                .containsEntry("downstream-deps-dev-calls", "1")
+                .containsEntry("downstream-deps-dev-total-ms", "0")
+                .containsEntry("downstream-deps-dev-max-ms", "0");
+    }
+
+    @Test
     void rangeEndingWithLastAffectedHasNoFixedVersion() {
         stubOsv(jsonResponse("""
                 {"vulns":[{"id":"OSV-LAST","summary":"last affected","aliases":[],
@@ -430,8 +474,10 @@ class AdvisoryServerTest {
         Map<String, Object> content = content(result);
         assertThat(content.get("status")).isEqualTo("vulnerable");
         assertThat(vulnerabilities(content)).singleElement()
-                .extracting(entry -> entry.get("fixedIn"))
-                .isNull();
+                .satisfies(entry -> {
+                    assertThat(entry).containsKey("fixedIn");
+                    assertThat(entry.get("fixedIn")).isNull();
+                });
         assertConformsToOutputSchema(result);
     }
 
@@ -707,6 +753,35 @@ class AdvisoryServerTest {
             out.write(request.getBytes(StandardCharsets.US_ASCII));
             out.flush();
             return new String(socket.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+        }
+    }
+
+    private static final class MutableClock extends Clock {
+
+        private long millis;
+
+        void advance(long amount) {
+            millis += amount;
+        }
+
+        @Override
+        public long millis() {
+            return millis;
+        }
+
+        @Override
+        public Instant instant() {
+            return Instant.ofEpochMilli(millis);
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
         }
     }
 }
