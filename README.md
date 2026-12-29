@@ -16,6 +16,83 @@ Status: just started.
 mvn --batch-mode --no-transfer-progress verify
 ```
 
+## Try it
+
+Build the jars, then run the smoke test (the raw client calls the workspace server on `samples/`):
+
+```sh
+mvn --batch-mode --no-transfer-progress verify
+./scripts/smoke-test.sh
+```
+
+See the real messages with `--trace`:
+
+```sh
+java -jar raw-client/target/raw-client.jar --trace --call list_services -- java -jar workspace-server/target/workspace-server.jar samples
+```
+
+Trimmed output (server log lines are omitted; `...` marks where long lines are shortened):
+
+```text
+sent: {"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",...}}}
+received: {"jsonrpc":"2.0","id":1,"result":{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{"listChanged":false}},"instructions":"Call `list_services` first to find the Maven services in the workspace folder.",...}}
+server/discover
+  server: jarhound-workspace-server 0.1.0-SNAPSHOT
+  supportedVersions: 2026-07-28
+  capabilities:
+    {
+      "tools" : {
+        "listChanged" : false
+      }
+    }
+  instructions: Call `list_services` first to find the Maven services in the workspace folder.
+
+sent: {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",...}}}
+received: {"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"list_services",...}],"ttlMs":300000,"cacheScope":"private","resultType":"complete",...}}
+tools/list (1 tool)
+  list_services
+    List the Maven projects (services) under the workspace folder. ...
+
+sent: {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",...},"name":"list_services","arguments":{}}}
+received: {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"{\"services\":[{\"name\":\"inventory-service\",...}]}"}],"structuredContent":{"services":[{"name":"inventory-service",...}],"problems":[]},"resultType":"complete",...}}
+tools/call list_services
+  content:
+    text: {"services":[{"name":"inventory-service","path":"inventory-service","groupId":"com.example.jarhound","artifactId":"inventory-service","version":"1.0.0"},{"name":"orders-service","path":"orders-service","groupId":"com.example.jarhound","artifactId":"orders-service","version":"1.0.0"},{"name":"payments-service","path":"payments-service","groupId":"com.example.jarhound","artifactId":"payments-service","version":"1.0.0"}],"problems":[]}
+  structuredContent:
+    {
+      "services" : [ {
+        "name" : "inventory-service",
+        "path" : "inventory-service",
+        "groupId" : "com.example.jarhound",
+        "artifactId" : "inventory-service",
+        "version" : "1.0.0"
+      }, {
+        "name" : "orders-service",
+        "path" : "orders-service",
+        "groupId" : "com.example.jarhound",
+        "artifactId" : "orders-service",
+        "version" : "1.0.0"
+      }, {
+        "name" : "payments-service",
+        "path" : "payments-service",
+        "groupId" : "com.example.jarhound",
+        "artifactId" : "payments-service",
+        "version" : "1.0.0"
+      } ],
+      "problems" : [ ]
+    }
+```
+
+MCP Inspector 2.13.0 also discovers and calls the server when told to use the modern protocol era:
+
+```sh
+npx -y @modelcontextprotocol/inspector@2.13.0 --cli --protocol-era modern \
+  --method tools/list -- java -jar workspace-server/target/workspace-server.jar samples
+
+npx -y @modelcontextprotocol/inspector@2.13.0 --cli --protocol-era modern \
+  --method tools/call --tool-name list_services -- java -jar workspace-server/target/workspace-server.jar samples
+```
+
 ## Run the workspace server
 
 ```sh
