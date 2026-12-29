@@ -50,6 +50,10 @@ jarhound:
         - GITHUB_PERSONAL_ACCESS_TOKEN
         - -e
         - GITHUB_TOOLSETS=all
+        # get_secret_scanning_alert and list_secret_scanning_alerts return found secrets in plain
+        # text to the LLM provider; the server leaves them out, and the host excludes them too.
+        - -e
+        - GITHUB_EXCLUDE_TOOLS=get_secret_scanning_alert,list_secret_scanning_alerts
         - ghcr.io/github/github-mcp-server:v2.4.2
         - stdio
       env:
@@ -59,6 +63,9 @@ jarhound:
         - "list_*"
         - "search_*"
         # "*_read" would also match mark_all_notifications_read, which changes notifications.
+        # Secret scanning alerts return found secrets in plain text, which would reach the LLM.
+        - "!get_secret_scanning_alert"
+        - "!list_secret_scanning_alerts"
         - issue_read
         - pull_request_read
         - custom_properties_read

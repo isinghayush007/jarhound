@@ -89,6 +89,8 @@ class HostConfigTest {
                         "GITHUB_PERSONAL_ACCESS_TOKEN",
                         "-e",
                         "GITHUB_TOOLSETS=all",
+                        "-e",
+                        "GITHUB_EXCLUDE_TOOLS=get_secret_scanning_alert,list_secret_scanning_alerts",
                         "ghcr.io/github/github-mcp-server:v2.4.2",
                         "stdio");
         assertThat(github.command().get(5)).matches("jarhound-github-[0-9a-f-]{36}");

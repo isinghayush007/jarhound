@@ -161,7 +161,7 @@ class ToolIndexTest {
                     .build();
             tools.add(new ServerConnections.ExposedTool("github__" + name, "github", definition, false));
         });
-        assertThat(tools).hasSize(54);
+        assertThat(tools).hasSize(52);
         return tools;
     }
 

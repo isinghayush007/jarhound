@@ -107,8 +107,8 @@
       "tool": "get_me"
     },
     {
-      "question": "secret scanning alerts in a repo",
-      "tool": "list_secret_scanning_alerts"
+      "question": "find commits by author",
+      "tool": "search_commits"
     },
     {
       "question": "details of a code scanning alert",

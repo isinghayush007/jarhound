@@ -152,11 +152,27 @@ final class ServerConnections implements AutoCloseable {
         serverDescriptions = List.copyOf(descriptions);
     }
 
-    // A tool is allowed by exact name or by a pattern with * standing for any characters; the same
-    // matching serves any other tool list, such as approval-tools.
+    // A tool is allowed when an exact name or a pattern with * standing for any characters matches
+    // and no pattern starting with ! matches; the same matching serves any other tool list, such as
+    // approval-tools.
     static boolean matches(List<String> patterns, String toolName) {
-        return patterns != null
-                && patterns.stream().anyMatch(pattern -> pattern != null && matchesPattern(pattern, toolName));
+        if (patterns == null) {
+            return false;
+        }
+        boolean allowed = false;
+        for (String pattern : patterns) {
+            if (pattern == null) {
+                continue;
+            }
+            if (pattern.startsWith("!")) {
+                if (matchesPattern(pattern.substring(1), toolName)) {
+                    return false;
+                }
+            } else if (matchesPattern(pattern, toolName)) {
+                allowed = true;
+            }
+        }
+        return allowed;
     }
 
     static boolean matchesPattern(String pattern, String toolName) {

@@ -23,6 +23,8 @@ class ServerConnectionsTest {
             "get_*",
             "list_*",
             "search_*",
+            "!get_secret_scanning_alert",
+            "!list_secret_scanning_alerts",
             "issue_read",
             "pull_request_read",
             "custom_properties_read",
@@ -215,6 +217,14 @@ class ServerConnectionsTest {
         assertThat(ServerConnections.matches(List.of("exact"), "exact")).isTrue();
         assertThat(ServerConnections.matches(List.of("exact"), "exactly")).isFalse();
         assertThat(ServerConnections.matches(null, "exact")).isFalse();
+        assertThat(ServerConnections.matches(
+                        List.of("get_*", "!get_secret_scanning_alert"), "get_secret_scanning_alert"))
+                .isFalse();
+        assertThat(ServerConnections.matches(
+                        List.of("!get_secret_scanning_alert", "get_*"), "get_secret_scanning_alert"))
+                .isFalse();
+        assertThat(ServerConnections.matches(List.of("get_*", "!list_*"), "get_commit")).isTrue();
+        assertThat(ServerConnections.matches(List.of("get_*", "!get_commit"), "get_commit")).isFalse();
     }
 
     @Test
@@ -251,7 +261,6 @@ class ServerConnectionsTest {
                 "get_notification_details",
                 "get_release_by_tag",
                 "get_repository_tree",
-                "get_secret_scanning_alert",
                 "get_tag",
                 "get_team_members",
                 "get_teams",
@@ -275,7 +284,6 @@ class ServerConnectionsTest {
                 "list_releases",
                 "list_repository_collaborators",
                 "list_repository_security_advisories",
-                "list_secret_scanning_alerts",
                 "list_starred_repositories",
                 "list_tags",
                 // search_*
@@ -292,8 +300,14 @@ class ServerConnectionsTest {
                 "pull_request_read",
                 "repository_ruleset_read");
         assertThat(allowed)
-                .hasSize(54)
-                .doesNotContain("mark_all_notifications_read", "issue_write", "add_issue_comment", "delete_file");
+                .hasSize(52)
+                .doesNotContain(
+                        "get_secret_scanning_alert",
+                        "list_secret_scanning_alerts",
+                        "mark_all_notifications_read",
+                        "issue_write",
+                        "add_issue_comment",
+                        "delete_file");
         for (JsonNode tool : tools) {
             if (!tool.path("annotations").path("readOnlyHint").asBoolean(false)) {
                 assertThat(ServerConnections.matches(GITHUB_READ_ONLY_PATTERNS, tool.path("name").stringValue()))

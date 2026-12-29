@@ -3086,7 +3086,12 @@ class HostCliTest {
             assertThat(secondNames).hasSize(6).startsWith(ToolSearch.NAME);
             assertThat(secondNames)
                     .contains("github__get_file_blame")
-                    .doesNotContain("github__issue_write", "github__mark_all_notifications_read", "github__get_me");
+                    .doesNotContain(
+                            "github__issue_write",
+                            "github__mark_all_notifications_read",
+                            "github__get_me",
+                            "github__get_secret_scanning_alert",
+                            "github__list_secret_scanning_alerts");
             JsonNode secondMessages = secondRequest.path("messages");
             String searchResult = secondMessages.get(secondMessages.size() - 1).path("content").stringValue();
             assertThat(searchResult)
@@ -3108,7 +3113,7 @@ class HostCliTest {
             assertThat(lines).hasSize(1);
             assertThat(lines.get(0))
                     .contains("status=\"Success\"")
-                    .contains("tools-total=\"57\"")
+                    .contains("tools-total=\"55\"")
                     .contains("tools-loaded=\"" + thirdNames.size() + "\"")
                     .contains("tool-searches=\"1\"")
                     .contains("tool-calls=\"3\"")
@@ -3138,6 +3143,14 @@ class HostCliTest {
         throw new AssertionError("Advisory server did not start: " + Files.readString(errorFile));
     }
 
+    private static void assertFirstSearchResult(List<Seen> seen, int requestIndex, String expectedTool) {
+        JsonNode messages = JSON.readTree(seen.get(requestIndex).body()).path("messages");
+        String result = messages.get(messages.size() - 1).path("content").stringValue();
+        assertThat(result.lines().findFirst().orElse(""))
+                .as("first match for request %d", requestIndex)
+                .startsWith(expectedTool + " (server: advisory):");
+    }
+
     @Test
     void ownAdvisoryToolsHaveExamplesAndSearchFindsThem() throws Exception {
         Path advisoryJar = Path.of(
@@ -3162,31 +3175,42 @@ class HostCliTest {
                     List.of("query_vulnerabilities", "list_versions", "find_safe_version")));
             props.put("jarhound.servers.advisory.always-loaded", "false");
             props.put("jarhound.tool-search", "on");
-            String searches = toolCallsAnswer(
-                    "[" + String.join(",",
-                            functionCall("s1", ToolSearch.NAME,
-                                    jsonString("{\"query\":\"check a maven package version for vulnerabilities\"}")),
-                            functionCall("s2", ToolSearch.NAME,
-                                    jsonString("{\"query\":\"list the versions of a maven package\"}")),
-                            functionCall("s3", ToolSearch.NAME,
-                                    jsonString("{\"query\":\"find the closest safe version to upgrade a package\"}")))
-                            + "]",
+            String searchOne = toolCallsAnswer(
+                    "[" + functionCall("s1", ToolSearch.NAME,
+                            jsonString("{\"query\":\"check a maven package version for vulnerabilities\"}")) + "]",
                     10,
                     2);
-            List<Seen> seen = replyWith(n -> jsonResponse(
-                    200, n == 0 ? searches : chatAnswer("Found them.", 20, 3, null)));
+            String searchTwo = toolCallsAnswer(
+                    "[" + functionCall("s2", ToolSearch.NAME,
+                            jsonString("{\"query\":\"list the versions of a maven package\"}")) + "]",
+                    10,
+                    2);
+            String searchThree = toolCallsAnswer(
+                    "[" + functionCall("s3", ToolSearch.NAME,
+                            jsonString("{\"query\":\"find the closest safe version to upgrade a package\"}")) + "]",
+                    10,
+                    2);
+            List<Seen> seen = replyWith(n -> switch (n) {
+                case 0 -> jsonResponse(200, searchOne);
+                case 1 -> jsonResponse(200, searchTwo);
+                case 2 -> jsonResponse(200, searchThree);
+                default -> jsonResponse(200, chatAnswer("Found them.", 20, 3, null));
+            });
 
             Result result = run(List.of("Find advisory tools"), "", props, Map.of());
 
             assertThat(result.exitCode()).isZero();
             assertThat(result.stdout()).isEqualTo("Found them.\n");
-            assertThat(seen).hasSize(2);
+            assertThat(seen).hasSize(4);
             assertThat(requestedToolNames(JSON.readTree(seen.get(0).body())))
                     .doesNotContain(
                             "advisory__query_vulnerabilities",
                             "advisory__list_versions",
                             "advisory__find_safe_version");
-            JsonNode tools = JSON.readTree(seen.get(1).body()).path("tools");
+            assertFirstSearchResult(seen, 1, "advisory__query_vulnerabilities");
+            assertFirstSearchResult(seen, 2, "advisory__list_versions");
+            assertFirstSearchResult(seen, 3, "advisory__find_safe_version");
+            JsonNode tools = JSON.readTree(seen.get(3).body()).path("tools");
             Map<String, String> advisoryDescriptions = new HashMap<>();
             tools.forEach(tool -> {
                 String name = tool.path("function").path("name").stringValue();
