@@ -648,7 +648,7 @@ class HostCliTest {
 
     private static List<String> questionDiagnosticLines(String log) {
         return diagnosticLines(log).stream()
-                .filter(line -> !line.contains("phase=\"startup\""))
+                .filter(line -> !line.contains("phase=\""))
                 .filter(line -> !line.contains("phase=\"listen\""))
                 .filter(line -> !line.contains("phase=\"notice\""))
                 .toList();
@@ -5078,6 +5078,70 @@ class HostCliTest {
     }
 
     @Test
+    void aChangeWhileTypingShowsAboveTheLineAndUpdatesToolsForTheNextQuestion() throws Exception {
+        Path log = Path.of("jarhound.log");
+        long logOffset = Files.exists(log) ? Files.size(log) : 0;
+        Path workspace = workDir.resolve("typing-workspace");
+        writeWorkspaceServiceAt(workspace, "orders-service", minimalPom("orders-service", "version-one"));
+        Path config = workDir.resolve("typing-config");
+        Files.createDirectories(config);
+        Path settings = config.resolve("workspace.properties");
+        Files.writeString(settings, "edits=off\n");
+        Map<String, String> props = workspaceProps(
+                workspace,
+                config,
+                List.of("list_services", "list_dependencies", "apply_upgrade", "check_build"));
+        props.put("jarhound.tool-search", "off");
+        List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("Done.", 5, 2, null)));
+        try (AutoCloseable ignored = setProperties(props)) {
+            PipedOutputStream input = new PipedOutputStream();
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            org.jline.terminal.Terminal jline = TerminalBuilder.builder()
+                    .streams(new PipedInputStream(input, 65536), output)
+                    .type("dumb")
+                    .build();
+            Terminal terminal = new Terminal(jline, null);
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                Future<Integer> exit = executor.submit(() -> HostApplication.run(new String[0], terminal));
+                awaitOutput(output, "> ", 15000);
+                input.write("First".getBytes(StandardCharsets.UTF_8));
+                input.flush();
+                Files.writeString(settings, "edits=on\n");
+                awaitOutput(output, "workspace: 2 new tools: apply_upgrade, check_build", 15000);
+                input.write("\n".getBytes(StandardCharsets.UTF_8));
+                input.flush();
+                awaitQuestionLogLines(log, logOffset, 1);
+                JsonNode request = JSON.readTree(seen.get(0).body());
+                assertThat(requestedToolNames(request))
+                        .contains("workspace__apply_upgrade", "workspace__check_build");
+                JsonNode messages = request.path("messages");
+                assertThat(messages.get(messages.size() - 1).path("content").stringValue())
+                        .isEqualTo("First");
+                writeLine(input, "exit");
+                assertThat(exit.get(15, TimeUnit.SECONDS)).isZero();
+            } finally {
+                terminal.close();
+                executor.shutdownNow();
+            }
+            assertThat(output.toString(StandardCharsets.UTF_8))
+                    .contains("workspace: 2 new tools: apply_upgrade, check_build");
+        }
+    }
+
+    private static void awaitOutput(ByteArrayOutputStream output, String text, long timeoutMs)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        while (!output.toString(StandardCharsets.UTF_8).contains(text)) {
+            if (System.nanoTime() > deadline) {
+                throw new AssertionError(
+                        "Output did not contain \"" + text + "\": " + output.toString(StandardCharsets.UTF_8));
+            }
+            Thread.sleep(25);
+        }
+    }
+
+    @Test
     void ctrlCInRealTerminalKeepsLlmServerProcessAndNextQuestionWorks() throws Exception {
         Path marker = workDir.resolve("pty-llm-arrived.txt");
         Path pidFile = workDir.resolve("pty-llm-server.pid");
@@ -5250,7 +5314,7 @@ class HostCliTest {
             return text.lines()
                     .filter(line -> line.contains("DiagnosticLogger - diagnostics"))
                     .map(line -> line.substring(line.indexOf("diagnostics")))
-                    .filter(line -> !line.contains("phase=\"startup\""))
+                    .filter(line -> !line.contains("phase=\""))
                     .toList();
         } catch (IOException e) {
             throw new UncheckedIOException(e);

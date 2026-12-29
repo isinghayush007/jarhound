@@ -17,7 +17,9 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.Map;
 import org.jline.terminal.TerminalBuilder;
 import org.junit.jupiter.api.AfterAll;
@@ -89,6 +91,44 @@ class LineCompleterTest {
         assertThat(values("@repo://orders-service/dep"))
                 .containsExactly("@repo://orders-service/dependencies");
         assertThat(values("@repo://")).contains("@repo://inventory-service/", "@repo://services");
+    }
+
+    @Test
+    void seesAPromptAddedThroughPromptsListChanged() throws Exception {
+        Path workspace = tempDir.resolve("prompt-workspace");
+        writePom(workspace.resolve("orders-service"));
+        Path config = tempDir.resolve("prompt-config");
+        Files.createDirectories(config.resolve("prompts"));
+        ServerConnections connections = connect(Map.of("workspace", new HostConfig.Server(
+                workspaceServerCommand(workspace, config),
+                null,
+                List.of("list_services"),
+                List.of(),
+                Map.of(),
+                List.of(),
+                true)));
+        try {
+            LineCompleter lateCompleter =
+                    new LineCompleter(connections, new ServerCatalog(connections), new DiagnosticLogger());
+            long openDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!listenOpened()) {
+                assertThat(System.nanoTime()).as("listen stream open").isLessThan(openDeadline);
+                Thread.sleep(50);
+            }
+            assertThat(values(lateCompleter, "/plan")).contains("/plan_upgrades");
+            assertThat(values(lateCompleter, "/late_prompt")).isEmpty();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+            Files.writeString(
+                    config.resolve("prompts/late_prompt.md"),
+                    "# Late prompt\n\nAsk about {{service}}.\n");
+            while (values(lateCompleter, "/late_prompt").isEmpty()) {
+                assertThat(System.nanoTime()).as("late prompt completion").isLessThan(deadline);
+                Thread.sleep(100);
+            }
+            assertThat(values(lateCompleter, "/late_prompt")).containsExactly("/late_prompt");
+        } finally {
+            connections.close();
+        }
     }
 
     @Test
@@ -214,6 +254,16 @@ class LineCompleterTest {
         return completer.candidates(line, line.length()).stream().map(LineCompleter.Chosen::value).toList();
     }
 
+    private static boolean listenOpened() {
+        return diagnostics.list.stream()
+                .filter(event -> "diagnostics".equals(event.getFormattedMessage()))
+                .map(ILoggingEvent::getKeyValuePairs)
+                .filter(pairs -> pairs != null)
+                .anyMatch(pairs -> pairs.stream().map(pair -> pair.key + "=" + pair.value)
+                        .toList()
+                        .containsAll(List.of("phase=listen", "event=open")));
+    }
+
     private static List<String> completionLines() {
         return diagnostics.list.stream()
                 .filter(event -> "diagnostics".equals(event.getFormattedMessage()))
@@ -264,7 +314,9 @@ class LineCompleterTest {
                 200000,
                 "off",
                 "off",
-                128000);
+                128000,
+                true,
+                true);
         ServerConnections connections = new ServerConnections();
         Terminal terminal = new Terminal(
                 new ByteArrayInputStream(new byte[0]),
@@ -298,8 +350,8 @@ class LineCompleterTest {
         return Path.of(System.getProperty("user.dir"), "..", "workspace-server").toAbsolutePath().normalize();
     }
 
-    private static List<String> workspaceServerCommand(Path workspace) {
-        return List.of(
+    private static List<String> workspaceServerCommand(Path workspace, Path config) {
+        List<String> command = new ArrayList<>(List.of(
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "-Dlogback.configurationFile="
                         + workspaceServerModule().resolve("src/main/resources/logback.xml"),
@@ -309,7 +361,15 @@ class LineCompleterTest {
                         + File.pathSeparator
                         + workspaceServerModule().resolve("target/classes"),
                 "io.github.isinghayush007.jarhound.workspace.WorkspaceServer",
-                workspace.toString());
+                workspace.toString()));
+        if (config != null) {
+            command.add(config.toString());
+        }
+        return command;
+    }
+
+    private static List<String> workspaceServerCommand(Path workspace) {
+        return workspaceServerCommand(workspace, null);
     }
 
     private record FakeEnvironment(FakeHttpMcpServer server, ServerConnections connections, LineCompleter completer)
