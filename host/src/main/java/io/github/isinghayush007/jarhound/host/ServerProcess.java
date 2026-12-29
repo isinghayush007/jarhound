@@ -99,6 +99,12 @@ final class ServerProcess implements AutoCloseable {
 
     @Override
     public void close() {
+        stopTree(process);
+        joinStderrPump();
+    }
+
+    /** Stops a process and its children, first politely and then forcibly. */
+    static void stopTree(Process process) {
         List<ProcessHandle> descendants = process.descendants().toList();
         if (process.isAlive()) {
             process.destroy();
@@ -118,7 +124,6 @@ final class ServerProcess implements AutoCloseable {
                 awaitExit(descendant);
             }
         }
-        joinStderrPump();
     }
 
     private void joinStderrPump() {
