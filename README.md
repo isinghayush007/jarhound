@@ -293,7 +293,7 @@ The host opens one `subscriptions/listen` stream per server after `server/discov
 
 The conversation follows the changes too. When a resource that was attached earlier is read again, its new text goes into the next question with a sentence saying that it replaces the earlier content only when the text actually differs; the host remembers a hash of each attachment. A vanished resource is reported once in the attachment and forgotten; another refresh error prints one status line and is tried again on the next question. A question that fails does not keep its attachments. Each notice writes one diagnostics line with `phase="notice"`; each stream opening, breaking or ending writes one with `phase="listen"`. Between questions, the user gets one line per server for the notices gathered (several within a second count as one), such as `workspace: orders-service/pom.xml changed` or `workspace: 2 new tools: apply_upgrade, check_build`. The question diagnostics line has `cache-hits`, `cache-misses` and `stale-ms`, the oldest age of a cached result used by that question.
 
-Set `jarhound.cache: false` or `jarhound.notices: false` (or `--jarhound.cache=false`, `--jarhound.notices=false`) to measure their effect. With both off, every read goes to the server and no listen stream is opened.
+Set `jarhound.cache: false` or `jarhound.notices: false` (or `JARHOUND_CACHE=false`, `JARHOUND_NOTICES=false`) to measure their effect. With both off, every read goes to the server and no listen stream is opened.
 
 ## Try it
 

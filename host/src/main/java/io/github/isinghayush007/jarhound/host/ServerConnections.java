@@ -318,8 +318,7 @@ final class ServerConnections implements AutoCloseable {
     }
 
     void resourcesListChanged(String server) {
-        cache.drop(server, RESOURCES_LIST);
-        cache.drop(server, RESOURCES_TEMPLATES_LIST);
+        dropServerResources(server);
     }
 
     void promptsListChanged(String server) {

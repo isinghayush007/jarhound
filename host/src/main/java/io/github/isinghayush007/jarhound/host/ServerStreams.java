@@ -131,6 +131,11 @@ final class ServerStreams implements ServerStream.Listener {
     }
 
     @Override
+    public void retryFailed(String server, String reason) {
+        logListen(server, "retry-failed", "reason", reason);
+    }
+
+    @Override
     public void reopened(String server) {
         try {
             queueToolDelta(server, connections.refreshTools(server, new DiagnosticContext()));

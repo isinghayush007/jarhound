@@ -31,6 +31,8 @@ final class ServerStream {
         void notice(String server, SubscriptionEvent event);
 
         void reopened(String server);
+
+        void retryFailed(String server, String reason);
     }
     private static final Logger LOG = LoggerFactory.getLogger(ServerStream.class);
     private final String name;
@@ -126,6 +128,10 @@ final class ServerStream {
                 iterator.next();
                 iterator.remove();
             }
+            if (current == null) {
+                wake.signalAll();
+                return true;
+            }
             return false;
         });
         if (skip) {
@@ -134,8 +140,10 @@ final class ServerStream {
         openLock.lock();
         try {
             List<String> uris = locked(stateLock, () -> {
-                if (closed || rejected.contains(uri)
-                        || (current != null && current.honouredUris.contains(uri))) {
+                if (closed || rejected.contains(uri) || current == null || current.honouredUris.contains(uri)) {
+                    if (current == null) {
+                        wake.signalAll();
+                    }
                     return null;
                 }
                 return List.copyOf(wanted);
@@ -152,6 +160,15 @@ final class ServerStream {
     }
     private boolean shouldOpenLocked() {
         return !closed && (hasListFlags() || (resourcesSubscribe && !wanted.isEmpty()));
+    }
+    private boolean openNeededLocked() {
+        if (!shouldOpenLocked()) {
+            return false;
+        }
+        if (current == null) {
+            return true;
+        }
+        return resourcesSubscribe && wanted.stream().anyMatch(uri -> !current.honouredUris.contains(uri));
     }
     private McpSyncClient.ListenSpec listenSpec(List<String> uris) {
         boolean includeUris = resourcesSubscribe && !uris.isEmpty();
@@ -174,7 +191,7 @@ final class ServerStream {
         while (true) {
             stateLock.lock();
             try {
-                while (!closed && (current != null || !shouldOpenLocked())) {
+                while (!closed && !openNeededLocked()) {
                     try {
                         wake.await();
                     } catch (InterruptedException e) {
@@ -186,7 +203,7 @@ final class ServerStream {
                 if (closed) {
                     return;
                 }
-                if (attempts > 0) {
+                if (attempts > 0 && current == null) {
                     long remaining = TimeUnit.MILLISECONDS.toNanos(retryDelayMs(attempts - 1));
                     int waiting = attempts;
                     while (!closed && current == null && attempts == waiting && remaining > 0) {
@@ -201,7 +218,7 @@ final class ServerStream {
                     if (closed) {
                         return;
                     }
-                    if (current != null || !shouldOpenLocked()) {
+                    if (!openNeededLocked()) {
                         continue;
                     }
                 }
@@ -210,12 +227,7 @@ final class ServerStream {
             }
             openLock.lock();
             try {
-                List<String> uris = locked(stateLock, () -> {
-                    if (closed || current != null || !shouldOpenLocked()) {
-                        return null;
-                    }
-                    return List.copyOf(wanted);
-                });
+                List<String> uris = locked(stateLock, () -> openNeededLocked() ? List.copyOf(wanted) : null);
                 if (uris != null) {
                     openAndPromote(uris);
                 }
@@ -329,7 +341,7 @@ final class ServerStream {
         });
         if (broke) {
             connections.serverResourcesChanged(name);
-            listener.broke(name, reason);
+            listener.retryFailed(name, reason);
         }
     }
     private McpSyncSubscriptionListener listener(OpenedStream stream) {

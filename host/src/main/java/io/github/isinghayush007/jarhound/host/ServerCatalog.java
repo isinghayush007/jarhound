@@ -82,6 +82,7 @@ final class ServerCatalog {
     private final Object attachmentLock = new Object();
     private final Map<AttachmentKey, TrackedAttachment> attached = new LinkedHashMap<>();
     private final Map<AttachmentKey, PendingRead> pendingReads = new LinkedHashMap<>();
+    private final Set<String> refreshFailing = new HashSet<>();
 
     ServerCatalog(ServerConnections connections) {
         this.connections = connections;
@@ -282,6 +283,7 @@ final class ServerCatalog {
                 read = connections.readResourceFresh(key.server(), key.uri(), diagnostics);
             } catch (RuntimeException e) {
                 if (isNotFound(e)) {
+                    refreshWorked(key.server());
                     removeAttachment(key);
                     refreshed.add(new LlmMessages.Attachment(
                             key.server(),
@@ -291,11 +293,14 @@ final class ServerCatalog {
                             true));
                 } else {
                     removePendingRead(key);
-                    connections.status("Could not refresh " + key.uri() + " from server " + key.server() + ": "
-                            + readFailureReason(e));
+                    if (refreshFailed(key.server())) {
+                        connections.status("Could not refresh " + key.uri() + " from server " + key.server()
+                                + ": " + readFailureReason(e));
+                    }
                 }
                 continue;
             }
+            refreshWorked(key.server());
             List<LlmMessages.Attachment> fresh =
                     attachmentsFrom(key.server(), read.value().contents(), key.uri(), false);
             int hash = contentHash(fresh);
@@ -305,6 +310,18 @@ final class ServerCatalog {
             }
         }
         return refreshed;
+    }
+
+    private boolean refreshFailed(String server) {
+        synchronized (attachmentLock) {
+            return refreshFailing.add(server);
+        }
+    }
+
+    private void refreshWorked(String server) {
+        synchronized (attachmentLock) {
+            refreshFailing.remove(server);
+        }
     }
 
     private static final int RESOURCE_NOT_FOUND = -32002;

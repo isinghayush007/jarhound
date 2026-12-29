@@ -583,27 +583,82 @@ class ServerStreamsTest {
     }
 
     @Test
-    void aFailedRefreshPrintsOneLineAndTriesAgainOnTheNextQuestion() throws Exception {
+    void aFailedRefreshPrintsOneLinePerServerAndTriesAgainOnTheNextQuestion() throws Exception {
         try (ControlledServer server = ControlledServer.start(workDir)) {
             ServerCatalog catalog = new ServerCatalog(server.connections);
-            attach(catalog, "Check @test:res://a");
+            assertThat(attach(catalog, "Check @test:res://a and @test:res://b")).hasSize(2);
             server.get("/read-error?uri=res://a&on=on");
+            server.get("/read-error?uri=res://b&on=on");
             server.connections.resourceUpdated("test", "res://a");
+            server.connections.resourceUpdated("test", "res://b");
             assertThat(attach(catalog, "Again?")).isEmpty();
             assertThat(server.stderr().lines().toList())
                     .singleElement()
                     .asString()
-                    .contains("Could not refresh res://a from server test");
+                    .contains("Could not refresh");
+            assertThat(attach(catalog, "Again?")).isEmpty();
+            assertThat(server.stderr().lines().count()).isEqualTo(1);
 
             server.get("/read-error?uri=res://a&on=off");
+            server.get("/read-error?uri=res://b&on=off");
             server.setText("res://a", "alpha two");
+            server.setText("res://b", "beta two");
+            assertThat(attach(catalog, "Again?"))
+                    .hasSize(2)
+                    .allSatisfy(attachment -> {
+                        assertThat(attachment.text()).contains("two");
+                        assertThat(attachment.replacesEarlier()).isTrue();
+                    });
+
+            server.get("/read-error?uri=res://a&on=on");
+            server.get("/read-error?uri=res://b&on=on");
             server.connections.resourceUpdated("test", "res://a");
+            server.connections.resourceUpdated("test", "res://b");
+            assertThat(attach(catalog, "Again?")).isEmpty();
+            assertThat(server.stderr().lines().count()).isEqualTo(2);
+        }
+    }
+
+    @Test
+    void resourcesListChangedDropsReadsAndMarksAttachmentsStale() throws Exception {
+        try (ControlledServer server = ControlledServer.start(workDir)) {
+            ServerCatalog catalog = new ServerCatalog(server.connections);
+            attach(catalog, "Check @test:res://a");
+            server.setText("res://a", "alpha two");
+            server.get("/notify?kind=resources_list");
+            await("list notice applied", 3000, () -> {
+                server.flush();
+                return server.stderr().contains("test: resource list changed");
+            });
             assertThat(attach(catalog, "Again?"))
                     .singleElement()
                     .satisfies(attachment -> {
                         assertThat(attachment.text()).isEqualTo("alpha two");
                         assertThat(attachment.replacesEarlier()).isTrue();
                     });
+        }
+    }
+
+    @Test
+    void attachWhileBrokenOnlyAddsToWantedAndKeepsTheBackoff() throws Exception {
+        try (ControlledServer server = ControlledServer.start(workDir)) {
+            server.connections.readResource("test", "res://a", new DiagnosticContext());
+            server.awaitStreamOpen();
+            server.get("/subscribe-delay?ms=2500");
+            server.get("/break?mode=error");
+            await("stream broke", 3000, () -> server.stats().path("activeStreams").intValue() == 0);
+            int before = server.stats().path("listenRequests").intValue();
+
+            long started = System.nanoTime();
+            ResultCache.Read<ReadResourceResult> read =
+                    server.connections.readResource("test", "res://b", new DiagnosticContext());
+            long elapsedMs = (System.nanoTime() - started) / 1_000_000;
+            assertThat(text(read.value())).isEqualTo("beta one");
+            assertThat(elapsedMs).isLessThan(1000);
+            assertThat(server.stats().path("listenRequests").intValue()).isEqualTo(before);
+
+            Thread.sleep(2200);
+            assertThat(server.stats().path("listenRequests").intValue() - before).isLessThanOrEqualTo(1);
         }
     }
 
