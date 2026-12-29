@@ -71,6 +71,14 @@ final class ToolCalls {
         } else {
             this.toolSearch = null;
         }
+        servers.setToolsListener(this::updateTools);
+    }
+
+    private void updateTools(List<ServerConnections.ExposedTool> tools) {
+        offered.setTools(tools);
+        if (toolSearch != null) {
+            toolSearch.update(tools);
+        }
     }
 
     void addHostTool(HostTool hostTool) {

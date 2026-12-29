@@ -33,7 +33,7 @@ final class ToolSearch {
     static final Tool DEFINITION =
             Tool.builder(NAME, INPUT_SCHEMA).description(DESCRIPTION).build();
 
-    private final ToolIndex index;
+    private volatile ToolIndex index;
     private final OfferedTools offered;
     private final List<ServerConnections.ServerInstructions> servers;
 
@@ -41,6 +41,11 @@ final class ToolSearch {
         this.index = index;
         this.offered = offered;
         this.servers = servers;
+    }
+
+    /** Replaces the searchable tools after a server's tool list changed. */
+    void update(List<ServerConnections.ExposedTool> tools) {
+        this.index = new ToolIndex(tools);
     }
 
     HostTool hostTool() {

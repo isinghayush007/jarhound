@@ -96,6 +96,35 @@ class ToolSearchTest {
     }
 
     @Test
+    void changedToolListKeepsThePrefixAndFollowsTheRulesForNewAndGoneTools() {
+        ServerConnections.ExposedTool w1 = tool("workspace", "w1", "One.", true);
+        ServerConnections.ExposedTool w2 = tool("workspace", "w2", "Two.", true);
+        ServerConnections.ExposedTool added = tool("workspace", "added", "Added.", true);
+        ServerConnections.ExposedTool found = tool("workspace", "found", "Found.", false);
+        OfferedTools offered = offered(List.of(w1, w2, found), HostConfig.ToolSearchMode.ON, 128000);
+        offered.load(List.of(found));
+        ToolSearch search = new ToolSearch(new ToolIndex(offered.allTools()), offered, List.of());
+        assertThat(search.search("needle")).startsWith("No tools matched");
+
+        offered.setTools(List.of(w1, w2, added, found));
+        search.update(offered.allTools());
+
+        assertThat(definitionNames(offered))
+                .containsExactly("workspace__w1", "workspace__w2", ToolSearch.NAME, "workspace__added",
+                        "workspace__found");
+        assertThat(offered.allowedTool("workspace__added")).isNotNull();
+        assertThat(offered.isLoaded("workspace__added")).isTrue();
+        assertThat(search.search("added")).startsWith("workspace__added");
+
+        offered.setTools(List.of(w1, w2));
+        search.update(offered.allTools());
+        assertThat(definitionNames(offered))
+                .containsExactly("workspace__w1", "workspace__w2", ToolSearch.NAME);
+        assertThat(offered.allowedTool("workspace__found")).isNull();
+        assertThat(search.search("found")).startsWith("No tools matched \"found\".");
+    }
+
+    @Test
     void searchOnWithNoAlwaysLoadedToolsStartsWithOnlyTheSearchTool() {
         OfferedTools offered = offered(
                 List.of(tool("github", "g1", "One.", false)),

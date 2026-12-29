@@ -30,12 +30,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.function.ToLongFunction;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
@@ -49,12 +53,27 @@ final class ServerConnections implements AutoCloseable {
     static final long HTTP_CONNECT_TIMEOUT_MS = 2000;
     static final long DEFAULT_STARTUP_TIMEOUT_MS = 20_000;
     static final int INSTRUCTION_LIMIT = 2000;
+    static final String PROMPTS_LIST = "prompts/list";
+    static final String RESOURCES_LIST = "resources/list";
+    static final String RESOURCES_TEMPLATES_LIST = "resources/templates/list";
+    static final String RESOURCES_READ = "resources/read";
 
     private static final Logger LOG = LoggerFactory.getLogger(ServerConnections.class);
     private static final String CLIENT_NAME = "jarhound-host";
     private static final String CLIENT_VERSION = "0.1.0-SNAPSHOT";
 
     record ExposedTool(String qualifiedName, String server, Tool definition, boolean approval, boolean alwaysLoaded) {
+    }
+
+    record ToolDelta(List<String> added, List<String> removed) {
+    }
+
+    interface ResourceListener {
+        default void resourceInvalidated(String server, String uri) {
+        }
+
+        default void serverResourcesDropped(String server) {
+        }
     }
 
     record ServerInstructions(String server, String text) {
@@ -83,26 +102,47 @@ final class ServerConnections implements AutoCloseable {
             Long override = toolTimeouts.get(toolName);
             return override != null && override > 0 ? override : toolTimeoutMs;
         }
+
+        Connection withTools(List<Tool> newTools) {
+            return new Connection(
+                    name, client, recording, newTools, readOnlyTools, approvalTools, toolTimeouts, instructions,
+                    alwaysLoaded, toolTimeoutMs, capabilities);
+        }
+    }
+
+    private record Exposure(List<ExposedTool> tools, Set<String> blocked) {
     }
 
     private final Object lock = new Object();
     private final List<Running> running = new ArrayList<>();
     private final long startupTimeoutMs;
+    private final ResultCache cache;
+    private final Map<String, ReentrantLock> toolRefreshLocks = new ConcurrentHashMap<>();
     private boolean closed;
-    private List<Connection> connections = List.of();
-    private List<ExposedTool> tools = List.of();
-    private Set<String> notAllowedTools = Set.of();
+    private volatile boolean cacheEnabled = true;
+    private volatile boolean noticesEnabled = true;
+    private volatile ServerStreams streams;
+    private volatile List<Connection> connections = List.of();
+    private volatile List<ExposedTool> tools = List.of();
+    private volatile Set<String> notAllowedTools = Set.of();
     private List<ServerInstructions> instructions = List.of();
     private List<ServerInstructions> serverDescriptions = List.of();
     private Terminal terminal;
     private Form form;
+    private volatile ResourceListener resourceListener = new ResourceListener() {};
+    private volatile Consumer<List<ExposedTool>> toolsListener = ignored -> {};
 
     ServerConnections() {
         this(DEFAULT_STARTUP_TIMEOUT_MS);
     }
 
     ServerConnections(long startupTimeoutMs) {
+        this(startupTimeoutMs, new ResultCache());
+    }
+
+    ServerConnections(long startupTimeoutMs, ResultCache cache) {
         this.startupTimeoutMs = startupTimeoutMs;
+        this.cache = cache;
     }
 
     /**
@@ -114,6 +154,8 @@ final class ServerConnections implements AutoCloseable {
     void connect(HostConfig config, Terminal terminal, DiagnosticContext startup) {
         this.terminal = terminal;
         this.form = new Form(terminal);
+        cacheEnabled = config.cacheEnabled();
+        noticesEnabled = config.noticesEnabled();
         Map<String, HostConfig.Server> configured =
                 config.servers() == null ? Map.of() : config.servers();
         List<Future<Optional<Connection>>> futures;
@@ -131,8 +173,6 @@ final class ServerConnections implements AutoCloseable {
             }
         }
 
-        List<ExposedTool> exposedTools = new ArrayList<>();
-        Set<String> blockedTools = new HashSet<>();
         List<ServerInstructions> serverInstructions = new ArrayList<>();
         List<ServerInstructions> descriptions = new ArrayList<>();
         for (Connection connection : openedConnections) {
@@ -142,6 +182,38 @@ final class ServerConnections implements AutoCloseable {
             if (!text.isBlank()) {
                 serverInstructions.add(new ServerInstructions(name, text));
             }
+        }
+        Exposure exposure = expose(openedConnections);
+        connections = List.copyOf(openedConnections);
+        tools = exposure.tools();
+        notAllowedTools = exposure.blocked();
+        instructions = List.copyOf(serverInstructions);
+        serverDescriptions = List.copyOf(descriptions);
+        if (noticesEnabled) {
+            ServerStreams started = new ServerStreams(this, cache);
+            boolean startStreams;
+            synchronized (lock) {
+                startStreams = !closed;
+                if (startStreams) {
+                    streams = started;
+                }
+            }
+            if (startStreams) {
+                started.start(connections.stream()
+                        .map(connection -> new ServerStreams.Target(
+                                connection.name(), connection.client(), connection.capabilities()))
+                        .toList());
+            } else {
+                started.close();
+            }
+        }
+    }
+
+    private static Exposure expose(List<Connection> connections) {
+        List<ExposedTool> exposedTools = new ArrayList<>();
+        Set<String> blockedTools = new HashSet<>();
+        for (Connection connection : connections) {
+            String name = connection.name();
             for (Tool tool : connection.tools()) {
                 String qualified = name + "__" + tool.name();
                 if (!qualified.matches(TOOL_NAME_PATTERN)) {
@@ -162,11 +234,7 @@ final class ServerConnections implements AutoCloseable {
                 exposedTools.add(new ExposedTool(qualified, name, tool, approval, connection.alwaysLoaded()));
             }
         }
-        connections = List.copyOf(openedConnections);
-        tools = List.copyOf(exposedTools);
-        notAllowedTools = Set.copyOf(blockedTools);
-        instructions = List.copyOf(serverInstructions);
-        serverDescriptions = List.copyOf(descriptions);
+        return new Exposure(List.copyOf(exposedTools), Set.copyOf(blockedTools));
     }
 
     // A tool is allowed when an exact name or a pattern with * standing for any characters matches
@@ -218,6 +286,95 @@ final class ServerConnections implements AutoCloseable {
         return serverDescriptions;
     }
 
+    void setToolsListener(Consumer<List<ExposedTool>> listener) {
+        toolsListener = listener == null ? ignored -> {} : listener;
+        if (listener != null) {
+            listener.accept(tools);
+        }
+    }
+
+    void setResourceListener(ResourceListener listener) {
+        resourceListener = listener == null ? new ResourceListener() {} : listener;
+    }
+
+    void flushNotices(Terminal terminal) {
+        ServerStreams current = streams;
+        if (current != null) {
+            current.flush(terminal);
+        }
+    }
+
+    void status(String line) {
+        Terminal current = terminal;
+        if (current != null) {
+            current.status(line);
+        }
+    }
+
+    /** Drops the cache of one resource read and lets listeners know its content changed. */
+    void resourceUpdated(String server, String uri) {
+        cache.drop(new ResultCache.Key(server, RESOURCES_READ, uri));
+        resourceListener.resourceInvalidated(server, uri);
+    }
+
+    void resourcesListChanged(String server) {
+        cache.drop(server, RESOURCES_LIST);
+        cache.drop(server, RESOURCES_TEMPLATES_LIST);
+    }
+
+    void promptsListChanged(String server) {
+        cache.drop(server, PROMPTS_LIST);
+    }
+
+    void serverResourcesChanged(String server) {
+        resourceListener.serverResourcesDropped(server);
+    }
+
+    /** Re-reads the tools of one server after its list-changed notice and updates the offered tools. */
+    ToolDelta refreshTools(String server, DiagnosticContext diagnostics) {
+        ReentrantLock refreshLock = toolRefreshLocks.computeIfAbsent(server, ignored -> new ReentrantLock());
+        refreshLock.lock();
+        try {
+            Connection connection = connection(server);
+            ListToolsResult listed = tracked(
+                    connection.recording(),
+                    diagnostics,
+                    server,
+                    () -> connection.client().listTools().skipCache().list());
+            List<Tool> listedTools = listed.tools() == null ? List.of() : listed.tools();
+            List<String> added;
+            List<String> removed;
+            List<ExposedTool> updated;
+            synchronized (lock) {
+                if (closed) {
+                    return new ToolDelta(List.of(), List.of());
+                }
+                List<Connection> nextConnections = connections.stream()
+                        .map(candidate -> candidate.name().equals(server) ? candidate.withTools(listedTools) : candidate)
+                        .toList();
+                Exposure exposure = expose(nextConnections);
+                List<String> before = tools.stream()
+                        .filter(tool -> tool.server().equals(server))
+                        .map(tool -> tool.definition().name())
+                        .toList();
+                List<String> after = exposure.tools().stream()
+                        .filter(tool -> tool.server().equals(server))
+                        .map(tool -> tool.definition().name())
+                        .toList();
+                added = after.stream().filter(name -> !before.contains(name)).toList();
+                removed = before.stream().filter(name -> !after.contains(name)).toList();
+                connections = List.copyOf(nextConnections);
+                tools = exposure.tools();
+                notAllowedTools = exposure.blocked();
+                updated = tools;
+            }
+            toolsListener.accept(updated);
+            return new ToolDelta(added, removed);
+        } finally {
+            refreshLock.unlock();
+        }
+    }
+
     int serverCount() {
         return connections.size();
     }
@@ -235,6 +392,8 @@ final class ServerConnections implements AutoCloseable {
     CallToolResult callTool(
             String serverName, String toolName, Map<String, Object> arguments, DiagnosticContext diagnostics) {
         Connection connection = connection(serverName);
+        boolean readOnly = matches(connection.readOnlyTools(), toolName)
+                && !matches(connection.approvalTools(), toolName);
         RoundRecorder recorder = new RoundRecorder(diagnostics, serverName);
         try {
             CallToolResult result = connection.recording().withRecorder(recorder, () -> {
@@ -260,7 +419,20 @@ final class ServerConnections implements AutoCloseable {
         } catch (RuntimeException e) {
             recorder.failLast(e);
             throw e;
+        } finally {
+            if (!readOnly) {
+                dropServerResources(serverName);
+            }
         }
+    }
+
+    // A tool that is not read-only may have changed the server's resources, so forget what we
+    // cached from them without waiting for a notice.
+    private void dropServerResources(String server) {
+        cache.drop(server, RESOURCES_READ);
+        cache.drop(server, RESOURCES_LIST);
+        cache.drop(server, RESOURCES_TEMPLATES_LIST);
+        resourceListener.serverResourcesDropped(server);
     }
 
     // Prints progress at most once a second and never after the call has ended.
@@ -287,34 +459,55 @@ final class ServerConnections implements AutoCloseable {
         }
     }
 
-    ListPromptsResult listPrompts(String serverName, String cursor, DiagnosticContext diagnostics) {
+    ResultCache.Read<ListPromptsResult> listPrompts(
+            String serverName, String cursor, DiagnosticContext diagnostics) {
         Connection connection = connection(serverName);
         Duration timeout = Duration.ofMillis(connection.toolTimeoutMs());
-        return recorded(connection, diagnostics, () -> connection.client()
-                .prompts()
-                .cursor(cursor)
-                .roundTimeout(timeout)
-                .list());
+        return cachedRead(
+                connection,
+                PROMPTS_LIST,
+                cursor == null ? "" : cursor,
+                diagnostics,
+                () -> connection.client()
+                        .prompts()
+                        .cursor(cursor)
+                        .roundTimeout(timeout)
+                        .list(),
+                result -> ttlOf(result.ttlMs()));
     }
 
-    ListResourcesResult listResources(String serverName, String cursor, DiagnosticContext diagnostics) {
+    ResultCache.Read<ListResourcesResult> listResources(
+            String serverName, String cursor, DiagnosticContext diagnostics) {
         Connection connection = connection(serverName);
         Duration timeout = Duration.ofMillis(connection.toolTimeoutMs());
-        return recorded(connection, diagnostics, () -> connection.client()
-                .resources()
-                .cursor(cursor)
-                .roundTimeout(timeout)
-                .list());
+        return cachedRead(
+                connection,
+                RESOURCES_LIST,
+                cursor == null ? "" : cursor,
+                diagnostics,
+                () -> connection.client()
+                        .resources()
+                        .cursor(cursor)
+                        .roundTimeout(timeout)
+                        .list(),
+                result -> ttlOf(result.ttlMs()));
     }
 
-    ListResourceTemplatesResult listResourceTemplates(String serverName, String cursor, DiagnosticContext diagnostics) {
+    ResultCache.Read<ListResourceTemplatesResult> listResourceTemplates(
+            String serverName, String cursor, DiagnosticContext diagnostics) {
         Connection connection = connection(serverName);
         Duration timeout = Duration.ofMillis(connection.toolTimeoutMs());
-        return recorded(connection, diagnostics, () -> connection.client()
-                .resourceTemplates()
-                .cursor(cursor)
-                .roundTimeout(timeout)
-                .list());
+        return cachedRead(
+                connection,
+                RESOURCES_TEMPLATES_LIST,
+                cursor == null ? "" : cursor,
+                diagnostics,
+                () -> connection.client()
+                        .resourceTemplates()
+                        .cursor(cursor)
+                        .roundTimeout(timeout)
+                        .list(),
+                result -> ttlOf(result.ttlMs()));
     }
 
     GetPromptResult getPrompt(
@@ -329,14 +522,98 @@ final class ServerConnections implements AutoCloseable {
                 .get());
     }
 
-    ReadResourceResult readResource(String serverName, String uri, DiagnosticContext diagnostics) {
+    ResultCache.Read<ReadResourceResult> readResource(
+            String serverName, String uri, DiagnosticContext diagnostics) {
+        return readResource(serverName, uri, diagnostics, false);
+    }
+
+    /** Reads a resource again even if a broken stream still has an older cached copy. */
+    ResultCache.Read<ReadResourceResult> readResourceFresh(
+            String serverName, String uri, DiagnosticContext diagnostics) {
+        return readResource(serverName, uri, diagnostics, true);
+    }
+
+    private ResultCache.Read<ReadResourceResult> readResource(
+            String serverName, String uri, DiagnosticContext diagnostics, boolean fresh) {
         Connection connection = connection(serverName);
+        if (noticesEnabled) {
+            ServerStreams current = streams;
+            if (current != null) {
+                current.attach(connection.name(), uri);
+            }
+        }
+        if (fresh && cacheEnabled) {
+            cache.drop(new ResultCache.Key(connection.name(), RESOURCES_READ, uri));
+        }
         Duration timeout = Duration.ofMillis(connection.toolTimeoutMs());
-        return recorded(connection, diagnostics, () -> connection.client()
-                .resource(uri)
-                .roundTimeout(timeout)
-                .formElicitation(request -> form.ask(serverName, request, diagnostics))
-                .read());
+        return cachedRead(
+                connection,
+                RESOURCES_READ,
+                uri,
+                diagnostics,
+                () -> connection.client()
+                        .resource(uri)
+                        .roundTimeout(timeout)
+                        .formElicitation(request -> form.ask(serverName, request, diagnostics))
+                        .read(),
+                result -> ttlOf(result.ttlMs()));
+    }
+
+    private <T> ResultCache.Read<T> cachedRead(
+            Connection connection,
+            String method,
+            String parameters,
+            DiagnosticContext diagnostics,
+            Supplier<T> call,
+            ToLongFunction<T> ttlOf) {
+        if (!cacheEnabled) {
+            T value = recorded(connection, diagnostics, call);
+            ResultCache.Read<T> read = new ResultCache.Read<>(value, false, 0, false);
+            recordCache(diagnostics, read);
+            return read;
+        }
+        ResultCache.Key key = new ResultCache.Key(connection.name(), method, parameters);
+        ResultCache.Read<T> read =
+                cache.read(key, () -> loadCached(connection, diagnostics, call, ttlOf));
+        recordCache(diagnostics, read);
+        return read;
+    }
+
+    // A read that took more than one exchange went through an input round or an elicitation, so
+    // its result is used once and never kept.
+    private <T> ResultCache.Loaded<T> loadCached(
+            Connection connection, DiagnosticContext diagnostics, Supplier<T> call, ToLongFunction<T> ttlOf) {
+        RoundRecorder recorder = new RoundRecorder(diagnostics, connection.name());
+        try {
+            T value = connection.recording().withRecorder(recorder, call);
+            long ttl = recorder.rounds() > 1 ? 0 : ttlOf.applyAsLong(value);
+            return new ResultCache.Loaded<>(value, ttl);
+        } catch (RuntimeException e) {
+            recorder.failLast(e);
+            throw e;
+        }
+    }
+
+    private static long ttlOf(Long ttlMs) {
+        return ttlMs == null ? 0 : ttlMs;
+    }
+
+    private static void recordCache(DiagnosticContext diagnostics, ResultCache.Read<?> read) {
+        if (read.fromCache()) {
+            diagnostics.increment("cache-hits");
+            long stale = read.ageMs();
+            String previous = diagnostics.snapshot().get("stale-ms");
+            if (previous != null) {
+                try {
+                    stale = Math.max(stale, Long.parseLong(previous));
+                } catch (NumberFormatException ignored) {
+                    // A non-numeric value can only come from our own defaults.
+                }
+            }
+            diagnostics.add("stale-ms", stale);
+        } else {
+            diagnostics.increment("cache-misses");
+        }
     }
 
     private Connection connection(String serverName) {
@@ -358,6 +635,10 @@ final class ServerConnections implements AutoCloseable {
 
     @Override
     public void close() {
+        ServerStreams toStop = streams;
+        if (toStop != null) {
+            toStop.close();
+        }
         List<Running> toClose;
         synchronized (lock) {
             if (closed) {

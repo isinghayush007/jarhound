@@ -19,6 +19,7 @@ import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.ConfigurableApplicationContext;
+import tools.jackson.databind.JsonNode;
 
 /** Starts the host and runs one question from the arguments or an interactive session. */
 @SpringBootConfiguration
@@ -136,7 +137,9 @@ public class HostApplication {
                 if (input instanceof TypedLine.Help) {
                     return printHelp(catalog, terminal, apiKey) ? 0 : 1;
                 }
-                return ask(input, conversation, catalog, messages, terminal, apiKey) ? 0 : 1;
+                boolean answered = ask(input, conversation, catalog, messages, terminal, apiKey);
+                servers.flushNotices(terminal);
+                return answered ? 0 : 1;
             }
 
             boolean asked = false;
@@ -165,6 +168,7 @@ public class HostApplication {
                 if (ask(input, conversation, catalog, messages, terminal, apiKey)) {
                     answered = true;
                 }
+                servers.flushNotices(terminal);
             }
         } finally {
             servers.close();
@@ -218,11 +222,16 @@ public class HostApplication {
             diagnostics.add("approvals", 0);
             diagnostics.add("approvals-denied", 0);
             diagnostics.add("elicitations", 0);
-            String answer =
-                    conversation.ask(messages.prepare(input, catalog, diagnostics, arguments), diagnostics);
+            diagnostics.add("cache-hits", 0);
+            diagnostics.add("cache-misses", 0);
+            diagnostics.add("stale-ms", 0);
+            List<JsonNode> prepared = messages.prepare(input, catalog, diagnostics, arguments);
+            String answer = conversation.ask(prepared, diagnostics);
+            catalog.commitQuestion();
             terminal.answer(answer);
             return true;
         } catch (RuntimeException e) {
+            catalog.discardQuestion();
             String raw = failureText(e);
             String diagnosticSource = e instanceof LlmException llm
                     ? llm.diagnosticMessage()

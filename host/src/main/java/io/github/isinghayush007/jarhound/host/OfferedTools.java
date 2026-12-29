@@ -1,11 +1,13 @@
 package io.github.isinghayush007.jarhound.host;
 
 import io.modelcontextprotocol.modern.McpSchema.Tool;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -21,6 +23,7 @@ final class OfferedTools {
 
     private final Map<String, ServerConnections.ExposedTool> all = new LinkedHashMap<>();
     private final Set<String> loadedNames = new LinkedHashSet<>();
+    private final Set<String> alwaysLoadedNames = new LinkedHashSet<>();
     private final ArrayNode definitions = JSON.createArrayNode();
     private final boolean searchEnabled;
     private int hostToolCount;
@@ -36,7 +39,7 @@ final class OfferedTools {
         };
         for (ServerConnections.ExposedTool tool : tools) {
             if (!searchEnabled || tool.alwaysLoaded()) {
-                load(tool);
+                insertAlwaysLoaded(tool);
             }
         }
     }
@@ -45,10 +48,47 @@ final class OfferedTools {
         return searchEnabled;
     }
 
-    /** Adds a host tool's definition at the end of the tools that are always there. */
+    /**
+     * Adds a host tool's definition at the end of the tools that are always there. The host's
+     * tools are part of the always-loaded prefix.
+     */
     synchronized void addHostTool(HostTool hostTool) {
-        definitions.add(functionDefinition(hostTool.definition().name(), hostTool.definition()));
+        String name = hostTool.definition().name();
+        definitions.add(functionDefinition(name, hostTool.definition()));
+        loadedNames.add(name);
+        alwaysLoadedNames.add(name);
         hostToolCount++;
+    }
+
+    /**
+     * Brings the offered tools in line with a changed server tool list. Tools that are gone are
+     * removed. Existing definitions stay where they are. A new always-loaded tool is inserted at
+     * the end of the always-loaded prefix (after the host's own tools) rather than at its server's
+     * position in the configuration: that leaves the prefix already sent to the provider, and so
+     * its prompt cache, unchanged. A new tool found by search goes into the search index and is
+     * added when search finds it. The next LLM request picks up the change.
+     */
+    synchronized void setTools(List<ServerConnections.ExposedTool> tools) {
+        Map<String, ServerConnections.ExposedTool> next = new LinkedHashMap<>();
+        tools.forEach(tool -> next.put(tool.qualifiedName(), tool));
+        for (String name : new ArrayList<>(all.keySet())) {
+            if (!next.containsKey(name)) {
+                remove(name);
+            }
+        }
+        for (ServerConnections.ExposedTool tool : tools) {
+            ServerConnections.ExposedTool previous = all.get(tool.qualifiedName());
+            if (previous == null) {
+                all.put(tool.qualifiedName(), tool);
+                if (!searchEnabled || tool.alwaysLoaded()) {
+                    insertAlwaysLoaded(tool);
+                }
+            } else if (!previous.definition().equals(tool.definition()) && loadedNames.contains(tool.qualifiedName())) {
+                replaceDefinition(tool);
+            }
+        }
+        all.clear();
+        all.putAll(next);
     }
 
     /** Adds a found tool's definition at the end unless it is already loaded. */
@@ -68,29 +108,69 @@ final class OfferedTools {
     }
 
     /** The allowed tool with that qualified name, whether or not its definition is loaded. */
-    ServerConnections.ExposedTool allowedTool(String qualifiedName) {
+    synchronized ServerConnections.ExposedTool allowedTool(String qualifiedName) {
         return all.get(qualifiedName);
     }
 
-    List<ServerConnections.ExposedTool> allTools() {
+    synchronized List<ServerConnections.ExposedTool> allTools() {
         return List.copyOf(all.values());
     }
 
-    boolean isLoaded(String qualifiedName) {
+    synchronized boolean isLoaded(String qualifiedName) {
         return loadedNames.contains(qualifiedName);
     }
 
-    ArrayNode definitions() {
-        return definitions;
+    synchronized ArrayNode definitions() {
+        return definitions.deepCopy();
     }
 
-    int definitionCount() {
+    synchronized int definitionCount() {
         return definitions.size();
     }
 
     /** All server tools that are allowed, plus the host tools offered. */
-    int totalToolCount() {
+    synchronized int totalToolCount() {
         return all.size() + hostToolCount;
+    }
+
+    private void insertAlwaysLoaded(ServerConnections.ExposedTool tool) {
+        String name = tool.qualifiedName();
+        if (!loadedNames.add(name)) {
+            return;
+        }
+        definitions.insert(alwaysLoadedNames.size(), functionDefinition(name, tool.definition()));
+        alwaysLoadedNames.add(name);
+    }
+
+    private void remove(String name) {
+        ServerConnections.ExposedTool removed = all.remove(name);
+        if (removed == null) {
+            return;
+        }
+        if (loadedNames.remove(name)) {
+            int index = definitionIndex(name);
+            if (index >= 0) {
+                definitions.remove(index);
+            }
+        }
+        alwaysLoadedNames.remove(name);
+    }
+
+    private void replaceDefinition(ServerConnections.ExposedTool tool) {
+        int index = definitionIndex(tool.qualifiedName());
+        if (index >= 0) {
+            definitions.set(index, functionDefinition(tool.qualifiedName(), tool.definition()));
+        }
+    }
+
+    private int definitionIndex(String name) {
+        for (int i = 0; i < definitions.size(); i++) {
+            JsonNode function = definitions.get(i).path("function");
+            if (name.equals(function.path("name").stringValue())) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     static ObjectNode functionDefinition(String qualifiedName, Tool tool) {

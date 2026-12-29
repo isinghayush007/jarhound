@@ -20,7 +20,10 @@ class HostConfigTest {
                 200000,
                 "auto",
                 "auto",
-                128000);
+                "auto",
+                128000,
+                null,
+                null);
     }
 
     @Test
@@ -106,6 +109,22 @@ class HostConfigTest {
     }
 
     @Test
+    void cacheAndNoticesAreOnByDefaultAndBothCanBeSwitchedOff() {
+        HostConfig defaults = load("");
+        assertThat(defaults.cacheEnabled()).isTrue();
+        assertThat(defaults.noticesEnabled()).isTrue();
+
+        try (ConfigurableApplicationContext context = new SpringApplicationBuilder(HostApplication.class)
+                .web(WebApplicationType.NONE)
+                .bannerMode(Banner.Mode.OFF)
+                .run("--jarhound.cache=false", "--jarhound.notices=false")) {
+            HostConfig config = context.getBean(HostConfig.class);
+            assertThat(config.cacheEnabled()).isFalse();
+            assertThat(config.noticesEnabled()).isFalse();
+        }
+    }
+
+    @Test
     void unknownToolSearchValueIsRefusedWithTheAllowedValues() {
         HostConfig config = new HostConfig(
                 new HostConfig.Llm("http://localhost:1", "", "model", 1000),
@@ -115,7 +134,9 @@ class HostConfigTest {
                 200000,
                 "auto",
                 "sometimes",
-                128000);
+                128000,
+                null,
+                null);
 
         org.assertj.core.api.Assertions.assertThatThrownBy(config::toolSearchMode)
                 .isInstanceOf(IllegalArgumentException.class)

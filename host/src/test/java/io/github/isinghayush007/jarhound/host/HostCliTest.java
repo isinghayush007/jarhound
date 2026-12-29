@@ -639,6 +639,8 @@ class HostCliTest {
     private static List<String> questionDiagnosticLines(String log) {
         return diagnosticLines(log).stream()
                 .filter(line -> !line.contains("phase=\"startup\""))
+                .filter(line -> !line.contains("phase=\"listen\""))
+                .filter(line -> !line.contains("phase=\"notice\""))
                 .toList();
     }
 
@@ -2637,7 +2639,7 @@ class HostCliTest {
                 .contains("status=\"Failure\"")
                 .contains("prompt=\"workspace:stale\"")
                 .contains("attachments=\"0\"")
-                .contains("downstream-workspace-calls=\"1\"")
+                .contains("downstream-workspace-calls=\"4\"")
                 .contains("downstream-workspace-failures=\"1\"");
     }
 
@@ -2742,7 +2744,7 @@ class HostCliTest {
         assertThat(lines.get(1))
                 .contains("status=\"Success\"")
                 .contains("attachments=\"10\"")
-                .contains("downstream-workspace-calls=\"10\"")
+                .contains("downstream-workspace-calls=\"14\"")
                 .contains("downstream-workspace-failures=\"0\"");
     }
 
@@ -2859,7 +2861,7 @@ class HostCliTest {
         assertThat(lines.get(1))
                 .contains("status=\"Success\"")
                 .contains("attachments=\"2\"")
-                .contains("downstream-workspace-calls=\"1\"")
+                .contains("downstream-workspace-calls=\"5\"")
                 .contains("downstream-workspace-failures=\"0\"");
     }
 
@@ -3900,6 +3902,237 @@ class HostCliTest {
                     .contains("tool-calls=\"3\"")
                     .contains("tool-errors=\"0\"");
         }
+    }
+
+    private static String minimalPom(String artifactId, String comment) {
+        return """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <project xmlns="http://maven.apache.org/POM/4.0.0">
+                  <modelVersion>4.0.0</modelVersion>
+                  <groupId>com.example</groupId>
+                  <artifactId>%s</artifactId>
+                  <version>1.0.0</version>
+                  <!-- %s -->
+                </project>
+                """.formatted(artifactId, comment);
+    }
+
+    private static Path writeWorkspaceServiceAt(Path workspace, String artifactId, String pom) throws IOException {
+        Path folder = workspace.resolve(artifactId);
+        Files.createDirectories(folder);
+        Files.writeString(folder.resolve("pom.xml"), pom);
+        return workspace;
+    }
+
+    private Map<String, String> workspaceProps(Path folder, Path configFolder, List<String> readOnlyTools) {
+        Map<String, String> props = new HashMap<>(mockProps());
+        List<String> command = new ArrayList<>(workspaceServerCommand(folder));
+        if (configFolder != null) {
+            command.add(configFolder.toString());
+        }
+        props.putAll(serverConfig(command, readOnlyTools));
+        props.put("jarhound.llm.timeout", "15000");
+        return props;
+    }
+
+    private static void writeQuietly(Path path, String text) {
+        try {
+            Files.writeString(path, text);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static void sleepQuietly(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    @Test
+    void attachingTheSameWorkspaceResourceTwiceMakesOneServerRead() throws Exception {
+        Path workspace = workDir.resolve("workspace");
+        writeWorkspaceServiceAt(workspace, "orders-service", minimalPom("orders-service", "version-one"));
+        Map<String, String> props =
+                workspaceProps(workspace, null, List.of("list_services", "list_dependencies"));
+        List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("Done " + n + ".", 5, 2, null)));
+
+        Result result = run(
+                List.of(),
+                "Read @workspace:repo://orders-service/pom.xml\nRead @workspace:repo://orders-service/pom.xml\nexit\n",
+                props,
+                Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(seen).hasSize(2);
+        long reads = result.log()
+                .lines()
+                .filter(line -> line.contains("method=\"resources/read\"")
+                        && line.contains("uri=\"repo://orders-service/pom.xml\""))
+                .count();
+        assertThat(reads).isEqualTo(1);
+        List<String> lines = questionDiagnosticLines(result.log());
+        assertThat(lines).hasSize(2);
+        assertThat(lines.get(0)).contains("cache-hits=\"0\"").contains("cache-misses=\"1\"");
+        assertThat(lines.get(1))
+                .contains("cache-hits=\"1\"")
+                .contains("cache-misses=\"0\"")
+                .contains("stale-ms=\"");
+    }
+
+    @Test
+    void anUnchangedAttachedResourceIsNotRepeatedOnTheNextQuestion() throws Exception {
+        Path workspace = workDir.resolve("workspace");
+        writeWorkspaceServiceAt(workspace, "orders-service", minimalPom("orders-service", "version-one"));
+        Map<String, String> props =
+                workspaceProps(workspace, null, List.of("list_services", "list_dependencies"));
+        List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("Done " + n + ".", 5, 2, null)));
+
+        Result result = run(
+                List.of(),
+                "Read @workspace:repo://orders-service/pom.xml\nWhat changed?\nexit\n",
+                props,
+                Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(seen).hasSize(2);
+        JsonNode secondMessages = JSON.readTree(seen.get(1).body()).path("messages");
+        assertThat(secondMessages.get(secondMessages.size() - 1).path("content").stringValue())
+                .isEqualTo("What changed?")
+                .doesNotContain("replaces the earlier content");
+        long reads = result.log()
+                .lines()
+                .filter(line -> line.contains("method=\"resources/read\"")
+                        && line.contains("uri=\"repo://orders-service/pom.xml\""))
+                .count();
+        assertThat(reads).isEqualTo(1);
+    }
+
+    @Test
+    void attachingASecondResourceDoesNotMarkTheFirstAsChanged() throws Exception {
+        Path workspace = workDir.resolve("workspace");
+        writeWorkspaceServiceAt(workspace, "orders-service", minimalPom("orders-service", "version-one"));
+        Map<String, String> props =
+                workspaceProps(workspace, null, List.of("list_services", "list_dependencies"));
+        List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("Done " + n + ".", 5, 2, null)));
+
+        Result result = run(
+                List.of(),
+                "Check @workspace:repo://orders-service/pom.xml and @workspace:repo://services\n"
+                        + "What changed?\nexit\n",
+                props,
+                Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(seen).hasSize(2);
+        JsonNode secondMessages = JSON.readTree(seen.get(1).body()).path("messages");
+        assertThat(secondMessages.get(secondMessages.size() - 1).path("content").stringValue())
+                .isEqualTo("What changed?")
+                .doesNotContain("replaces the earlier content");
+        long pomReads = result.log()
+                .lines()
+                .filter(line -> line.contains("method=\"resources/read\"")
+                        && line.contains("uri=\"repo://orders-service/pom.xml\""))
+                .count();
+        assertThat(pomReads).isEqualTo(1);
+    }
+
+    @Test
+    void savingAnAttachedWorkspaceFileMakesTheNextQuestionCarryTheNewText() throws Exception {
+        Path workspace = workDir.resolve("workspace");
+        Path pom = workspace.resolve("orders-service/pom.xml");
+        Files.createDirectories(pom.getParent());
+        Files.writeString(pom, minimalPom("orders-service", "version-one"));
+        Map<String, String> props =
+                workspaceProps(workspace, null, List.of("list_services", "list_dependencies"));
+        List<Seen> seen = replyWith(n -> {
+            if (n == 0) {
+                writeQuietly(pom, minimalPom("orders-service", "version-two"));
+                sleepQuietly(4000);
+            }
+            return jsonResponse(200, chatAnswer("Done " + n + ".", 5, 2, null));
+        });
+
+        Result result = run(
+                List.of(),
+                "Read @workspace:repo://orders-service/pom.xml\nWhat changed?\nexit\n",
+                props,
+                Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(seen).hasSize(2);
+        String firstQuestion = JSON.readTree(seen.get(0).body())
+                .path("messages").get(1).path("content").stringValue();
+        assertThat(firstQuestion).contains("version-one").doesNotContain("version-two");
+        JsonNode secondMessages = JSON.readTree(seen.get(1).body()).path("messages");
+        String secondQuestion = secondMessages.get(secondMessages.size() - 1).path("content").stringValue();
+        assertThat(secondQuestion)
+                .contains("What changed?")
+                .contains("replaces the earlier content")
+                .contains("version-two")
+                .doesNotContain("version-one");
+        long reads = result.log()
+                .lines()
+                .filter(line -> line.contains("method=\"resources/read\"")
+                        && line.contains("uri=\"repo://orders-service/pom.xml\""))
+                .count();
+        assertThat(reads).isEqualTo(2);
+    }
+
+    @Test
+    void switchingEditsOnAddsEditToolsToTheRunningConversationAndOffRemovesThem() throws Exception {
+        Path workspace = workDir.resolve("workspace");
+        writeWorkspaceServiceAt(workspace, "orders-service", minimalPom("orders-service", "version-one"));
+        Path config = workDir.resolve("config");
+        Files.createDirectories(config);
+        Path settings = config.resolve("workspace.properties");
+        Files.writeString(settings, "edits=off\n");
+        Map<String, String> props = workspaceProps(
+                workspace,
+                config,
+                List.of("list_services", "list_dependencies", "apply_upgrade", "check_build"));
+        props.put("jarhound.tool-search", "off");
+        List<Seen> seen = replyWith(n -> switch (n) {
+            case 0 -> {
+                writeQuietly(settings, "edits=on\n");
+                sleepQuietly(4000);
+                yield jsonResponse(200, chatAnswer("One.", 5, 2, null));
+            }
+            case 1 -> {
+                writeQuietly(settings, "edits=off\n");
+                sleepQuietly(4000);
+                yield jsonResponse(200, chatAnswer("Two.", 5, 2, null));
+            }
+            case 2 -> jsonResponse(
+                    200,
+                    toolCallsAnswer(
+                            "[" + functionCall("c1", "workspace__apply_upgrade", "{}") + "]", 10, 2));
+            default -> jsonResponse(200, chatAnswer("Three.", 10, 3, null));
+        });
+
+        Result result = run(List.of(), "First?\nSecond?\nThird?\nexit\n", props, Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("One.\nTwo.\nThree.\n");
+        assertThat(seen).hasSize(4);
+        List<String> initial = requestedToolNames(JSON.readTree(seen.get(0).body()));
+        List<String> afterOn = requestedToolNames(JSON.readTree(seen.get(1).body()));
+        List<String> afterOff = requestedToolNames(JSON.readTree(seen.get(2).body()));
+        assertThat(initial).containsExactly("workspace__list_services", "workspace__list_dependencies");
+        assertThat(afterOn)
+                .containsExactly(
+                        "workspace__list_services",
+                        "workspace__list_dependencies",
+                        "workspace__apply_upgrade",
+                        "workspace__check_build");
+        assertThat(afterOff).containsExactly("workspace__list_services", "workspace__list_dependencies");
+        JsonNode afterCall = JSON.readTree(seen.get(3).body()).path("messages");
+        assertThat(afterCall.get(afterCall.size() - 1).path("content").stringValue())
+                .startsWith("Error: unknown tool \"workspace__apply_upgrade\"");
+        assertThat(result.stderr().lines().toList())
+                .contains("workspace: 2 new tools: apply_upgrade, check_build");
     }
 
     private static int freePort() throws IOException {
