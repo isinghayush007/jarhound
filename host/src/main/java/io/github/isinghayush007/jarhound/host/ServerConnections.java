@@ -21,8 +21,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -43,6 +45,9 @@ final class ServerConnections implements AutoCloseable {
     record ServerInstructions(String server, String text) {
     }
 
+    private record Running(StdioMcpClientTransport transport, Process process) {
+    }
+
     private record Connection(
             String name,
             McpSyncClient client,
@@ -54,21 +59,15 @@ final class ServerConnections implements AutoCloseable {
             String instructions) {
     }
 
-    private final List<Connection> connections;
-    private final List<ExposedTool> tools;
-    private final Set<String> notAllowedTools;
-    private final List<ServerInstructions> instructions;
-    private final AtomicBoolean closed = new AtomicBoolean();
+    private final Object lock = new Object();
+    private final List<Running> running = new ArrayList<>();
+    private boolean closed;
+    private List<Connection> connections = List.of();
+    private List<ExposedTool> tools = List.of();
+    private Set<String> notAllowedTools = Set.of();
+    private List<ServerInstructions> instructions = List.of();
 
-    private ServerConnections(
-            List<Connection> connections,
-            List<ExposedTool> tools,
-            Set<String> notAllowedTools,
-            List<ServerInstructions> instructions) {
-        this.connections = connections;
-        this.tools = tools;
-        this.notAllowedTools = notAllowedTools;
-        this.instructions = instructions;
+    ServerConnections() {
     }
 
     /**
@@ -76,22 +75,26 @@ final class ServerConnections implements AutoCloseable {
      * diagnostics, and exposes only the tools named in the server's read-only-tools list. A server
      * that fails gets one line on stderr and is skipped.
      */
-    static ServerConnections connect(HostConfig config, Terminal terminal, DiagnosticContext startup) {
-        List<Connection> connections = new ArrayList<>();
-        List<ExposedTool> tools = new ArrayList<>();
-        Set<String> notAllowedTools = new HashSet<>();
-        List<ServerInstructions> instructions = new ArrayList<>();
+    void connect(HostConfig config, Terminal terminal, DiagnosticContext startup) {
+        List<Connection> openedConnections = new ArrayList<>();
+        List<ExposedTool> exposedTools = new ArrayList<>();
+        Set<String> blockedTools = new HashSet<>();
+        List<ServerInstructions> serverInstructions = new ArrayList<>();
         Map<String, HostConfig.Server> servers = config.servers() == null ? Map.of() : config.servers();
+        String apiKey = config.llm() == null ? null : config.llm().apiKey();
 
         for (Map.Entry<String, HostConfig.Server> entry : servers.entrySet()) {
+            if (isClosed()) {
+                break;
+            }
             String name = entry.getKey();
-            Connection connection = open(name, entry.getValue(), config.toolTimeout(), terminal, startup);
+            Connection connection = open(name, entry.getValue(), config.toolTimeout(), apiKey, terminal, startup);
             if (connection == null) {
                 continue;
             }
-            connections.add(connection);
+            openedConnections.add(connection);
             if (connection.instructions() != null && !connection.instructions().isBlank()) {
-                instructions.add(new ServerInstructions(name, connection.instructions()));
+                serverInstructions.add(new ServerInstructions(name, connection.instructions()));
             }
             for (Tool tool : connection.tools()) {
                 String qualified = name + "__" + tool.name();
@@ -101,18 +104,20 @@ final class ServerConnections implements AutoCloseable {
                             LlmErrors.oneLine(tool.name()),
                             name,
                             TOOL_NAME_PATTERN);
-                    notAllowedTools.add(qualified);
+                    blockedTools.add(qualified);
                     continue;
                 }
                 if (!connection.readOnlyTools().contains(tool.name())) {
-                    notAllowedTools.add(qualified);
+                    blockedTools.add(qualified);
                     continue;
                 }
-                tools.add(new ExposedTool(qualified, name, tool));
+                exposedTools.add(new ExposedTool(qualified, name, tool));
             }
         }
-        return new ServerConnections(
-                List.copyOf(connections), List.copyOf(tools), Set.copyOf(notAllowedTools), List.copyOf(instructions));
+        connections = List.copyOf(openedConnections);
+        tools = List.copyOf(exposedTools);
+        notAllowedTools = Set.copyOf(blockedTools);
+        instructions = List.copyOf(serverInstructions);
     }
 
     List<ExposedTool> tools() {
@@ -128,7 +133,8 @@ final class ServerConnections implements AutoCloseable {
     }
 
     /** Runs one read-only tool on its server, recording the exchange under the question's diagnostics. */
-    CallToolResult callTool(String serverName, String toolName, Map<String, Object> arguments, DiagnosticContext diagnostics) {
+    CallToolResult callTool(
+            String serverName, String toolName, Map<String, Object> arguments, DiagnosticContext diagnostics) {
         Connection connection = connections.stream()
                 .filter(candidate -> candidate.name().equals(serverName))
                 .findFirst()
@@ -154,36 +160,73 @@ final class ServerConnections implements AutoCloseable {
 
     @Override
     public void close() {
-        if (!closed.compareAndSet(false, true)) {
-            return;
+        List<Running> toClose;
+        synchronized (lock) {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            toClose = List.copyOf(running);
         }
-        connections.forEach(connection -> closeQuietly(connection.transport(), connection.process()));
+        toClose.forEach(item -> closeQuietly(item.transport(), item.process()));
     }
 
-    private static Connection open(
-            String name, HostConfig.Server server, long toolTimeoutMs, Terminal terminal, DiagnosticContext startup) {
+    boolean isClosed() {
+        synchronized (lock) {
+            return closed;
+        }
+    }
+
+    private boolean register(Running item) {
+        synchronized (lock) {
+            if (closed) {
+                return false;
+            }
+            running.add(item);
+            return true;
+        }
+    }
+
+    private Connection open(
+            String name,
+            HostConfig.Server server,
+            long toolTimeoutMs,
+            String apiKey,
+            Terminal terminal,
+            DiagnosticContext startup) {
+        if (isClosed()) {
+            return null;
+        }
         List<String> command = server == null || server.command() == null ? List.of() : server.command();
         if (command.isEmpty()) {
             recordStartupFailure(name, "command is not configured", startup);
-            terminal.status("Server " + name + " could not start: command is not configured");
+            if (!isClosed()) {
+                terminal.status("Server " + name + " could not start: command is not configured");
+            }
             return null;
         }
 
         Process process;
         try {
-            process = startProcess(command);
+            process = startProcess(command, apiKey);
         } catch (IOException | RuntimeException e) {
             String reason = LlmErrors.oneLine(reason(e));
             recordStartupFailure(name, reason, startup);
-            terminal.status("Server " + name + " could not start: " + reason);
+            if (!isClosed()) {
+                terminal.status("Server " + name + " could not start: " + reason);
+            }
             return null;
         }
 
+        StderrPump stderrPump = startStderrPump(name, process);
         StdioMcpClientTransport transport = null;
         try {
-            startStderrPump(name, process);
             transport = StdioMcpClientTransport.builder(process.getInputStream(), process.getOutputStream())
                     .start();
+            if (!register(new Running(transport, process))) {
+                closeQuietly(transport, process);
+                return null;
+            }
             RecordingTransport recording = new RecordingTransport(transport);
             Duration timeout = Duration.ofMillis(toolTimeoutMs);
             McpSyncClient client = McpClient.sync(recording)
@@ -205,33 +248,80 @@ final class ServerConnections implements AutoCloseable {
                     discovered.instructions());
         } catch (RuntimeException e) {
             closeQuietly(transport, process);
-            terminal.status("Server " + name + " did not answer: " + LlmErrors.oneLine(reason(e)));
             startup.markPartial();
+            if (!isClosed()) {
+                terminal.status("Server " + name + " did not answer: " + describeFailure(process, stderrPump, e));
+            }
             return null;
         }
     }
 
     // The SDK's ServerParameters adds variables to the inherited environment, so the process is
-    // started here to remove the API key before the server and any Maven it runs can see it.
-    private static Process startProcess(List<String> command) throws IOException {
+    // started here to remove the API key, whatever name it was configured under.
+    private static Process startProcess(List<String> command, String apiKey) throws IOException {
         ProcessBuilder builder = new ProcessBuilder(command);
-        builder.environment().remove("GEMINI_API_KEY");
-        builder.environment().remove("JARHOUND_LLM_API_KEY");
+        Map<String, String> environment = builder.environment();
+        environment.remove("GEMINI_API_KEY");
+        environment.remove("JARHOUND_LLM_API_KEY");
+        environment.remove("JARHOUND_LLM_APIKEY");
+        if (apiKey != null && !apiKey.isBlank()) {
+            List<String> withKey = environment.entrySet().stream()
+                    .filter(entry -> entry.getValue() != null && entry.getValue().contains(apiKey))
+                    .map(Map.Entry::getKey)
+                    .toList();
+            withKey.forEach(environment::remove);
+        }
         return builder.start();
     }
 
-    private static void startStderrPump(String serverName, Process process) {
-        Thread.ofVirtual().name("mcp-stderr-" + serverName).start(() -> {
-            try (var reader =
-                    new BufferedReader(new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    LOG.info("{} stderr: {}", serverName, line);
-                }
-            } catch (IOException e) {
-                // The process ended and closed its stderr.
+    private static StderrPump startStderrPump(String serverName, Process process) {
+        return new StderrPump(serverName, process);
+    }
+
+    private static String describeFailure(Process process, StderrPump stderrPump, Throwable failure) {
+        if (!process.isAlive()) {
+            stderrPump.join(500);
+            String exit = "exited with code " + process.exitValue();
+            String last = stderrPump.lastLine();
+            if (last == null || last.isBlank()) {
+                return exit;
             }
-        });
+            return LlmErrors.oneLine(last) + " (" + exit + ")";
+        }
+        return LlmErrors.oneLine(reason(failure));
+    }
+
+    private static final class StderrPump {
+
+        private final Thread thread;
+        private final AtomicReference<String> lastLine = new AtomicReference<>();
+
+        private StderrPump(String serverName, Process process) {
+            this.thread = Thread.ofVirtual().name("mcp-stderr-" + serverName).start(() -> {
+                try (var reader =
+                        new BufferedReader(new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        lastLine.set(line);
+                        LOG.info("{} stderr: {}", serverName, line);
+                    }
+                } catch (IOException e) {
+                    // The process ended and closed its stderr.
+                }
+            });
+        }
+
+        private void join(long millis) {
+            try {
+                thread.join(millis);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        private String lastLine() {
+            return lastLine.get();
+        }
     }
 
     private static <T> T tracked(
@@ -261,6 +351,7 @@ final class ServerConnections implements AutoCloseable {
     }
 
     private static void closeQuietly(StdioMcpClientTransport transport, Process process) {
+        List<ProcessHandle> descendants = process == null ? List.of() : process.descendants().toList();
         if (transport != null) {
             try {
                 transport.close();
@@ -269,7 +360,6 @@ final class ServerConnections implements AutoCloseable {
             }
         }
         if (process != null && process.isAlive()) {
-            process.descendants().forEach(ProcessHandle::destroyForcibly);
             process.destroy();
             try {
                 if (!process.waitFor(STOP_WAIT_MS, TimeUnit.MILLISECONDS)) {
@@ -280,6 +370,22 @@ final class ServerConnections implements AutoCloseable {
                 Thread.currentThread().interrupt();
                 process.destroyForcibly();
             }
+        }
+        for (ProcessHandle descendant : descendants) {
+            if (descendant.isAlive()) {
+                descendant.destroyForcibly();
+                awaitExit(descendant);
+            }
+        }
+    }
+
+    private static void awaitExit(ProcessHandle handle) {
+        try {
+            handle.onExit().get(STOP_WAIT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException ignored) {
+            // Best effort: destroyForcibly was already sent.
         }
     }
 }

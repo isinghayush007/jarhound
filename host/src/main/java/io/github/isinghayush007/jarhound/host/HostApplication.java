@@ -5,7 +5,9 @@ import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticLogger;
 import java.io.InputStream;
 import java.io.PrintStream;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.springframework.boot.Banner;
+import org.springframework.boot.SpringApplication;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
@@ -47,16 +49,40 @@ public class HostApplication {
         }
         DiagnosticContext startupDiagnostics = new DiagnosticContext();
         startupDiagnostics.add("phase", "startup");
-        ServerConnections servers;
+        ServerConnections servers = new ServerConnections();
+        Object startupLogLock = new Object();
+        AtomicBoolean startupLogged = new AtomicBoolean();
+        AtomicBoolean shuttingDown = new AtomicBoolean();
+        Runnable logStartup = () -> {
+            synchronized (startupLogLock) {
+                if (!shuttingDown.get() && startupLogged.compareAndSet(false, true)) {
+                    DIAGNOSTICS.log(startupDiagnostics);
+                }
+            }
+        };
+        // Spring's shutdown handlers run in reverse order, so this runs before Spring stops logging.
+        Runnable shutdown = () -> {
+            synchronized (startupLogLock) {
+                shuttingDown.set(true);
+            }
+            servers.close();
+            synchronized (startupLogLock) {
+                if (startupLogged.compareAndSet(false, true)) {
+                    DIAGNOSTICS.log(startupDiagnostics);
+                }
+            }
+        };
+        SpringApplication.getShutdownHandlers().add(shutdown);
         try {
-            servers = ServerConnections.connect(config, terminal, startupDiagnostics);
+            servers.connect(config, terminal, startupDiagnostics);
         } finally {
-            DIAGNOSTICS.log(startupDiagnostics);
+            logStartup.run();
+        }
+        if (servers.isClosed()) {
+            return 1;
         }
         String apiKey = config.llm().apiKey();
 
-        Thread shutdownHook = new Thread(servers::close, "jarhound-shutdown");
-        Runtime.getRuntime().addShutdownHook(shutdownHook);
         try {
             ToolCalls tools = new ToolCalls(servers, terminal);
             Conversation conversation = new Conversation(
@@ -96,11 +122,7 @@ public class HostApplication {
             }
         } finally {
             servers.close();
-            try {
-                Runtime.getRuntime().removeShutdownHook(shutdownHook);
-            } catch (IllegalStateException ignored) {
-                // The JVM is already shutting down; the hook is running or will run close().
-            }
+            SpringApplication.getShutdownHandlers().remove(shutdown);
         }
     }
 
