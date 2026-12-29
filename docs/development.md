@@ -66,7 +66,35 @@ JARHOUND_LLM_MODEL=llama3.2 \
 java -jar host/target/host.jar
 ```
 
-The configuration lives in `host/src/main/resources/application.yaml` under `jarhound.llm` (`base-url`, `api-key`, `model`, `timeout` in milliseconds). Environment variables such as `JARHOUND_LLM_BASE_URL` or system properties override it. The rest of the configuration is under `jarhound`: `servers` (each with either `command` or `url`, `read-only-tools`, `approval-tools`, `tool-timeouts`, an optional `env` list and `always-loaded`), `tool-timeout`, `max-rounds` (20 by default, enough to check about ten packages one by one), `max-tokens-per-question`, `run-code` (`auto`, `on` or `off`), `tool-search` (`auto`, `on` or `off`), `context-budget` (128000 by default), and the switches `cache` and `notices` (both `true` by default; see [Caching and change notices](#caching-and-change-notices)). A `read-only-tools` or `approval-tools` entry is an exact tool name or a pattern where `*` stands for any characters, such as `get_*` or `*_read`; an entry starting with `!` excludes a tool that another entry matched. A tool in `approval-tools` always asks first, even when a `read-only-tools` pattern also matches it. `tool-timeout` is the time one round of a tool call may take, in milliseconds; `tool-timeouts` sets it for one tool, such as `check_build: 660000`. The time the user takes to answer does not count against it. Server names must match `[a-z0-9-]{1,20}`. The `github` profile is a second YAML document in the same file, so it only adds the GitHub server when the profile is active. If the default model is overloaded, pick another one, for example:
+### Configuration
+
+The settings are in `host/src/main/resources/application.yaml`, all under `jarhound`. An environment variable overrides each of them: `jarhound.llm.base-url` becomes `JARHOUND_LLM_BASE_URL`, and `jarhound.tool-search` becomes `JARHOUND_TOOLSEARCH` (dashes are left out). All times are in milliseconds.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `llm.base-url`, `llm.api-key`, `llm.model`, `llm.timeout` | Gemini, `GEMINI_API_KEY` | Which LLM to ask, in the OpenAI chat format. |
+| `servers.<name>` | `workspace`, `advisory` | One MCP server, see below. Names match `[a-z0-9-]{1,20}`. |
+| `tool-timeout` | `120000` | How long one round of a tool call may take. The time the user takes to answer doesn't count. |
+| `max-rounds` | `20` | LLM requests per question; enough to check about ten packages one by one. |
+| `max-tokens-per-question` | `200000` | Stops a question that uses too many tokens. |
+| `run-code` | `auto` | Generated code: `auto`, `on` or `off`, see [Run code](sandbox.md#run-code). |
+| `tool-search` | `auto` | `auto`, `on` or `off`, see [Tool search](#tool-search). |
+| `context-budget` | `128000` | Tokens the 5% rule of tool search is worked out from. |
+| `cache`, `notices` | `true` | See [Caching and change notices](#caching-and-change-notices). |
+
+Each server has either a `command` (stdio) or a `url` (Streamable HTTP), and:
+
+| Setting | What it does |
+| --- | --- |
+| `read-only-tools` | Tools that run without asking. |
+| `approval-tools` | Tools that ask the user first, even when `read-only-tools` matches them too. |
+| `tool-timeouts` | A longer or shorter time for one tool, such as `check_build: 660000`. |
+| `env` | Names of environment variables this server may see besides the harmless ones. |
+| `always-loaded` | `true` sends the tools with every request even when tool search is on. |
+
+An entry in the two tool lists is an exact name or a pattern where `*` stands for any characters, such as `get_*`; an entry starting with `!` leaves out a tool that another entry matched. The `github` profile is a second YAML document in the same file and only adds the GitHub server.
+
+If the default model is overloaded, pick another one:
 
 ```sh
 JARHOUND_LLM_MODEL=gemini-3.5-flash-lite java -jar host/target/host.jar "What does orders-service depend on?"
