@@ -9,14 +9,21 @@ import io.modelcontextprotocol.modern.McpSchema.ListToolsResult;
 import io.modelcontextprotocol.modern.McpSchema.Tool;
 import io.modelcontextprotocol.modern.client.McpClient;
 import io.modelcontextprotocol.modern.client.McpSyncClient;
+import io.modelcontextprotocol.modern.client.McpTimeoutException;
+import io.modelcontextprotocol.modern.client.transport.HttpClientMcpTransport;
 import io.modelcontextprotocol.modern.client.transport.StdioMcpClientTransport;
 import java.io.IOException;
+import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,6 +32,9 @@ import org.slf4j.LoggerFactory;
 final class ServerConnections implements AutoCloseable {
 
     static final String TOOL_NAME_PATTERN = "^[a-zA-Z0-9_-]{1,64}$";
+    static final String SERVER_NAME_PATTERN = "^[a-z0-9-]{1,20}$";
+    static final long HTTP_CONNECT_TIMEOUT_MS = 2000;
+    static final long DEFAULT_STARTUP_TIMEOUT_MS = 20_000;
 
     private static final Logger LOG = LoggerFactory.getLogger(ServerConnections.class);
     private static final String CLIENT_NAME = "jarhound-host";
@@ -45,11 +55,13 @@ final class ServerConnections implements AutoCloseable {
             RecordingTransport recording,
             List<Tool> tools,
             List<String> readOnlyTools,
-            String instructions) {
+            String instructions,
+            long toolTimeoutMs) {
     }
 
     private final Object lock = new Object();
     private final List<Running> running = new ArrayList<>();
+    private final long startupTimeoutMs;
     private boolean closed;
     private List<Connection> connections = List.of();
     private List<ExposedTool> tools = List.of();
@@ -57,31 +69,42 @@ final class ServerConnections implements AutoCloseable {
     private List<ServerInstructions> instructions = List.of();
 
     ServerConnections() {
+        this(DEFAULT_STARTUP_TIMEOUT_MS);
+    }
+
+    ServerConnections(long startupTimeoutMs) {
+        this.startupTimeoutMs = startupTimeoutMs;
     }
 
     /**
-     * Starts each configured server, runs server/discover and tools/list under the start-up
-     * diagnostics, and exposes only the tools named in the server's read-only-tools list. A server
-     * that fails gets one line on stderr and is skipped.
+     * Opens every configured server at the same time and keeps the configuration order for tools
+     * and instructions, whatever answers first. Only the tools named in a server's read-only-tools
+     * list are exposed. A server with a bad name or configuration, or one that fails to answer,
+     * gets one line on stderr and is skipped.
      */
     void connect(HostConfig config, Terminal terminal, DiagnosticContext startup) {
+        Map<String, HostConfig.Server> servers = config.servers() == null ? Map.of() : config.servers();
+        String apiKey = config.llm() == null ? null : config.llm().apiKey();
+        List<Future<Optional<Connection>>> futures;
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            futures = servers.entrySet().stream()
+                    .map(entry -> executor.submit(() -> openConfigured(
+                            entry.getKey(), entry.getValue(), config.toolTimeout(), apiKey, terminal, startup)))
+                    .toList();
+        }
+
         List<Connection> openedConnections = new ArrayList<>();
+        for (Future<Optional<Connection>> future : futures) {
+            if (future.state() == Future.State.SUCCESS) {
+                future.resultNow().ifPresent(openedConnections::add);
+            }
+        }
+
         List<ExposedTool> exposedTools = new ArrayList<>();
         Set<String> blockedTools = new HashSet<>();
         List<ServerInstructions> serverInstructions = new ArrayList<>();
-        Map<String, HostConfig.Server> servers = config.servers() == null ? Map.of() : config.servers();
-        String apiKey = config.llm() == null ? null : config.llm().apiKey();
-
-        for (Map.Entry<String, HostConfig.Server> entry : servers.entrySet()) {
-            if (isClosed()) {
-                break;
-            }
-            String name = entry.getKey();
-            Connection connection = open(name, entry.getValue(), config.toolTimeout(), apiKey, terminal, startup);
-            if (connection == null) {
-                continue;
-            }
-            openedConnections.add(connection);
+        for (Connection connection : openedConnections) {
+            String name = connection.name();
             if (connection.instructions() != null && !connection.instructions().isBlank()) {
                 serverInstructions.add(new ServerInstructions(name, connection.instructions()));
             }
@@ -121,6 +144,10 @@ final class ServerConnections implements AutoCloseable {
         return instructions;
     }
 
+    int serverCount() {
+        return connections.size();
+    }
+
     /** Runs one read-only tool on its server, recording the exchange under the question's diagnostics. */
     CallToolResult callTool(
             String serverName, String toolName, Map<String, Object> arguments, DiagnosticContext diagnostics) {
@@ -130,11 +157,14 @@ final class ServerConnections implements AutoCloseable {
                 .orElseThrow(() -> new IllegalStateException("No connection for server " + serverName));
         try (DownstreamCall call = diagnostics.downstreamCall(serverName)) {
             try {
+                Duration timeout = Duration.ofMillis(connection.toolTimeoutMs());
                 CallToolResult result = connection
                         .recording()
                         .withCall(call, () -> connection.client()
                                 .tool(toolName)
                                 .arguments(arguments)
+                                .roundTimeout(timeout)
+                                .callTimeout(timeout)
                                 .call());
                 if (Boolean.TRUE.equals(result.isError())) {
                     call.fail("Tool returned an error result");
@@ -176,7 +206,7 @@ final class ServerConnections implements AutoCloseable {
         }
     }
 
-    private Connection open(
+    private Optional<Connection> openConfigured(
             String name,
             HostConfig.Server server,
             long toolTimeoutMs,
@@ -184,17 +214,45 @@ final class ServerConnections implements AutoCloseable {
             Terminal terminal,
             DiagnosticContext startup) {
         if (isClosed()) {
-            return null;
+            return Optional.empty();
+        }
+        if (!name.matches(SERVER_NAME_PATTERN)) {
+            startup.markPartial();
+            LOG.info("Leaving out server {}: name does not match {}", LlmErrors.oneLine(name), SERVER_NAME_PATTERN);
+            if (!isClosed()) {
+                terminal.status("Server name \"" + LlmErrors.oneLine(name) + "\" is not allowed: names must match "
+                        + SERVER_NAME_PATTERN);
+            }
+            return Optional.empty();
         }
         List<String> command = server == null || server.command() == null ? List.of() : server.command();
-        if (command.isEmpty()) {
-            recordStartupFailure(name, "command is not configured", startup);
+        String url = server == null || server.url() == null ? "" : server.url().trim();
+        boolean hasCommand = !command.isEmpty();
+        boolean hasUrl = !url.isBlank();
+        if (hasCommand == hasUrl) {
+            String reason = hasCommand
+                    ? "set either command or url, not both"
+                    : "neither command nor url is configured";
+            recordStartupFailure(name, reason, startup);
             if (!isClosed()) {
-                terminal.status("Server " + name + " could not start: command is not configured");
+                terminal.status("Server " + name + " could not start: " + reason);
             }
-            return null;
+            return Optional.empty();
         }
+        if (hasUrl) {
+            return openHttp(name, url, server, toolTimeoutMs, terminal, startup);
+        }
+        return openStdio(name, command, server, toolTimeoutMs, apiKey, terminal, startup);
+    }
 
+    private Optional<Connection> openStdio(
+            String name,
+            List<String> command,
+            HostConfig.Server server,
+            long toolTimeoutMs,
+            String apiKey,
+            Terminal terminal,
+            DiagnosticContext startup) {
         ServerProcess process;
         try {
             process = ServerProcess.start(name, command, apiKey);
@@ -204,7 +262,7 @@ final class ServerConnections implements AutoCloseable {
             if (!isClosed()) {
                 terminal.status("Server " + name + " could not start: " + reason);
             }
-            return null;
+            return Optional.empty();
         }
 
         StdioMcpClientTransport transport = null;
@@ -213,25 +271,11 @@ final class ServerConnections implements AutoCloseable {
                     .start();
             if (!register(new Running(transport, process))) {
                 closeQuietly(transport, process);
-                return null;
+                return Optional.empty();
             }
             RecordingTransport recording = new RecordingTransport(transport);
-            Duration timeout = Duration.ofMillis(toolTimeoutMs);
-            McpSyncClient client = McpClient.sync(recording)
-                    .clientInfo(Implementation.builder(CLIENT_NAME, CLIENT_VERSION).build())
-                    .roundTimeout(timeout)
-                    .callTimeout(timeout)
-                    .transportContextProvider(recording::transportContext)
-                    .build();
-            DiscoverResult discovered = tracked(recording, startup, name, client::discover);
-            ListToolsResult listed = tracked(recording, startup, name, () -> client.listTools().list());
-            return new Connection(
-                    name,
-                    client,
-                    recording,
-                    listed.tools() == null ? List.of() : listed.tools(),
-                    server.readOnlyTools() == null ? List.of() : server.readOnlyTools(),
-                    discovered.instructions());
+            McpSyncClient client = startupClient(recording, toolTimeoutMs);
+            return Optional.of(connectClient(name, server, recording, client, startup, toolTimeoutMs));
         } catch (RuntimeException e) {
             String failureMessage = process.describeFailure(e);
             closeQuietly(transport, process);
@@ -239,8 +283,90 @@ final class ServerConnections implements AutoCloseable {
             if (!isClosed()) {
                 terminal.status("Server " + name + " did not answer: " + failureMessage);
             }
-            return null;
+            return Optional.empty();
         }
+    }
+
+    // An HTTP server has no process to start or stop; every call brings its own connection.
+    private Optional<Connection> openHttp(
+            String name,
+            String url,
+            HostConfig.Server server,
+            long toolTimeoutMs,
+            Terminal terminal,
+            DiagnosticContext startup) {
+        URI endpoint;
+        try {
+            endpoint = URI.create(url);
+        } catch (IllegalArgumentException e) {
+            String reason = "invalid url: " + LlmErrors.oneLine(e.getMessage());
+            recordStartupFailure(name, reason, startup);
+            if (!isClosed()) {
+                terminal.status("Server " + name + " could not start: " + reason);
+            }
+            return Optional.empty();
+        }
+        try {
+            HttpClientMcpTransport transport = HttpClientMcpTransport.builder(endpoint)
+                    .connectTimeout(Duration.ofMillis(HTTP_CONNECT_TIMEOUT_MS))
+                    .build();
+            RecordingTransport recording = new RecordingTransport(transport);
+            McpSyncClient client = startupClient(recording, toolTimeoutMs);
+            return Optional.of(connectClient(name, server, recording, client, startup, toolTimeoutMs));
+        } catch (RuntimeException e) {
+            String failureMessage = failureMessage(e);
+            startup.markPartial();
+            if (!isClosed()) {
+                terminal.status("Server " + name + " did not answer: " + failureMessage + startHint(name));
+            }
+            return Optional.empty();
+        }
+    }
+
+    private Connection connectClient(
+            String name,
+            HostConfig.Server server,
+            RecordingTransport recording,
+            McpSyncClient client,
+            DiagnosticContext startup,
+            long toolTimeoutMs) {
+        DiscoverResult discovered = tracked(recording, startup, name, client::discover);
+        ListToolsResult listed = tracked(recording, startup, name, () -> client.listTools().list());
+        return new Connection(
+                name,
+                client,
+                recording,
+                listed.tools() == null ? List.of() : listed.tools(),
+                server.readOnlyTools() == null ? List.of() : server.readOnlyTools(),
+                discovered.instructions(),
+                toolTimeoutMs);
+    }
+
+    // Starting has its own limit so a silent server cannot hold the host for the whole tool timeout.
+    private McpSyncClient startupClient(RecordingTransport recording, long toolTimeoutMs) {
+        Duration startupTimeout = Duration.ofMillis(Math.min(toolTimeoutMs, startupTimeoutMs));
+        return McpClient.sync(recording)
+                .clientInfo(Implementation.builder(CLIENT_NAME, CLIENT_VERSION).build())
+                .roundTimeout(startupTimeout)
+                .callTimeout(startupTimeout)
+                .transportContextProvider(recording::transportContext)
+                .build();
+    }
+
+    private static String failureMessage(Throwable failure) {
+        if (failure instanceof McpTimeoutException timeout
+                && timeout.getMessage() != null
+                && !timeout.getMessage().isBlank()) {
+            return LlmErrors.oneLine(timeout.getMessage());
+        }
+        return LlmErrors.describeMcpFailure(failure);
+    }
+
+    private static String startHint(String serverName) {
+        if (!"advisory".equals(serverName)) {
+            return "";
+        }
+        return " (start it with ./jarhound, or java -jar advisory-server/target/advisory-server.jar)";
     }
 
     private static <T> T tracked(

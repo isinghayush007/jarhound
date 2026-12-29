@@ -5,7 +5,7 @@ jarhound:
     model: gemini-3.8-flash
     timeout: 120000
   tool-timeout: 120000
-  max-rounds: 10
+  max-rounds: 20
   max-tokens-per-question: 200000
   servers:
     workspace:
@@ -17,3 +17,9 @@ jarhound:
       read-only-tools:
         - list_services
         - list_dependencies
+    advisory:
+      url: ${JARHOUND_ADVISORY_URL:http://127.0.0.1:8090/mcp}
+      read-only-tools:
+        - query_vulnerabilities
+        - list_versions
+        - find_safe_version

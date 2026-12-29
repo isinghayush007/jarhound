@@ -1,0 +1,135 @@
+#!/bin/bash
+# Runs JarHound: finds Java 21 or later, builds missing jars, starts the advisory server
+# when nothing answers on its address, runs the host and stops the advisory server it started.
+
+set -u
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT" || exit 1
+
+HOST_JAR="$ROOT/host/target/host.jar"
+ADVISORY_JAR="$ROOT/advisory-server/target/advisory-server.jar"
+WORKSPACE_JAR="$ROOT/workspace-server/target/workspace-server.jar"
+ADVISORY_URL="${JARHOUND_ADVISORY_URL:-http://127.0.0.1:8090/mcp}"
+
+java_major() {
+  "$1" -version 2>&1 | awk -F'"' '/version/ { print $2; exit }' | sed 's/^1\.//; s/[^0-9].*//'
+}
+
+# Finds Java 21 or later: JAVA_HOME, then the macOS java_home helper, then java on the PATH.
+find_java() {
+  local from_home=""
+  if [ -n "${JAVA_HOME:-}" ]; then
+    from_home="$JAVA_HOME/bin/java"
+  fi
+  local from_mac=""
+  if [ "$(uname -s)" = "Darwin" ] && [ -x /usr/libexec/java_home ]; then
+    from_mac="$(/usr/libexec/java_home -v 21+ 2>/dev/null)" || from_mac=""
+    if [ -n "$from_mac" ]; then
+      from_mac="$from_mac/bin/java"
+    fi
+  fi
+  local from_path
+  from_path="$(command -v java 2>/dev/null)" || from_path=""
+  local candidate
+  for candidate in "$from_home" "$from_mac" "$from_path"; do
+    [ -n "$candidate" ] && [ -x "$candidate" ] || continue
+    if [ "$(java_major "$candidate")" -ge 21 ] 2>/dev/null; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+JAVA_BIN="$(find_java)" || {
+  echo "JarHound needs Java 21 or later. Install it or set JAVA_HOME to a Java 21 or later JDK." >&2
+  exit 1
+}
+
+if [ ! -f "$HOST_JAR" ] || [ ! -f "$ADVISORY_JAR" ] || [ ! -f "$WORKSPACE_JAR" ]; then
+  echo "Building the JarHound jars..." >&2
+  if ! command -v mvn >/dev/null 2>&1; then
+    echo "Maven is needed to build the missing jars. Install Maven and run ./jarhound again." >&2
+    exit 1
+  fi
+  if ! mvn --batch-mode --no-transfer-progress -q -DskipTests package >&2; then
+    echo "Could not build the JarHound jars." >&2
+    exit 1
+  fi
+fi
+
+authority="${ADVISORY_URL#*://}"
+authority="${authority%%/*}"
+ADVISORY_HOST="${authority%%:*}"
+if [ "$authority" = "$ADVISORY_HOST" ]; then
+  ADVISORY_PORT=80
+else
+  ADVISORY_PORT="${authority#*:}"
+  ADVISORY_PORT="${ADVISORY_PORT%%/*}"
+fi
+
+advisory_answers() {
+  (exec 3<>"/dev/tcp/$ADVISORY_HOST/$ADVISORY_PORT") 2>/dev/null
+}
+
+starting_advisory=0
+advisory_pid=""
+
+stop_advisory() {
+  [ -n "$advisory_pid" ] || return 0
+  if kill -0 "$advisory_pid" 2>/dev/null; then
+    kill -TERM "$advisory_pid" 2>/dev/null
+    local waited=0
+    while kill -0 "$advisory_pid" 2>/dev/null && [ "$waited" -lt 100 ]; do
+      sleep 0.1
+      waited=$((waited + 1))
+    done
+    if kill -0 "$advisory_pid" 2>/dev/null; then
+      kill -KILL "$advisory_pid" 2>/dev/null
+    fi
+  fi
+  wait "$advisory_pid" 2>/dev/null
+  advisory_pid=""
+  starting_advisory=0
+  return 0
+}
+
+cleanup() {
+  if [ "$starting_advisory" = 1 ]; then
+    stop_advisory
+  fi
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if ! advisory_answers; then
+  case "$ADVISORY_HOST" in
+    127.0.0.1 | localhost | "")
+      echo "Starting the advisory server..." >&2
+      env -u GEMINI_API_KEY -u JARHOUND_LLM_API_KEY -u JARHOUND_LLM_APIKEY \
+        SERVER_PORT="$ADVISORY_PORT" "$JAVA_BIN" -jar "$ADVISORY_JAR" >"$ROOT/advisory.log" 2>&1 &
+      advisory_pid=$!
+      starting_advisory=1
+      waited=0
+      while ! advisory_answers; do
+        if ! kill -0 "$advisory_pid" 2>/dev/null; then
+          echo "The advisory server stopped before it answered. See $ROOT/advisory.log." >&2
+          exit 1
+        fi
+        if [ "$waited" -ge 100 ]; then
+          echo "The advisory server did not answer on $ADVISORY_URL within 20 s. See $ROOT/advisory.log." >&2
+          exit 1
+        fi
+        sleep 0.2
+        waited=$((waited + 1))
+      done
+      ;;
+  esac
+fi
+
+"$JAVA_BIN" -jar "$HOST_JAR" "$@"
+host_code=$?
+exit "$host_code"

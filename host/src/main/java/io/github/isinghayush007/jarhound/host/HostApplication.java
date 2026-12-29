@@ -89,7 +89,7 @@ public class HostApplication {
                     client,
                     config.llm().model(),
                     tools,
-                    Conversation.systemPrompt(servers.instructions()),
+                    Conversation.systemPrompt(servers.instructions(), servers.serverCount()),
                     config.maxRounds(),
                     config.maxTokensPerQuestion());
             if (args.length > 0) {

@@ -3,7 +3,6 @@ package io.github.isinghayush007.jarhound.host;
 import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticContext;
 import io.modelcontextprotocol.json.McpJsonDefaults;
 import io.modelcontextprotocol.json.schema.JsonSchemaValidator;
-import io.modelcontextprotocol.modern.McpException;
 import io.modelcontextprotocol.modern.McpSchema.AudioContent;
 import io.modelcontextprotocol.modern.McpSchema.CallToolResult;
 import io.modelcontextprotocol.modern.McpSchema.Content;
@@ -238,10 +237,7 @@ final class ToolCalls {
         if (failure instanceof McpTimeoutException timeout) {
             return "tool call timed out after " + RetryWait.formatWait(timeout.timeout().toMillis());
         }
-        if (failure instanceof McpException mcp && mcp.getMessage() != null && !mcp.getMessage().isBlank()) {
-            return LlmErrors.oneLine(mcp.getMessage());
-        }
-        return LlmErrors.oneLine(LlmErrors.redactedRootCause(failure, null));
+        return LlmErrors.describeMcpFailure(failure);
     }
 
     private void printCall(ToolCall call) {
