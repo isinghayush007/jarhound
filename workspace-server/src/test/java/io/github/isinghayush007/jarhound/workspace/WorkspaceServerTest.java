@@ -46,7 +46,9 @@ class WorkspaceServerTest {
                     .containsEntry("version", "0.1.0-SNAPSHOT");
 
             ListToolsResult page = client.tools().list();
-            assertThat(page.tools()).hasSize(1);
+            assertThat(page.tools())
+                    .extracting(Tool::name)
+                    .containsExactly("list_services", "list_dependencies");
             Tool tool = page.tools().get(0);
             assertThat(tool.name()).isEqualTo("list_services");
             assertThat(tool.description()).isNotBlank();
@@ -57,6 +59,17 @@ class WorkspaceServerTest {
             assertThat(tool.annotations().readOnlyHint()).isTrue();
             assertThat(page.ttlMs()).isEqualTo(300_000L);
             assertThat(page.cacheScope()).isNotNull();
+
+            Tool dependenciesTool = page.tools().get(1);
+            assertThat(dependenciesTool.name()).isEqualTo("list_dependencies");
+            assertThat(dependenciesTool.description()).isNotBlank();
+            assertThat(dependenciesTool.inputSchema())
+                    .containsEntry("type", "object")
+                    .containsEntry("additionalProperties", false)
+                    .containsEntry("required", List.of("service"));
+            assertThat(dependenciesTool.outputSchema()).containsEntry("type", "object");
+            assertThat(dependenciesTool.annotations().readOnlyHint()).isTrue();
+            assertThat(dependenciesTool.annotations().openWorldHint()).isTrue();
         }
     }
 
@@ -287,6 +300,7 @@ class WorkspaceServerTest {
         }
     }
 
+    /** Returns the first text content of a tool result, or an empty string. */
     private static String resultText(CallToolResult result) {
         return result.content().stream()
                 .filter(TextContent.class::isInstance)
@@ -307,6 +321,7 @@ class WorkspaceServerTest {
         assertBadStartup(List.of(file.toString()), "not a directory");
     }
 
+    /** Checks that every line the server wrote to stdout is a JSON-RPC response with no diagnostic log. */
     private static void assertEveryStdoutLineIsJsonRpc(McpWorkspaceServer server) throws IOException {
         McpJsonMapper mapper = McpJsonDefaults.getMapper();
         List<String> lines = server.stdoutLines();
@@ -323,6 +338,7 @@ class WorkspaceServerTest {
         }
     }
 
+    /** Starts the server with the given arguments and checks it fails cleanly with the expected message. */
     private static void assertBadStartup(List<String> args, String expectedMessage) throws Exception {
         List<String> command = new ArrayList<>();
         command.add(McpWorkspaceServer.javaExecutable());

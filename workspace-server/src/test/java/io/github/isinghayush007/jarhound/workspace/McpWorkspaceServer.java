@@ -15,6 +15,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /** Runs the real workspace server as a child process and talks to it with the SDK's stdio client. */
@@ -29,17 +30,32 @@ final class McpWorkspaceServer implements AutoCloseable {
     private final Thread stderrPump;
 
     static McpWorkspaceServer start(Path folder) throws IOException {
-        return new McpWorkspaceServer(folder);
+        return new McpWorkspaceServer(folder, Map.of(), List.of());
     }
 
-    private McpWorkspaceServer(Path folder) throws IOException {
-        this.process = new ProcessBuilder(
-                        javaExecutable(),
-                        "-cp",
-                        testClasspath(),
-                        WorkspaceServer.class.getName(),
-                        folder.toString())
-                .start();
+    static McpWorkspaceServer start(Path folder, Map<String, String> environment) throws IOException {
+        return new McpWorkspaceServer(folder, environment, List.of());
+    }
+
+    static McpWorkspaceServer start(Path folder, Map<String, String> environment, List<String> jvmOptions)
+            throws IOException {
+        return new McpWorkspaceServer(folder, environment, jvmOptions);
+    }
+
+    /** Starts the server process with the given environment and JVM options, then connects the stdio client. */
+    private McpWorkspaceServer(Path folder, Map<String, String> environment, List<String> jvmOptions)
+            throws IOException {
+        List<String> command = new ArrayList<>();
+        command.add(javaExecutable());
+        command.addAll(jvmOptions);
+        command.addAll(List.of(
+                "-cp",
+                testClasspath(),
+                WorkspaceServer.class.getName(),
+                folder.toString()));
+        ProcessBuilder builder = new ProcessBuilder(command);
+        builder.environment().putAll(environment);
+        this.process = builder.start();
 
         var toClient = new PipedOutputStream();
         var fromServer = new PipedInputStream(toClient, 1 << 16);
@@ -83,6 +99,7 @@ final class McpWorkspaceServer implements AutoCloseable {
         }
     }
 
+    /** Waits up to five seconds for the expected number of diagnostic lines and returns those that arrived. */
     List<String> awaitDiagnosticLines(int expected) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (System.nanoTime() < deadline) {
@@ -95,6 +112,7 @@ final class McpWorkspaceServer implements AutoCloseable {
         return diagnosticLines();
     }
 
+    /** Copies the server's stdout to the client while keeping every line for assertions. */
     private void pumpStdout(PipedOutputStream toClient) {
         try (var reader = new BufferedReader(
                 new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
@@ -115,6 +133,7 @@ final class McpWorkspaceServer implements AutoCloseable {
         }
     }
 
+    /** Keeps every line the server writes to stderr so tests can inspect diagnostics. */
     private void pumpStderr() {
         try (var reader = new BufferedReader(
                 new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
@@ -127,6 +146,7 @@ final class McpWorkspaceServer implements AutoCloseable {
         }
     }
 
+    /** Closes the transport, stops the server process and waits for the output pumps to finish. */
     @Override
     public void close() throws InterruptedException {
         transport.close();

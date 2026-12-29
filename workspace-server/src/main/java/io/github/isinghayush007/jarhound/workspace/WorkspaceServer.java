@@ -8,13 +8,15 @@ import io.modelcontextprotocol.modern.server.transport.StdioMcpTransport;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 public final class WorkspaceServer {
 
     static final String SERVER_NAME = "jarhound-workspace-server";
     static final String SERVER_VERSION = "0.1.0-SNAPSHOT";
     static final String INSTRUCTIONS =
-            "Call `list_services` first to find the Maven services in the workspace folder.";
+            "Call `list_services` first to find the Maven services in the workspace folder, then "
+                    + "`list_dependencies` to list the dependencies of one of them.";
 
     private WorkspaceServer() {
     }
@@ -25,8 +27,14 @@ public final class WorkspaceServer {
         new StdioMcpTransport(server, McpJsonDefaults.getMapper()).start().block();
     }
 
+    /** Builds the MCP server with the workspace tools and the configured Maven timeout. */
     static McpServer createServer(Path folder) {
-        var repository = new DiagnosticToolRepository(new ListServicesToolRepository(folder));
+        var scanner = new WorkspaceScanner(folder);
+        // Tests shorten the timeout through this property to exercise a hanging Maven quickly.
+        long timeoutMs = Long.getLong("jarhound.maven.timeoutMs", MavenProcess.DEFAULT_TIMEOUT_MS);
+        var repository = new WorkspaceToolRepository(List.of(
+                ListServicesTool.create(scanner),
+                ListDependenciesTool.create(scanner, new MavenProcess(timeoutMs))));
         return McpServer.builder()
                 .serverInfo(Implementation.builder(SERVER_NAME, SERVER_VERSION).build())
                 .instructions(INSTRUCTIONS)
@@ -34,6 +42,7 @@ public final class WorkspaceServer {
                 .build();
     }
 
+    /** Checks the single folder argument and returns its real path, or exits with a clear message. */
     private static Path parseFolder(String[] args) {
         if (args.length != 1) {
             return fail("Usage: java -jar workspace-server.jar <folder>");

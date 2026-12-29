@@ -31,6 +31,7 @@ final class WorkspaceScanner {
         this.root = root.toAbsolutePath().normalize();
     }
 
+    /** Finds every service and problem under the workspace root and returns both sorted by path. */
     ScanResult scan() throws IOException {
         if (!Files.isDirectory(root)) {
             throw new IOException("Workspace folder is not available: " + root);
@@ -43,6 +44,12 @@ final class WorkspaceScanner {
         return new ScanResult(List.copyOf(services), List.copyOf(problems));
     }
 
+    /** Works out the folder of a service found by a previous scan, relative to the workspace root. */
+    Path directory(ServiceInfo service) {
+        return root.resolve(service.path()).normalize();
+    }
+
+    /** Records a pom.xml in this folder as a service or a problem, or else visits its non-hidden child folders. */
     private void walk(Path directory, Path relative, List<ServiceInfo> services, List<Problem> problems) {
         Path pom = directory.resolve(POM);
         String pomPath = displayPath(relative.resolve(POM));
@@ -72,6 +79,7 @@ final class WorkspaceScanner {
         }
     }
 
+    /** Reads a pom.xml into a service or a problem; a missing groupId or version comes from its parent section. */
     private void readPom(
             Path directory, Path relative, Path pom, List<ServiceInfo> services, List<Problem> problems) {
         String pomPath = displayPath(relative.resolve(POM));
@@ -114,6 +122,7 @@ final class WorkspaceScanner {
         }
     }
 
+    /** Builds a namespace-aware XML parser that rejects doctypes, so a pom cannot load external entities. */
     private static DocumentBuilder newDocumentBuilder() throws ParserConfigurationException {
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
         factory.setNamespaceAware(true);
@@ -149,6 +158,7 @@ final class WorkspaceScanner {
         return null;
     }
 
+    /** Returns the trimmed text of a direct child element, or null when it is missing or blank. */
     private static String text(Element parent, String name) {
         Element element = child(parent, name);
         if (element == null) {
