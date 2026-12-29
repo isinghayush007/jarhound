@@ -1,0 +1,24 @@
+server:
+  address: 127.0.0.1
+  port: 8090
+spring:
+  threads:
+    virtual:
+      enabled: true
+  ai:
+    mcp:
+      server:
+        protocol: MODERN
+        type: SYNC
+        name: jarhound-advisory-server
+        version: 0.1.0-SNAPSHOT
+        instructions: Use `query_vulnerabilities` to check a Maven package version for known vulnerabilities.
+        modern:
+          mcp-endpoint: /mcp
+          list-ttl: 300000
+          list-cache-scope: PUBLIC
+jarhound:
+  advisory:
+    osv-url: https://api.osv.dev/v1/query
+    deps-dev-url: https://api.deps.dev/v3/systems/maven/packages
+    timeout: 10000
