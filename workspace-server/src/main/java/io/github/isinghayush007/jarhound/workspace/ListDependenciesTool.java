@@ -54,7 +54,7 @@ final class ListDependenciesTool {
                     + "dependency that brings them in, which is the pom.xml line to change. Each package and "
                     + "version pair is listed once. `warnings` names any dependency POM Maven could not read; "
                     + "when it is not empty, the list may be incomplete. Runs Maven in the service folder, so "
-                    + "it may download files.";
+                    + "it may download files. Example arguments: {\"service\": \"orders-service\"}.";
 
     private ListDependenciesTool() {
     }

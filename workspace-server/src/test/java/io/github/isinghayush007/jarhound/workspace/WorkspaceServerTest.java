@@ -51,7 +51,7 @@ class WorkspaceServerTest {
                     .containsExactly("list_services", "list_dependencies");
             Tool tool = page.tools().get(0);
             assertThat(tool.name()).isEqualTo("list_services");
-            assertThat(tool.description()).isNotBlank();
+            assertThat(tool.description()).isNotBlank().contains("Example arguments");
             assertThat(tool.inputSchema())
                     .containsEntry("type", "object")
                     .containsEntry("additionalProperties", false);
@@ -62,7 +62,7 @@ class WorkspaceServerTest {
 
             Tool dependenciesTool = page.tools().get(1);
             assertThat(dependenciesTool.name()).isEqualTo("list_dependencies");
-            assertThat(dependenciesTool.description()).isNotBlank();
+            assertThat(dependenciesTool.description()).isNotBlank().contains("Example arguments");
             assertThat(dependenciesTool.inputSchema())
                     .containsEntry("type", "object")
                     .containsEntry("additionalProperties", false)

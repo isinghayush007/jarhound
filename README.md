@@ -2,7 +2,7 @@
 
 JarHound is a Java agent that finds and fixes vulnerable Maven dependencies. It is built on MCP.
 
-Status: the workspace server, the advisory server, the raw client and the host work today. The host calls the read-only tools of the workspace server over stdio and of the advisory server over HTTP.
+Status: the workspace server, the advisory server, the raw client and the host work today. The host calls the read-only tools of the workspace server over stdio, of the advisory server over HTTP, and can also connect to GitHub's own MCP server over Docker.
 
 ## Modules
 
@@ -190,7 +190,7 @@ JARHOUND_LLM_MODEL=llama3.2 \
 java -jar host/target/host.jar
 ```
 
-The configuration lives in `host/src/main/resources/application.yaml` under `jarhound.llm` (`base-url`, `api-key`, `model`, `timeout` in milliseconds). Environment variables such as `JARHOUND_LLM_BASE_URL` or system properties override it. The rest of the configuration is under `jarhound`: `servers` (each with either `command` or `url`, and `read-only-tools`), `tool-timeout`, `max-rounds` (20 by default, enough to check about ten packages one by one) and `max-tokens-per-question`. Server names must match `[a-z0-9-]{1,20}`. If the default model is overloaded, pick another one, for example:
+The configuration lives in `host/src/main/resources/application.yaml` under `jarhound.llm` (`base-url`, `api-key`, `model`, `timeout` in milliseconds). Environment variables such as `JARHOUND_LLM_BASE_URL` or system properties override it. The rest of the configuration is under `jarhound`: `servers` (each with either `command` or `url`, `read-only-tools`, an optional `env` list and `always-loaded`), `tool-timeout`, `max-rounds` (20 by default, enough to check about ten packages one by one), `max-tokens-per-question`, `tool-search` (`auto`, `on` or `off`) and `context-budget` (128000 by default). A `read-only-tools` entry is an exact tool name or a pattern where `*` stands for any characters, such as `get_*` or `*_read`; an entry starting with `!` excludes a tool that another entry matched. Server names must match `[a-z0-9-]{1,20}`. The `github` profile is a second YAML document in the same file, so it only adds the GitHub server when the profile is active. If the default model is overloaded, pick another one, for example:
 
 ```sh
 JARHOUND_LLM_MODEL=gemini-3.5-flash-lite java -jar host/target/host.jar "What does orders-service depend on?"
@@ -208,6 +208,12 @@ When two servers use the same prompt or resource name, give the server first, su
 `/workspace:plan_upgrades orders-service` or `@workspace:repo://orders-service/pom.xml`. An argument with
 spaces goes in double quotes, and the last argument takes the rest of the line. A question can attach at
 most 10 resources. `/exit` leaves the session like `exit`.
+
+## Tool search
+
+With many tools their definitions are sent in every LLM request and use a lot of tokens. With `tool-search: auto` (the default), JarHound compares the size of all tool definitions (their characters divided by 4) with 5% of `context-budget` (128000 by default) and turns search on when the definitions are larger. With search on, the LLM gets the tools of servers marked `always-loaded: true` (the workspace and advisory tools), the host's own `search_tools` tool, and none from a server marked `always-loaded: false`.
+
+`search_tools(query)` is an in-memory Lucene index over each tool's name, description, and parameter names and descriptions, with the name counting most. It returns the five best matches with their name, server and one line of description, and JarHound adds their full definitions to the next LLM request and keeps them for the rest of the conversation, after the tools that are always there. Calling an allowed tool that is not loaded yet also loads it. When nothing matches, the tool says so and names the connected servers and what they are about. A failed question is rolled back, but tools already loaded stay. `tool-search: on` uses search always, and `off` sends every read-only tool in every request. Tool definitions are read when a server connects; tool-list change notices are not subscribed yet, so a server that adds tools later is not indexed until the host restarts. The diagnostics line records `tools-total`, `tools-loaded`, `tool-definition-chars` (of the last LLM request) and `tool-searches`.
 
 ## Try it
 
@@ -311,6 +317,23 @@ npx -y @modelcontextprotocol/inspector@2.13.0 --cli --protocol-era modern \
 npx -y @modelcontextprotocol/inspector@2.13.0 --cli --protocol-era modern \
   --method tools/call --tool-name list_services -- java -jar workspace-server/target/workspace-server.jar samples
 ```
+
+## GitHub
+
+JarHound can also connect to GitHub's own MCP server in Docker. It offers 97 tools, whose definitions are about 127,000 characters, so search is usually on and the LLM finds the few tools it needs with `search_tools`.
+
+```sh
+export GITHUB_PERSONAL_ACCESS_TOKEN=your-fine-grained-token
+./jarhound --github "What issues are open in my repository?"
+```
+
+`--github` activates the `github` Spring profile and checks Docker and `GITHUB_PERSONAL_ACCESS_TOKEN` first, saying which one is missing. Create a fine-grained personal access token for one repository with read and write access to issues. The profile runs `docker run -i --rm --name jarhound-github-<unique> -v ./config/certificates:/etc/jarhound-certificates:ro -e SSL_CERT_DIR=/etc/ssl/certs:/etc/jarhound-certificates -e GITHUB_PERSONAL_ACCESS_TOKEN -e GITHUB_TOOLSETS=all ghcr.io/github/github-mcp-server:v2.4.2 stdio`.
+
+If a web filter on your network replaces TLS certificates, put the filter's root certificate as a `.pem` file in `config/certificates/`; the folder is mounted read-only into the GitHub container and added to `SSL_CERT_DIR`. Its `.gitignore` keeps every file in it out of git, and certificate checking is never switched off.
+
+A server process gets only a short list of harmless environment variables (`PATH`, `HOME`, `USER`, `LANG`, `LC_*`, `TMPDIR`, `JAVA_HOME`, `MAVEN_*`, `DOCKER_*` and proxy settings) plus the names in its own `env` list. Only `github` lists `GITHUB_PERSONAL_ACCESS_TOKEN`, so the token does not reach the workspace server or the advisory server. The container is removed when the host closes the server, even if the Docker command was killed.
+
+Only tools matching `get_*`, `list_*`, `search_*` and the four read-only tools `issue_read`, `pull_request_read`, `custom_properties_read` and `repository_ruleset_read` are offered, 52 tools in all. `get_secret_scanning_alert` and `list_secret_scanning_alerts` are left out: they return found secrets in plain text, which would be sent to the LLM provider. The container gets `GITHUB_EXCLUDE_TOOLS` so GitHub's server leaves them out too, and `!` entries in `read-only-tools` make the host exclude them even if the server still lists them. `mark_all_notifications_read` is left out on purpose because `*_read` would match it and it changes notifications. Tools that change something, such as `issue_write` and `add_issue_comment`, are not offered yet; approval for them comes later.
 
 ## Run the workspace server
 

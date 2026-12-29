@@ -7,6 +7,8 @@ jarhound:
   tool-timeout: 120000
   max-rounds: 20
   max-tokens-per-question: 200000
+  tool-search: auto
+  context-budget: 128000
   servers:
     workspace:
       command:
@@ -17,9 +19,55 @@ jarhound:
       read-only-tools:
         - list_services
         - list_dependencies
+      always-loaded: true
     advisory:
       url: ${JARHOUND_ADVISORY_URL:http://127.0.0.1:8090/mcp}
       read-only-tools:
         - query_vulnerabilities
         - list_versions
         - find_safe_version
+      always-loaded: true
+---
+spring:
+  config:
+    activate:
+      on-profile: github
+jarhound:
+  servers:
+    github:
+      command:
+        - docker
+        - run
+        - -i
+        - --rm
+        - --name
+        - jarhound-github-${random.uuid}
+        - -v
+        - ./config/certificates:/etc/jarhound-certificates:ro
+        - -e
+        - SSL_CERT_DIR=/etc/ssl/certs:/etc/jarhound-certificates
+        - -e
+        - GITHUB_PERSONAL_ACCESS_TOKEN
+        - -e
+        - GITHUB_TOOLSETS=all
+        # get_secret_scanning_alert and list_secret_scanning_alerts return found secrets in plain
+        # text to the LLM provider; the server leaves them out, and the host excludes them too.
+        - -e
+        - GITHUB_EXCLUDE_TOOLS=get_secret_scanning_alert,list_secret_scanning_alerts
+        - ghcr.io/github/github-mcp-server:v2.4.2
+        - stdio
+      env:
+        - GITHUB_PERSONAL_ACCESS_TOKEN
+      read-only-tools:
+        - "get_*"
+        - "list_*"
+        - "search_*"
+        # "*_read" would also match mark_all_notifications_read, which changes notifications.
+        # Secret scanning alerts return found secrets in plain text, which would reach the LLM.
+        - "!get_secret_scanning_alert"
+        - "!list_secret_scanning_alerts"
+        - issue_read
+        - pull_request_read
+        - custom_properties_read
+        - repository_ruleset_read
+      always-loaded: false

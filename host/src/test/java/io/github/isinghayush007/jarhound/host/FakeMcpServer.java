@@ -23,6 +23,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -69,7 +70,9 @@ public final class FakeMcpServer {
                 .sorted(Map.Entry.comparingByKey())
                 .map(entry -> entry.getKey() + "=" + entry.getValue())
                 .collect(Collectors.joining("\n"));
-        Files.writeString(output, env + "\n", StandardCharsets.UTF_8);
+        Path temporary = output.resolveSibling(output.getFileName() + ".tmp");
+        Files.writeString(temporary, env + "\n", StandardCharsets.UTF_8);
+        Files.move(temporary, output, StandardCopyOption.REPLACE_EXISTING);
     }
 
     private static final long SLOW_MS = 2500;
