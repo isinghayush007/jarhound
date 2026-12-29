@@ -772,6 +772,57 @@ class ApplyUpgradeToolTest {
         }
     }
 
+
+    @Test
+    void refusesRareDependencyManagementFormsWithoutChangingTheFile() throws Exception {
+        Path workspace = tempDir.resolve("workspace");
+        Path svc = Files.createDirectories(workspace.resolve("svc"));
+        Path pom = svc.resolve("pom.xml");
+        Path config = enabledConfig();
+        Path bin = fakeMvn(tempDir.resolve("bin"), JACKSON + ":2.9.10");
+
+        String emptyManagement = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <project xmlns="http://maven.apache.org/POM/4.0.0">
+                  <modelVersion>4.0.0</modelVersion>
+                  <groupId>com.example</groupId>
+                  <artifactId>svc</artifactId>
+                  <version>1.0.0</version>
+                  <dependencyManagement></dependencyManagement>
+                </project>
+                """;
+        Files.writeString(pom, emptyManagement);
+        try (var server = McpWorkspaceServer.start(workspace, config, withPath(bin), List.of())) {
+            assertRefused(call(server.client(), Map.of("service", "svc", "package", JACKSON, "version", "2.15.0")),
+                    "by hand");
+            assertThat(Files.readString(pom)).isEqualTo(emptyManagement);
+        }
+
+        String managedWithoutVersion = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <project xmlns="http://maven.apache.org/POM/4.0.0">
+                  <modelVersion>4.0.0</modelVersion>
+                  <groupId>com.example</groupId>
+                  <artifactId>svc</artifactId>
+                  <version>1.0.0</version>
+                  <dependencyManagement>
+                    <dependencies>
+                      <dependency>
+                        <groupId>com.fasterxml.jackson.core</groupId>
+                        <artifactId>jackson-databind</artifactId>
+                      </dependency>
+                    </dependencies>
+                  </dependencyManagement>
+                </project>
+                """;
+        Files.writeString(pom, managedWithoutVersion);
+        try (var server = McpWorkspaceServer.start(workspace, config, withPath(bin), List.of())) {
+            assertRefused(call(server.client(), Map.of("service", "svc", "package", JACKSON, "version", "2.15.0")),
+                    "managed entry");
+            assertThat(Files.readString(pom)).isEqualTo(managedWithoutVersion);
+        }
+    }
+
     private Map<String, Object> majorArgs() {
         return Map.of("service", "svc", "package", LOG4J, "version", "3.0.0");
     }

@@ -217,8 +217,8 @@ class PomEditTest {
     }
 
     @Test
-    void addsVersionToExistingManagedEntryWithoutVersion() throws Exception {
-        String pom = pomWithManagement(
+    void refusesManagedEntryWithoutVersionAndRareDependencyManagementForms() {
+        String managedWithoutVersion = pomWithManagement(
                 """
                 <dependencyManagement>
                   <dependencies>
@@ -229,13 +229,26 @@ class PomEditTest {
                   </dependencies>
                 </dependencyManagement>
                 """);
-
-        PomEdit.Result result = PomEdit.apply(pom, JACKSON, "2.9.10", "2.25.4");
-
-        assertThat(result.changedIn()).isEqualTo("dependencyManagement");
-        assertThat(result.text()).isEqualTo(pom.replace(
-                "      <artifactId>jackson-databind</artifactId>\n",
-                "      <artifactId>jackson-databind</artifactId>\n      <version>2.25.4</version>\n"));
+        assertThatThrownBy(() -> PomEdit.apply(managedWithoutVersion, JACKSON, "2.9.10", "2.25.4"))
+                .isInstanceOf(PomEdit.EditException.class)
+                .hasMessageContaining("managed entry")
+                .hasMessageContaining("add one by hand");
+        assertThatThrownBy(() -> PomEdit.apply(pomWithManagement("<dependencyManagement></dependencyManagement>"),
+                        JACKSON, "2.9.10", "2.25.4"))
+                .isInstanceOf(PomEdit.EditException.class)
+                .hasMessageContaining("dependencyManagement")
+                .hasMessageContaining("by hand");
+        assertThatThrownBy(() -> PomEdit.apply(pomWithManagement("<dependencyManagement/>"),
+                        JACKSON, "2.9.10", "2.25.4"))
+                .isInstanceOf(PomEdit.EditException.class)
+                .hasMessageContaining("self-closing")
+                .hasMessageContaining("by hand");
+        assertThatThrownBy(() -> PomEdit.apply(pomWithManagement(
+                        "<dependencyManagement><dependencies/></dependencyManagement>"),
+                        JACKSON, "2.9.10", "2.25.4"))
+                .isInstanceOf(PomEdit.EditException.class)
+                .hasMessageContaining("self-closing")
+                .hasMessageContaining("by hand");
     }
 
     @Test
@@ -270,21 +283,7 @@ class PomEditTest {
     }
 
     @Test
-    void addsEntryToSelfClosingDependenciesAndSingleLineSiblingsStayInline() throws Exception {
-        String selfClosing = """
-                <?xml version="1.0" encoding="UTF-8"?>
-                <project>
-                  <dependencyManagement>
-                    <dependencies/>
-                  </dependencyManagement>
-                </project>
-                """;
-        PomEdit.Result added = PomEdit.apply(selfClosing, JACKSON, "2.9.10", "2.25.4");
-        assertThat(added.text())
-                .contains("<dependencies>")
-                .contains("<version>2.25.4</version>")
-                .contains("</dependencies>");
-
+    void singleLineSiblingsStayInline() throws Exception {
         String singleLine = """
                 <?xml version="1.0" encoding="UTF-8"?>
                 <project>

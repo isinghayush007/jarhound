@@ -44,7 +44,7 @@ The repository's `config/workspace/workspace.properties` has `edits=off` and a c
 - *Which version?* when only `options` was given. Each option shows its version and the current one, and marks a new major version.
 - *Continue?* when the chosen version's first number differs from the current one, because a major version may break the code. Answering "no" is the same as declining.
 
-The server keeps no state between requests; the signed `requestState` carries what it needs and expires after 10 minutes. If a client cannot ask, the tool returns a clear error instead: it lists the options so the LLM can ask in chat, or says that a major change needs a client that can ask. A declined or cancelled question changes nothing. The edit changes only the version text (a direct version, a property, or a new `dependencyManagement` entry for a transitive package) and leaves comments, formatting, line endings and encoding as they were.
+The server keeps no state between requests; the signed `requestState` carries what it needs and expires after 10 minutes. If a client cannot ask, the tool returns a clear error instead: it lists the options so the LLM can ask in chat, or says that a major change needs a client that can ask. A declined or cancelled question changes nothing. The edit changes only the version text (a direct version, a property, or a new `dependencyManagement` entry for a transitive package) and leaves comments, formatting, line endings and encoding as they were. Uncommon forms are refused with a message that says to change the file by hand, such as a version range, a property from another file, a profile, a version set in a module's own `pom.xml`, or a self-closing `dependencyManagement`.
 
 ## What the advisory server offers
 
