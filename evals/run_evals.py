@@ -106,14 +106,30 @@ def answers_match(output, task):
     return parsed is not None and parsed in accepted_answers(task)
 
 
+def diagnostics_lines(log_text):
+    """Returns the key="value" pairs of every diagnostics line, one dictionary per line."""
+    return [
+        dict(KEY_VALUE.findall(DIAGNOSTIC_LINE.split(line, maxsplit=1)[1]))
+        for line in log_text.splitlines()
+        if DIAGNOSTIC_LINE.search(line)
+    ]
+
+
 def parse_diagnostics(log_text):
-    """Returns every key="value" pair of the last diagnostics line, or None when there is none."""
-    lines = [line for line in log_text.splitlines() if DIAGNOSTIC_LINE.search(line)]
-    if not lines:
-        return None
-    line = lines[-1]
-    rest = line[line.find(" - diagnostics") + len(" - diagnostics"):]
-    return {match.group(1): match.group(2) for match in KEY_VALUE.finditer(rest)}
+    """Returns the diagnostics of the question, or None when there are none."""
+    # The log also holds the lines of the workspace server; only the line of a question names a model.
+    questions = [line for line in diagnostics_lines(log_text) if "model" in line]
+    return questions[-1] if questions else None
+
+
+def check_servers(servers, host_run):
+    """Stops the evaluation when the host ran without a server: that measures the setup, not the model."""
+    for line in diagnostics_lines(host_run.log_text):
+        if line.get("phase") != "startup":
+            continue
+        for server in sorted(servers):
+            if f"downstream-{server}-calls" not in line or line.get(f"downstream-{server}-failures") != "0":
+                raise EvalError(f"The host ran without the {server} server:\n{host_run.stderr.strip()}")
 
 
 def is_rate_limited(diagnostics, stderr_text):
@@ -314,6 +330,8 @@ def run_host(command, question, environment, timeout):
     """Runs one question in a fresh temporary folder and returns what the host produced."""
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="jarhound-eval-") as folder:
+        # The host's configuration names this server's jar relative to the working folder.
+        (Path(folder) / "workspace-server").symlink_to(REPO_ROOT / "workspace-server")
         try:
             process = subprocess.Popen(
                 command + [question],
@@ -556,12 +574,12 @@ def run_evaluation(args):
     results_path = args.results_dir / f"{args.name}.jsonl"
     log = ResultsLog(results_path)
     completed = log.completed()
-    needs_advisory = any("advisory" in task.get("needs", []) for task in selected)
+    needed_servers = {server for task in selected for server in task.get("needs", [])}
 
     replay = None
     advisory = None
     try:
-        if needs_advisory:
+        if "advisory" in needed_servers:
             replay = ReplayServer(args.record, args.recorded_dir)
             advisory = AdvisoryServer(replay.url)
             print(f"Replay server: {replay.url}", flush=True)
@@ -594,6 +612,9 @@ def run_evaluation(args):
                             "The replay server got a request that was not recorded:\n"
                             + "\n".join(replay.unrecorded())
                         )
+                    # All needed servers, for every question: without the tools of one, the prompt is
+                    # shorter and the token counts are too low, also when the question does not use it.
+                    check_servers(needed_servers, host_run)
                     attempt = log.next_attempt(task["id"], run_index)
                     record = build_record(task, run_index, attempt, host_run, args)
                     log.append(record)

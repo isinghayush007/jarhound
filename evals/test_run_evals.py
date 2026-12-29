@@ -16,6 +16,7 @@ import report  # noqa: E402
 RUN_EVALS = Path(__file__).resolve().parent / "run_evals.py"
 TASK_ID = "no-tool-log4shell"
 SERVICES_TASK_ID = "log4shell-services"
+WORKSPACE_TASK_ID = "unknown-service"
 RIGHT_ANSWER = (
     "CVE-2021-44228 is Log4Shell, a critical remote code execution flaw in "
     "Apache Log4j 2 triggered by JNDI lookups.\nANSWER: CVE-2021-44228"
@@ -34,10 +35,8 @@ from pathlib import Path
 
 def write_log(diagnostics):
     fields = " ".join(f'{key}="{value}"' for key, value in diagnostics.items())
-    Path("jarhound.log").write_text(
-        "2026-12-29 00:00:00,000 INFO  c.DiagnosticLogger - diagnostics " + fields + "\n",
-        encoding="utf-8",
-    )
+    with open("jarhound.log", "a", encoding="utf-8") as file:
+        file.write("2026-12-29 00:00:00,000 INFO  c.DiagnosticLogger - diagnostics " + fields + "\n")
 
 control = json.loads(Path(os.environ["FAKE_HOST_CONTROL"]).read_text(encoding="utf-8"))
 state_path = Path(os.environ["FAKE_HOST_STATE"])
@@ -64,10 +63,14 @@ default_diagnostics = {
     "future-key": "kept",
 }
 
+if "startup" in behaviour:
+    write_log({"phase": "startup", **behaviour["startup"]})
 if kind == "answer":
     diagnostics = behaviour.get("diagnostics", default_diagnostics)
     if diagnostics is not None:
         write_log(diagnostics)
+        write_log({"method": "tools/call", "tool": "list_services", "total-latency-ms": "9"})
+    print(behaviour.get("stderr", ""), file=sys.stderr)
     print(behaviour.get("answer", ""))
     sys.exit(behaviour.get("exit_code", 0))
 if kind == "rate_limit":
@@ -456,6 +459,41 @@ class RunEvalsTest(unittest.TestCase):
         self.assertEqual(failed.returncode, 1)
         self.assertIn("not valid JSON", failed.stderr)
         self.assertNotIn("Traceback", failed.stderr)
+
+    def test_a_host_without_a_needed_server_stops_the_evaluation_and_saves_nothing(self):
+        connected = {"downstream-workspace-calls": "2", "downstream-workspace-failures": "0"}
+        for name, startup in {
+            "missing": {"status": "Partial Success"},
+            "failed": {**connected, "downstream-workspace-failures": "1"},
+        }.items():
+            self.write_behaviours([{
+                "kind": "answer",
+                "answer": "ANSWER: unknown",
+                "startup": startup,
+                "stderr": "Server workspace could not start: no such jar",
+            }])
+            result = self.run_evals(["--tasks", WORKSPACE_TASK_ID, "--runs", "1", "--name", name])
+            self.assertEqual(result.returncode, 1, name)
+            self.assertIn("without the workspace server", result.stderr)
+            self.assertIn("no such jar", result.stderr)
+            self.assertFalse((self.results_dir / f"{name}.jsonl").exists(), name)
+
+        self.write_behaviours([{"kind": "answer", "answer": "ANSWER: unknown", "startup": connected}])
+        result = self.run_evals(["--tasks", WORKSPACE_TASK_ID, "--runs", "1", "--name", "connected"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.records("connected")[0]["diagnostics"]["total-latency-ms"], "1200")
+
+    def test_the_host_finds_the_workspace_server_in_its_working_folder(self):
+        seen = self.root / "seen"
+        script = self.root / "look.py"
+        script.write_text(
+            "import os\nfrom pathlib import Path\n"
+            f"Path({str(seen)!r}).write_text(os.path.realpath('workspace-server'))\nprint('ANSWER: x')\n",
+            encoding="utf-8",
+        )
+        self.script = script
+        self.run_evals(["--tasks", TASK_ID, "--runs", "1", "--name", "folder"])
+        self.assertEqual(seen.read_text(encoding="utf-8"), str(RUN_EVALS.parent.parent / "workspace-server"))
 
     def test_unknown_task_id_fails_cleanly(self):
         self.write_behaviours([{"kind": "answer", "answer": RIGHT_ANSWER}])
