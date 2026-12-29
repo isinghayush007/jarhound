@@ -65,7 +65,6 @@ final class VersionTools {
             @McpToolParam(description = "Maven coordinates as group:artifact, for example org.apache.logging.log4j:log4j-core.")
             String packageName) {
         ToolInput.requirePackage(packageName);
-        recent.recordPackage(packageName);
         try {
             return listVersions(packageName, AdvisoryToolRepository.currentDiagnostics());
         } catch (SourceException e) {
@@ -92,7 +91,6 @@ final class VersionTools {
             String version) {
         ToolInput.requirePackage(packageName);
         ToolInput.requireVersion(version);
-        recent.recordPackage(packageName);
         try {
             return findSafeVersion(packageName, version, AdvisoryToolRepository.currentDiagnostics());
         } catch (SourceException e) {
@@ -109,6 +107,7 @@ final class VersionTools {
         if (found.isEmpty()) {
             return new PackageVersions(packageName, VersionStatus.unknown, null, null, 0, List.of());
         }
+        recent.recordPackage(packageName);
         List<DepsDevClient.VersionInfo> all = found.get();
         List<DepsDevClient.VersionInfo> newestFirst = all.stream()
                 .sorted(Comparator.comparing(DepsDevClient.VersionInfo::version, VersionRules.mavenOrder()).reversed())
@@ -151,6 +150,7 @@ final class VersionTools {
             return new SafeVersionReport(packageName, version, SafeStatus.unknown, null, null, null,
                     "deps.dev does not have " + packageName + " version " + version + ".");
         }
+        recent.recordPackage(packageName);
         String line = VersionRules.buildLine(version);
         List<String> stableAbove = found.get().stream()
                 .map(DepsDevClient.VersionInfo::version)

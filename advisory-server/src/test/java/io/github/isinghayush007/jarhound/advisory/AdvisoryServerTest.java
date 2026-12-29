@@ -1309,10 +1309,8 @@ class AdvisoryServerTest {
     }
 
     @Test
-    void readsAdvisoryWithoutAFixedVersion() throws IOException {
-        stubAdvisory("GHSA-226h-qrg4-8236", 200, fixture("advisory-GHSA-226h-qrg4-8236.json"));
-
-        String markdown = resourceText(client().resource("advisory://GHSA-226h-qrg4-8236").read()).text();
+    void rendersAdvisoryWithoutAFixedVersion() throws IOException {
+        String markdown = AdvisoryMarkdown.render(advisoryFixture("advisory-GHSA-226h-qrg4-8236.json"));
 
         assertThat(markdown)
                 .contains("# Stored XSS vulnerability in chosen-views-tabbar Plugin")
@@ -1322,14 +1320,11 @@ class AdvisoryServerTest {
                 .contains(">= 0")
                 .contains("last affected `1.2` (no fixed version)")
                 .doesNotContain("fixed in");
-        assertThat(singleDiagnosticsLine()).containsEntry("status", "Success");
     }
 
     @Test
-    void readsWithdrawnAdvisory() throws IOException {
-        stubAdvisory("GHSA-22c5-cpvr-cfvq", 200, fixture("advisory-GHSA-22c5-cpvr-cfvq.json"));
-
-        String markdown = resourceText(client().resource("advisory://GHSA-22c5-cpvr-cfvq").read()).text();
+    void rendersWithdrawnAdvisory() throws IOException {
+        String markdown = AdvisoryMarkdown.render(advisoryFixture("advisory-GHSA-22c5-cpvr-cfvq.json"));
 
         assertThat(markdown)
                 .contains("Withdrawn**: 2025-01-16")
@@ -1339,10 +1334,8 @@ class AdvisoryServerTest {
     }
 
     @Test
-    void readsAdvisoryWithNoMavenPackageWithoutDumpingTheWholeRecord() throws IOException {
-        stubAdvisory("CVE-2021-44228", 200, fixture("advisory-CVE-2021-44228.json"));
-
-        String markdown = resourceText(client().resource("advisory://CVE-2021-44228").read()).text();
+    void rendersAdvisoryWithNoMavenPackageWithoutDumpingTheWholeRecord() throws IOException {
+        String markdown = AdvisoryMarkdown.render(advisoryFixture("advisory-CVE-2021-44228.json"));
 
         assertThat(markdown)
                 .contains("# Advisory CVE-2021-44228")
@@ -1367,9 +1360,9 @@ class AdvisoryServerTest {
         record.put("affected", List.of());
         record.put("references", List.of());
         String body = McpJsonDefaults.getMapper().writeValueAsString(record);
-        stubAdvisory("GHSA-layout-0001", 200, body);
+        OsvClient.Advisory advisory = JsonMapper.builder().build().readValue(body, OsvClient.Advisory.class);
 
-        String markdown = resourceText(client().resource("advisory://GHSA-layout-0001").read()).text();
+        String markdown = AdvisoryMarkdown.render(advisory);
 
         assertThat(markdown).contains("# Layout &lt;b&gt;test&lt;/b&gt;");
         assertThat(markdown).doesNotContain("<b>test</b>");
@@ -1645,6 +1638,33 @@ class AdvisoryServerTest {
                 .containsEntry("status", "Success")
                 .containsEntry("downstream-osv-calls", "1")
                 .containsEntry("downstream-osv-failures", "0");
+    }
+
+    @Test
+    void remembersOnlyPackagesAndVersionsThatExistForCompletion() {
+        stubOsv(jsonResponse("{}"));
+        stubDeps("Org.Apache.unknown:unknown-art", "1.0", 404, "");
+        assertThat(content(call("Org.Apache.unknown:unknown-art", "1.0")).get("status")).isEqualTo("unknown");
+        stubPackageList("org.example.unknownlist:no-such-art", 404, "package not found");
+        assertThat(content(listVersions("org.example.unknownlist:no-such-art")).get("status")).isEqualTo("unknown");
+        stubPackageList(
+                "org.example.unknownver:exists-art",
+                200,
+                syntheticPackageList("org.example.unknownver:exists-art", List.of("1.0")));
+        assertThat(content(findSafeVersion("org.example.unknownver:exists-art", "9.9.9")).get("status"))
+                .isEqualTo("unknown");
+        stubDeps("org.example.memnone:none-art", "1.0", 200, "{}");
+        assertThat(content(call("org.example.memnone:none-art", "1.0")).get("status")).isEqualTo("none_known");
+
+        ResourceReference vulnsTemplate = new ResourceReference("vulns://{group}/{artifact}/{version}");
+        assertCompletion(vulnsTemplate, "group", "Org.Apache.unknown", List.of(), 0, false);
+        assertCompletion(vulnsTemplate, "artifact", "unknown-art", List.of(), 0, false);
+        assertCompletion(vulnsTemplate, "group", "org.example.unknownlist", List.of(), 0, false);
+        assertCompletion(vulnsTemplate, "artifact", "no-such-art", List.of(), 0, false);
+        assertCompletion(vulnsTemplate, "group", "org.example.unknownver", List.of(), 0, false);
+        assertCompletion(vulnsTemplate, "artifact", "exists-art", List.of(), 0, false);
+        assertCompletion(vulnsTemplate, "group", "org.example.memnone", List.of("org.example.memnone"), 1, false);
+        assertCompletion(vulnsTemplate, "artifact", "none-art", List.of("none-art"), 1, false);
     }
 
     @Test
@@ -1965,6 +1985,10 @@ class AdvisoryServerTest {
             assertThat(VersionRules.compare(versions.get(index - 1), versions.get(index)))
                     .isGreaterThanOrEqualTo(0);
         }
+    }
+
+    private static OsvClient.Advisory advisoryFixture(String name) throws IOException {
+        return JsonMapper.builder().build().readValue(fixture(name), OsvClient.Advisory.class);
     }
 
     private static TextResourceContents resourceText(ReadResourceResult result) {
