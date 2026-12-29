@@ -2591,4 +2591,97 @@ class HostCliTest {
                 .contains("downstream-workspace-calls=\"1\"")
                 .contains("downstream-workspace-failures=\"0\"");
     }
+
+    @Test
+    void advisoryPromptWorksOverHttp() throws Exception {
+        try (FakeHttpMcpServer advisory = new FakeHttpMcpServer(List.of(), "HTTP advisory.", true)) {
+            List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("Explained.", 20, 5, null)));
+            Map<String, String> props = propsWithAdvisory(mockProps(), advisory, List.of());
+
+            Result result = run(List.of("/advisory:advisory_prompt log4j-core"), "", props, Map.of());
+
+            assertThat(result.exitCode()).isZero();
+            assertThat(result.stdout()).isEqualTo("Explained.\n");
+            assertThat(result.stderr()).isEmpty();
+            assertThat(seen).hasSize(1);
+            JsonNode messages = JSON.readTree(seen.get(0).body()).path("messages");
+            assertThat(messages.size()).isEqualTo(2);
+            assertThat(messages.get(1).path("content").stringValue()).isEqualTo("Check package log4j-core");
+            List<String> lines = questionDiagnosticLines(result.log());
+            assertThat(lines).hasSize(1);
+            assertThat(lines.get(0))
+                    .contains("status=\"Success\"")
+                    .contains("prompt=\"advisory:advisory_prompt\"")
+                    .contains("attachments=\"0\"")
+                    .contains("downstream-advisory-calls=\"2\"")
+                    .contains("downstream-advisory-failures=\"0\"");
+        }
+    }
+
+    @Test
+    void advisoryResourceReadsOverHttp() throws Exception {
+        try (FakeHttpMcpServer advisory = new FakeHttpMcpServer(List.of(), "HTTP advisory.", true)) {
+            List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("Read.", 20, 5, null)));
+            Map<String, String> props = propsWithAdvisory(mockProps(), advisory, List.of());
+
+            Result result = run(List.of("Read @advisory://item/42"), "", props, Map.of());
+
+            assertThat(result.exitCode()).isZero();
+            assertThat(result.stdout()).isEqualTo("Read.\n");
+            assertThat(result.stderr()).isEmpty();
+            assertThat(seen).hasSize(1);
+            JsonNode messages = JSON.readTree(seen.get(0).body()).path("messages");
+            assertThat(messages.size()).isEqualTo(2);
+            String content = messages.get(1).path("content").stringValue();
+            String marker = markerOf(content);
+            assertThat(content)
+                    .isEqualTo("Read @advisory://item/42\n\n"
+                            + attachmentBlock(marker, "advisory", "advisory://item/42", "advisory item 42"));
+            List<String> lines = questionDiagnosticLines(result.log());
+            assertThat(lines).hasSize(1);
+            assertThat(lines.get(0))
+                    .contains("status=\"Success\"")
+                    .contains("attachments=\"1\"")
+                    .contains("downstream-advisory-calls=\"3\"")
+                    .contains("downstream-advisory-failures=\"0\"");
+        }
+    }
+
+    @Test
+    void helpListsPromptsAndResourcesOfStdioAndHttpServers() throws Exception {
+        try (FakeHttpMcpServer advisory = new FakeHttpMcpServer(List.of(), "HTTP advisory.", true)) {
+            List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("Unexpected.", 1, 1, null)));
+            Map<String, String> props = propsWithAdvisory(mockProps(), advisory, List.of());
+
+            Result result = run(List.of("/help"), "", props, Map.of());
+
+            assertThat(result.exitCode()).isZero();
+            assertThat(result.stderr()).isEmpty();
+            assertThat(seen).isEmpty();
+            assertThat(result.stdout())
+                    .contains("/plan_upgrades <service> (workspace)")
+                    .contains("workspace repo://services")
+                    .contains("/advisory_prompt <package> (advisory) - HTTP prompt.")
+                    .contains("advisory advisory://notice - HTTP notice.")
+                    .contains("advisory advisory://item/{id} - HTTP item.");
+        }
+    }
+
+    @Test
+    void helpStillListsWorkspaceWhenAdvisoryIsMissing() throws Exception {
+        try (FakeHttpMcpServer advisory = new FakeHttpMcpServer(List.of(), null)) {
+            advisory.stop();
+            List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("Unexpected.", 1, 1, null)));
+            Map<String, String> props = propsWithAdvisory(mockProps(), advisory, List.of());
+
+            Result result = run(List.of("/help"), "", props, Map.of());
+
+            assertThat(result.exitCode()).isZero();
+            assertThat(seen).isEmpty();
+            assertThat(result.stdout())
+                    .contains("/plan_upgrades <service> (workspace)")
+                    .contains("workspace repo://services");
+            assertThat(result.stderr()).contains("Server advisory did not answer:");
+        }
+    }
 }
