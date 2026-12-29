@@ -139,6 +139,39 @@ class McpClientTest {
     }
 
     @Test
+    void deliversAnAnswerSentJustBeforeTheServerExits() throws Exception {
+        try (StdioConnection connection = TestSupport.connect("answer-and-exit", TIMEOUT)) {
+            McpClient client = new McpClient(connection);
+
+            assertThat(client.discover().serverInfo().name()).isEqualTo("fake-server");
+        }
+    }
+
+    @Test
+    void deliversALargeAnswerSentJustBeforeTheServerExits() throws Exception {
+        try (StdioConnection connection = TestSupport.connect("answer-large-and-exit", TIMEOUT)) {
+            McpClient client = new McpClient(connection);
+
+            List<McpClient.Tool> tools = client.listTools();
+
+            assertThat(tools).hasSize(1);
+            assertThat(tools.get(0).description()).hasSize(500_000);
+        }
+    }
+
+    @Test
+    void reportsInvalidJsonFromTheServerAsAProtocolError() throws Exception {
+        try (StdioConnection connection = TestSupport.connect("invalid-json", TIMEOUT)) {
+            McpClient client = new McpClient(connection);
+
+            assertThatThrownBy(client::discover)
+                    .isInstanceOf(McpException.class)
+                    .hasMessageContaining("Server sent invalid JSON")
+                    .hasMessageNotContaining("Server ended");
+        }
+    }
+
+    @Test
     void followsNextCursorAcrossPages() throws Exception {
         try (StdioConnection connection = TestSupport.connect("happy", TIMEOUT)) {
             List<JsonNode> sent = new CopyOnWriteArrayList<>();

@@ -36,6 +36,7 @@ public final class StdioConnection implements RequestSender, AutoCloseable {
 
     private final Process process;
     private final BufferedWriter writer;
+    private final Thread reader;
     private final Duration timeout;
     private final PrintStream trace;
     private final Map<String, Pending> pending = new ConcurrentHashMap<>();
@@ -51,10 +52,11 @@ public final class StdioConnection implements RequestSender, AutoCloseable {
         this.trace = trace;
         this.writer = new BufferedWriter(
                 new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
-        Thread reader = new Thread(this::readLoop, "mcp-stdout-reader");
+        reader = new Thread(this::readLoop, "mcp-stdout-reader");
         reader.setDaemon(true);
         reader.start();
-        process.onExit().thenRun(() -> endServer("Server ended with exit code " + process.exitValue()));
+        // The reader's end is the only place that ends the connection: an answer written just
+        // before the server exits must be drained from the pipe before pending requests fail.
     }
 
     /**
@@ -98,6 +100,8 @@ public final class StdioConnection implements RequestSender, AutoCloseable {
             throw new McpException(end + "; " + method + " was not sent");
         }
 
+        // ponytail: a write to a server that stopped reading can block once the pipe buffer fills;
+        // the timeout covers only the wait for the answer. Move the write to a virtual thread if needed.
         try {
             synchronized (writeLock) {
                 writer.write(line);
@@ -106,6 +110,14 @@ public final class StdioConnection implements RequestSender, AutoCloseable {
             }
         } catch (IOException e) {
             pending.remove(key, entry);
+            if (ended.get() == null) {
+                joinReader();
+            }
+            String reason = ended.get();
+            if (reason != null) {
+                throw new McpException(
+                        reason + "; request " + method + " (id " + entry.displayId() + ") failed");
+            }
             throw new McpException("Could not write " + method + " to the server: " + e.getMessage(), e);
         }
         trace("sent", line);
@@ -141,6 +153,14 @@ public final class StdioConnection implements RequestSender, AutoCloseable {
             // The pipe is gone; treated as the server ending below.
         } finally {
             endServer(endReason());
+        }
+    }
+
+    private void joinReader() {
+        try {
+            reader.join(EXIT_CODE_WAIT.toMillis());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 

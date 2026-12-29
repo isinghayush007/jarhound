@@ -33,6 +33,9 @@ public final class FakeMcpServer {
             case "silent" -> silent();
             case "stubborn" -> stubborn(Path.of(args[2]));
             case "late" -> late();
+            case "answer-and-exit" -> answerAndExit(false);
+            case "answer-large-and-exit" -> answerAndExit(true);
+            case "invalid-json" -> invalidJson();
             default -> serve(scenario);
         }
     }
@@ -109,6 +112,27 @@ public final class FakeMcpServer {
                 send(result(request, resultFor(request, true)));
             }
         }
+    }
+
+    private static void answerAndExit(boolean large) throws IOException {
+        JsonNode request = JSON.readTree(IN.readLine());
+        if (large) {
+            ObjectNode result = JSON.createObjectNode();
+            result.put("resultType", "complete");
+            ObjectNode tool = result.putArray("tools").addObject();
+            tool.put("name", "big");
+            tool.put("description", "x".repeat(500_000));
+            tool.putObject("inputSchema").put("type", "object");
+            send(result(request, result));
+        } else {
+            send(result(request, discoverResult()));
+        }
+    }
+
+    private static void invalidJson() throws IOException {
+        IN.readLine();
+        OUT.write("this is not json\n");
+        OUT.flush();
     }
 
     private static ObjectNode resultFor(JsonNode request, boolean paged) {
