@@ -177,7 +177,7 @@ public class HostApplication {
                     : (hideProviderText ? safeDiagnostic(e) : raw);
             diagnostics.fail(new LlmException(
                     LlmErrors.oneLine(redactTyped(diagnosticSource, apiKey, question, arguments))));
-            terminal.status(LlmErrors.oneLine(redactTyped(raw, apiKey, question, arguments)));
+            terminal.status(LlmErrors.oneLine(LlmErrors.redact(raw, apiKey)));
             return false;
         } finally {
             DIAGNOSTICS.log(diagnostics);
@@ -220,7 +220,7 @@ public class HostApplication {
         return e.getMessage() == null ? e.getClass().getName() : e.getMessage();
     }
 
-    // Provider error text can echo anything it received; replace what the user typed before output or logs.
+    // Logs and diagnostics must never hold what the user typed; the terminal shows it back to the user.
     // Skip very short values because replacing them would mangle ordinary words in the message.
     private static String redactTyped(String message, String apiKey, String question, List<String> arguments) {
         String redacted = LlmErrors.redact(message, apiKey);

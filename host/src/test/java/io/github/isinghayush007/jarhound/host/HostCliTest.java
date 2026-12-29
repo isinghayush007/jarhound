@@ -764,7 +764,7 @@ class HostCliTest {
     }
 
     @Test
-    void neverShowsTheKeyOrQuestionWhenProviderRepeatsThem() throws Exception {
+    void redactsTheKeyOnTerminalAndKeepsQuestionOutOfLogs() throws Exception {
         String key = "very-secret-key-abc123";
         String question = "Explain secret project details";
         Map<String, String> props = new HashMap<>(mockProps());
@@ -776,19 +776,18 @@ class HostCliTest {
         Result result = run(List.of(question), "", props, Map.of("GEMINI_API_KEY", key));
 
         assertThat(result.exitCode()).isEqualTo(1);
-        assertThat(result.stdout()).doesNotContain(key).doesNotContain(question);
+        assertThat(result.stdout()).isEmpty();
         assertThat(result.stderr())
                 .doesNotContain(key)
-                .doesNotContain(question)
                 .contains("[redacted]")
-                .contains("[question]")
-                .contains("request rejected");
+                .contains("for request " + question + "; request rejected")
+                .doesNotContain("[question]");
         assertThat(result.log()).doesNotContain(key).doesNotContain(question);
         assertThat(questionDiagnosticLines(result.log())).hasSize(1);
     }
 
     @Test
-    void redactsALongEchoedQuestionBeforeTruncation() throws Exception {
+    void longEchoedQuestionIsCutOnTerminalAndKeptOutOfLog() throws Exception {
         String question = "SECRET-PROJECT-" + "x".repeat(240);
         replyWith(n -> jsonResponse(400,
                 "{\"error\":{\"message\":\"Bad request for " + question + " was rejected\"}}"));
@@ -798,9 +797,8 @@ class HostCliTest {
         assertThat(result.exitCode()).isEqualTo(1);
         assertThat(result.stdout()).isEmpty();
         assertThat(result.stderr())
-                .doesNotContain("SECRET-PROJECT-")
-                .contains("[question]")
-                .contains("was rejected");
+                .contains("Bad request for SECRET-PROJECT-")
+                .endsWith("...\n");
         assertThat(result.log()).doesNotContain("SECRET-PROJECT-");
         assertThat(questionDiagnosticLines(result.log())).hasSize(1);
     }
@@ -2320,9 +2318,7 @@ class HostCliTest {
                 .singleElement()
                 .asString()
                 .contains("LLM request failed: HTTP 400")
-                .contains("Bad arguments [argument] and [argument]")
-                .doesNotContain("first")
-                .doesNotContain("second");
+                .contains("Bad arguments first and second");
         assertThat(seen).hasSize(2);
         JsonNode secondRequest = JSON.readTree(seen.get(1).body());
         assertThat(secondRequest.path("messages").size()).isEqualTo(2);
@@ -2529,7 +2525,7 @@ class HostCliTest {
     }
 
     @Test
-    void overlappingPromptArgumentsAreRedactedLongestFirstOnStderr() throws Exception {
+    void typedPromptArgumentsAreShownOnTerminalButKeptOutOfLog() throws Exception {
         List<Seen> seen = replyWith(n -> jsonResponse(
                 400, "{\"error\":{\"message\":\"Bad argument secret-extra and secret\"}}"));
 
@@ -2541,9 +2537,7 @@ class HostCliTest {
         assertThat(result.stderr().lines().toList())
                 .singleElement()
                 .asString()
-                .contains("Bad argument [argument] and [argument]")
-                .doesNotContain("secret")
-                .doesNotContain("-extra");
+                .contains("Bad argument secret-extra and secret");
         List<String> lines = questionDiagnosticLines(result.log());
         assertThat(lines).hasSize(1);
         assertThat(lines.get(0))
@@ -2552,6 +2546,7 @@ class HostCliTest {
                 .contains("error=\"LLM request failed: HTTP 400\"")
                 .doesNotContain("secret")
                 .doesNotContain("Bad argument");
+        assertThat(result.log()).doesNotContain("secret").doesNotContain("-extra");
     }
 
     @Test
