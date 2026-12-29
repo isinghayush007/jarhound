@@ -2815,7 +2815,7 @@ class HostCliTest {
         List<Seen> seen = replyWith(n -> jsonResponse(200,
                 n == 0 ? callsAnswer : chatAnswer("Upgraded.", 20, 4, null)));
 
-        Result result = run(List.of("Upgrade log4j in orders-service"), "y\n1\n",
+        Result result = run(List.of("Upgrade log4j in orders-service"), "y\n1\ny\n",
                 workspaceProps(workspaceServerCommand(samples, config)), Map.of());
 
         assertThat(result.exitCode()).isZero();
@@ -2826,7 +2826,9 @@ class HostCliTest {
                 .contains("Allow this? [y/N]")
                 .contains("workspace asks: Which version of org.apache.logging.log4j:log4j-core")
                 .contains("workspace:   1) 2.25.4")
-                .contains("workspace:   2) 3.0.0");
+                .contains("workspace:   2) 3.0.0")
+                .contains("workspace: Version: \"2.25.4\"")
+                .contains("Send this to workspace? [y] send, [e] change, /decline, /cancel");
         assertThat(Files.readString(pom)).contains("<version>2.25.4</version>").doesNotContain("<version>2.14.1</version>");
         assertThat(Files.readString(samplesPath().resolve("orders-service/pom.xml"))).isEqualTo(original);
         assertThat(seen).hasSize(2);
@@ -2937,7 +2939,7 @@ class HostCliTest {
         List<Seen> seen = replyWith(n -> jsonResponse(200,
                 n == 0 ? callsAnswer : chatAnswer("Did not continue.", 20, 4, null)));
 
-        Result result = run(List.of("Upgrade log4j"), "y\n2\nn\n",
+        Result result = run(List.of("Upgrade log4j"), "y\n2\ny\nn\ny\n",
                 workspaceProps(workspaceServerCommand(samples, config)), Map.of());
 
         assertThat(result.exitCode()).isZero();
@@ -2965,7 +2967,7 @@ class HostCliTest {
         List<Seen> seen = replyWith(n -> jsonResponse(200,
                 n == 0 ? callsAnswer : chatAnswer("Filled.", 20, 4, null)));
 
-        Result result = run(List.of("Fill the form"), "Al\n\n2\n", fakeProps(List.of("elicit"), List.of()), Map.of());
+        Result result = run(List.of("Fill the form"), "Al\n\n2\ny\n", fakeProps(List.of("elicit"), List.of()), Map.of());
 
         assertThat(result.exitCode()).isZero();
         assertThat(result.stdout()).isEqualTo("Filled.\n");
@@ -3143,7 +3145,7 @@ class HostCliTest {
         Map<String, String> formProps = fakeProps(List.of("elicitOne"), List.of());
         formProps.put("jarhound.tool-timeout", "1500");
         formProps.put("jarhound.llm.timeout", "1500");
-        Result form = runAfterPrompt(List.of("Fill slowly"), "workspace: Value (required)", "Al", 2000, formProps, Map.of());
+        Result form = runAfterPrompt(List.of("Fill slowly"), "workspace: Value (required)", "Al\ny", 2000, formProps, Map.of());
 
         assertThat(form.exitCode()).isZero();
         assertThat(form.stdout()).isEqualTo("Filled slowly.\n");
@@ -3165,7 +3167,7 @@ class HostCliTest {
                 n == 0 ? callsAnswer : chatAnswer("Server died.", 20, 4, null)));
         Map<String, String> props = fakeProps(List.of("elicitThenDie"), List.of());
 
-        Result result = runAfterPrompt(List.of("Ask then die"), "workspace asks: Quick answer", "answer", 1000, props, Map.of());
+        Result result = runAfterPrompt(List.of("Ask then die"), "workspace asks: Quick answer", "answer\ny", 1000, props, Map.of());
 
         assertThat(result.exitCode()).isZero();
         assertThat(result.stdout()).isEqualTo("Server died.\n");
@@ -3279,7 +3281,7 @@ class HostCliTest {
         String elicitAnswer = toolCallsAnswer(elicitCalls, 10, 2);
         seen = replyWith(n -> jsonResponse(200,
                 n == 0 ? elicitAnswer : chatAnswer("Form safe.", 20, 4, null)));
-        Result form = run(List.of("Hostile form"), "2\n", fakeProps(List.of("hostileElicit"), List.of()), Map.of());
+        Result form = run(List.of("Hostile form"), "2\ny\n", fakeProps(List.of("hostileElicit"), List.of()), Map.of());
 
         assertThat(form.exitCode()).isZero();
         assertThat(form.stderr())
@@ -3319,6 +3321,32 @@ class HostCliTest {
                 .contains("approvals=\"0\"")
                 .contains("approvals-denied=\"0\"")
                 .doesNotContain("downstream-workspace-");
+    }
+
+    @Test
+    void elicitationDuringAPromptIsCountedInDiagnostics() throws Exception {
+        List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("Prompt done.", 20, 4, null)));
+        Map<String, String> props = withApprovalTools(
+                propsWithServer(mockProps(), fakeServerCommand("withPrompt"), List.of("echo")), List.of());
+
+        Result result = run(List.of("/asks_form"), "Alice\ny\n", props, Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Prompt done.\n");
+        assertThat(result.stderr())
+                .contains("workspace asks: Prompt form")
+                .contains("workspace: Prompt name (required) - text")
+                .contains("workspace: Prompt name: \"Alice\"")
+                .contains("Send this to workspace? [y] send, [e] change, /decline, /cancel");
+        assertThat(seen).hasSize(1);
+        JsonNode messages = JSON.readTree(seen.get(0).body()).path("messages");
+        assertThat(messages.get(1).path("content").stringValue())
+                .contains("action=ACCEPT")
+                .contains("\"name\":\"Alice\"");
+        assertThat(questionDiagnosticLines(result.log())).singleElement().asString()
+                .contains("elicitations=\"1\"")
+                .contains("approvals=\"0\"")
+                .doesNotContain("Alice");
     }
 
 }

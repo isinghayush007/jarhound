@@ -257,6 +257,24 @@ class DiagnosticContextTest {
     }
 
     @Test
+    void overlappingUserWaitsCountOnce() {
+        context.userWait(() -> {
+            clock.advance(50);
+            context.userWait(() -> {
+                clock.advance(100);
+                return null;
+            });
+            clock.advance(50);
+            return null;
+        });
+
+        assertThat(context.snapshot())
+                .containsEntry("total-latency-ms", "200")
+                .containsEntry("user-wait-ms", "200")
+                .containsEntry("service-overhead-ms", "0");
+    }
+
+    @Test
     void incrementCountsValuesStartingFromMissingKey() {
         context.increment("approvals");
         context.increment("approvals");

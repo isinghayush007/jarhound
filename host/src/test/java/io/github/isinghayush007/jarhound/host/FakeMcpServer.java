@@ -7,8 +7,14 @@ import io.modelcontextprotocol.modern.McpSchema.CallToolRequest;
 import io.modelcontextprotocol.modern.McpSchema.CallToolResult;
 import io.modelcontextprotocol.modern.McpSchema.ElicitFormRequest;
 import io.modelcontextprotocol.modern.McpSchema.ElicitResult;
+import io.modelcontextprotocol.modern.McpSchema.GetPromptOutcome;
+import io.modelcontextprotocol.modern.McpSchema.GetPromptRequest;
+import io.modelcontextprotocol.modern.McpSchema.GetPromptResult;
 import io.modelcontextprotocol.modern.McpSchema.ImageContent;
 import io.modelcontextprotocol.modern.McpSchema.Implementation;
+import io.modelcontextprotocol.modern.McpSchema.Prompt;
+import io.modelcontextprotocol.modern.McpSchema.PromptMessage;
+import io.modelcontextprotocol.modern.McpSchema.Role;
 import io.modelcontextprotocol.modern.McpSchema.InputRequiredResult;
 import io.modelcontextprotocol.modern.McpSchema.TextContent;
 import io.modelcontextprotocol.modern.McpSchema.Tool;
@@ -17,8 +23,12 @@ import io.modelcontextprotocol.modern.server.InputResponses;
 import io.modelcontextprotocol.modern.server.McpRequestContext;
 import io.modelcontextprotocol.modern.server.McpServer;
 import io.modelcontextprotocol.modern.server.McpSyncResponse;
+import io.modelcontextprotocol.modern.server.feature.McpSyncPrompt;
+import io.modelcontextprotocol.modern.server.feature.McpSyncPromptRepository;
 import io.modelcontextprotocol.modern.server.feature.McpSyncTool;
 import io.modelcontextprotocol.modern.server.feature.McpSyncToolRepository;
+import io.modelcontextprotocol.modern.server.feature.PromptsFeature;
+import io.modelcontextprotocol.modern.server.feature.PromptsPage;
 import io.modelcontextprotocol.modern.server.feature.ToolsFeature;
 import io.modelcontextprotocol.modern.server.feature.ToolsPage;
 import io.modelcontextprotocol.modern.server.transport.StdioMcpTransport;
@@ -54,7 +64,7 @@ public final class FakeMcpServer {
                 Thread.sleep(600_000);
             }
             case "envProbe" -> writeEnvironment(Path.of(args[1]));
-            case "normal" -> serve(args);
+            case "normal", "withPrompt" -> serve(args);
             default -> {
                 System.err.println("Unknown mode: " + mode);
                 System.exit(2);
@@ -85,11 +95,15 @@ public final class FakeMcpServer {
         writePid(args);
         Path timingFile = args.length > 2 ? Path.of(args[2]) : null;
         System.err.println("fake server stderr marker");
-        McpServer server = McpServer.builder()
+        Repository repository = new Repository(timingFile);
+        McpServer.Builder builder = McpServer.builder()
                 .serverInfo(Implementation.builder("fake-server", "1.0.0").build())
                 .instructions("Fake server instructions for tests.")
-                .feature(ToolsFeature.ofSync(new Repository(timingFile)))
-                .build();
+                .feature(ToolsFeature.ofSync(repository));
+        if ("withPrompt".equals(args[0])) {
+            builder.feature(PromptsFeature.ofSync(new PromptRepository()));
+        }
+        McpServer server = builder.build();
         new StdioMcpTransport(server, McpJsonDefaults.getMapper()).start().block();
     }
 
@@ -323,4 +337,47 @@ public final class FakeMcpServer {
             }
         }
     }
+    private static final class PromptRepository implements McpSyncPromptRepository {
+        private final McpSyncPrompt asksFormPrompt = McpSyncPrompt.of(
+                Prompt.builder("asks_form").description("Fake prompt that asks a form").build(),
+                (context, request) -> McpSyncResponse.<GetPromptOutcome>result(asksForm(context, request)));
+
+        @Override
+        public PromptsPage list(McpRequestContext context, String cursor) {
+            return PromptsPage.of(List.of(asksFormPrompt.definition()));
+        }
+
+        @Override
+        public McpSyncPrompt find(McpRequestContext context, String name) {
+            return "asks_form".equals(name) ? asksFormPrompt : null;
+        }
+
+        private GetPromptOutcome asksForm(McpRequestContext context, GetPromptRequest request) {
+            if (request.requestState() == null) {
+                if (!context.clientCapabilities().supportsElicitationForm()) {
+                    return promptText("no-form-capability");
+                }
+                Map<String, Object> properties = new LinkedHashMap<>();
+                properties.put("name", Map.of("type", "string", "title", "Prompt name"));
+                return InputRequiredResult.builder()
+                        .elicit("form", ElicitFormRequest.builder("Prompt form", Map.of(
+                                "type", "object", "properties", properties, "required", List.of("name"))).build())
+                        .requestState("state")
+                        .build();
+            }
+            ElicitResult answer = InputResponses.get(
+                    request.inputResponses(), "form", ElicitResult.class, McpJsonDefaults.getMapper());
+            try {
+                return promptText("action=" + answer.action() + " content=" + JSON.writeValueAsString(answer.content()));
+            } catch (RuntimeException e) {
+                throw new UncheckedIOException(new IOException(e));
+            }
+        }
+
+        private static GetPromptResult promptText(String text) {
+            return GetPromptResult.builder(List.of(PromptMessage.builder(
+                    Role.USER, TextContent.builder(text).build()).build())).build();
+        }
+    }
+
 }

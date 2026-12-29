@@ -171,6 +171,9 @@ public class HostApplication {
         boolean hideProviderText = hidesProviderText(input);
         try {
             diagnostics.add("attachments", 0);
+            diagnostics.add("approvals", 0);
+            diagnostics.add("approvals-denied", 0);
+            diagnostics.add("elicitations", 0);
             String answer =
                     conversation.ask(messages.prepare(input, catalog, diagnostics, arguments), diagnostics);
             terminal.answer(answer);

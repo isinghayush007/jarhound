@@ -74,9 +74,6 @@ final class Conversation {
         diagnostics.add("output-tokens", 0);
         diagnostics.add("tool-calls", 0);
         diagnostics.add("tool-errors", 0);
-        diagnostics.add("approvals", 0);
-        diagnostics.add("approvals-denied", 0);
-        diagnostics.add("elicitations", 0);
         List<JsonNode> working = new ArrayList<>(history);
         working.addAll(questionMessages);
         int llmRequests = 0;

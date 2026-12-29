@@ -156,7 +156,7 @@ Allow this? [y/N]
 
 Only `y` or `yes` allows the call; anything else, a blank line or the end of input refuses it. Arguments longer than 2,000 characters are refused without showing them. Control characters and characters that could mislead, such as right-to-left marks, are shown as escapes.
 
-A server can also ask a question in the middle of a tool call, as a form. The host shows which server asks and its message, then each field with its title, description, type, limits, format, default and whether it is required. Choices are numbered. `/decline` and `/cancel` work at every field, and the end of input cancels. A field the host cannot show, such as a nested object, is declined with a line.
+A server can also ask a question in the middle of a tool call, as a form. The host shows which server asks and its message, then each field with its title, description, type, limits, format, default and whether it is required. Choices are numbered. `/decline` and `/cancel` work at every field, and the end of input cancels. A field the host cannot show, such as a nested object or an unsupported format, is declined with a line.
 
 ```
 workspace asks: Which version of org.apache.logging.log4j:log4j-core should I upgrade to from 2.14.1?
@@ -164,6 +164,8 @@ workspace: Version (required) - one choice (1-2)
 workspace:   1) 2.25.4 (from 2.14.1)
 workspace:   2) 3.0.0 (from 2.14.1), new major version
 ```
+
+After the fields, the host shows every answer and asks `Send this to <server>? [y] send, [e] change, /decline, /cancel`. Only `y` or `yes` sends the answer. `e` asks the fields again with the earlier answers as defaults. A form without fields, used only to ask for approval, shows this question alone.
 
 To switch edits on for the default workspace server, change `edits=off` to `edits=on` in `config/workspace/workspace.properties`. The host passes that config folder to the workspace server, so `apply_upgrade` is offered and always asks for approval first. Keep the config folder outside the workspace folder: a cloned project cannot switch edits on by itself.
 
