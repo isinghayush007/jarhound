@@ -599,6 +599,22 @@ class SandboxSessionTest {
                 .startsWith("Big: mmm")
                 .endsWith("(line 7)")
                 .hasSizeLessThan(400);
+
+        String crafted = """
+                import json, os, time
+                output = 'a' * 100 + chr(10) + '[output truncated: 0 more characters]' \
+                    + 'b' * 3_000_000 + ' more characters]'
+                os.write(1, (json.dumps({"type": "done", "output": output, "error": None}) + chr(10)).encode())
+                time.sleep(60)
+                """;
+        SandboxSession.Result craftedResult =
+                new SandboxSession().run(crafted, List.of(), NULL_HANDLER);
+        assertFinished(craftedResult);
+        assertThat(craftedResult.output())
+                .startsWith("a".repeat(100) + "\n[output truncated: 0 more characters]")
+                .contains("b")
+                .endsWith(" more characters]")
+                .hasSizeLessThan(20_100);
     }
 
     @Test
@@ -614,6 +630,30 @@ class SandboxSessionTest {
         assertFinished(result);
         assertThat(result.output()).isEqualTo("ok\n");
         assertThat(result.calls()).isEqualTo(1);
+    }
+
+    @Test
+    void programStderrOnFd2DoesNotLookLikeDockerFailure() {
+        String writeAndExitZero = """
+                import os
+                os.write(2, b'hello from program')
+                os._exit(0)
+                """;
+        SandboxSession.Result zero = new SandboxSession().run(writeAndExitZero, List.of(), NULL_HANDLER);
+        assertFailed(zero, "program exited with code 0 without sending done");
+
+        String childAndParent = """
+                import os
+                pid = os.fork()
+                if pid == 0:
+                    os.write(2, b'child stderr')
+                    os._exit(0)
+                os.waitpid(pid, 0)
+                os.write(2, b'parent stderr')
+                os._exit(1)
+                """;
+        SandboxSession.Result one = new SandboxSession().run(childAndParent, List.of(), NULL_HANDLER);
+        assertFailed(one, "program exited with code 1 without sending done");
     }
 
     @Test

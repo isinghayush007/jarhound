@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -21,6 +22,7 @@ final class Signatures {
     private static final int SCHEMA_DEPTH = 2;
     private static final Pattern PYTHON_NAME = Pattern.compile("[A-Za-z][A-Za-z0-9_]*");
     private static final Pattern SENTENCE_END = Pattern.compile("[.!?](?= |$)");
+    private static final Pattern INVISIBLE = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]");
     private static final Set<String> RESERVED_SERVERS = Set.of("ToolError");
     private static final Set<String> KEYWORDS = Set.of(
             "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class",
@@ -75,7 +77,10 @@ final class Signatures {
     private static String signatureLine(String server, String toolName, Tool tool) {
         String line = server + "." + toolName + "(" + parameters(tool) + ") -> " + resultType(tool);
         String sentence = firstSentence(tool == null ? null : tool.description());
-        return cut(sentence.isEmpty() ? line : line + " - " + sentence, MAX_LINE_LENGTH);
+        if (sentence.isEmpty()) {
+            return cut(line, MAX_LINE_LENGTH);
+        }
+        return cut(line + " - " + sentence, MAX_LINE_LENGTH);
     }
 
     // Required parameters first, then optional ones, each group sorted alphabetically.
@@ -85,14 +90,17 @@ final class Signatures {
         Map<String, Object> properties = map(schema.get("properties"));
         Set<String> required = strings(schema.get("required"));
         List<String> names = new ArrayList<>(keys(properties));
-        names.sort((first, second) -> Boolean.compare(!required.contains(first), !required.contains(second)));
+        names.sort((first, second) ->
+                Boolean.compare(!required.contains(first), !required.contains(second)));
         List<String> parts = new ArrayList<>();
         for (String name : names) {
             String type = renderType(properties.get(name), root, SCHEMA_DEPTH, new LinkedHashSet<>());
             String optional = required.contains(name) ? "" : " = None";
-            parts.add(isPythonName(name)
-                    ? name + ": " + type + optional
-                    : "**{" + quoted(name) + ": " + type + optional + "}");
+            if (isPythonName(name)) {
+                parts.add(name + ": " + type + optional);
+            } else {
+                parts.add("**{" + quoted(name) + ": " + type + optional + "}");
+            }
         }
         return String.join(", ", parts);
     }
@@ -100,18 +108,28 @@ final class Signatures {
     // Returns the output schema rendered as a short type, or str when the tool has no output schema.
     private static String resultType(Tool tool) {
         Map<String, Object> schema = tool == null ? null : tool.outputSchema();
-        return schema == null ? "str" : renderType(schema, schema, SCHEMA_DEPTH, new LinkedHashSet<>());
+        if (schema == null) {
+            return "str";
+        }
+        return renderType(schema, schema, SCHEMA_DEPTH, new LinkedHashSet<>());
     }
 
     // Renders a JSON schema as a short type; refs are followed and objects stop after SCHEMA_DEPTH levels.
     private static String renderType(Object value, Map<String, Object> root, int depth, Set<String> refs) {
-        if (!(value instanceof Map<?, ?>)) return "any";
+        if (!(value instanceof Map<?, ?>)) {
+            return "any";
+        }
         Map<String, Object> schema = map(value);
         if (schema.get("$ref") instanceof String ref) {
-            if (!refs.add(ref)) return "...";
+            if (!refs.add(ref)) {
+                return "...";
+            }
             try {
                 Object target = pointer(root, ref);
-                return target == null ? "any" : renderType(target, root, depth, refs);
+                if (target == null) {
+                    return "any";
+                }
+                return renderType(target, root, depth, refs);
             } finally {
                 refs.remove(ref);
             }
@@ -119,7 +137,9 @@ final class Signatures {
         for (String key : List.of("oneOf", "anyOf", "allOf")) {
             if (schema.get(key) instanceof List<?> branches && !branches.isEmpty()) {
                 Set<String> parts = new LinkedHashSet<>();
-                for (Object branch : branches) parts.add(renderType(branch, root, depth, refs));
+                for (Object branch : branches) {
+                    parts.add(renderType(branch, root, depth, refs));
+                }
                 return String.join("allOf".equals(key) ? " & " : " | ", parts);
             }
         }
@@ -133,7 +153,9 @@ final class Signatures {
                     parts.add(renderType(branch, root, depth, refs));
                 }
             }
-            if (!parts.isEmpty()) return String.join(" | ", parts);
+            if (!parts.isEmpty()) {
+                return String.join(" | ", parts);
+            }
         }
         String type = typeValue instanceof String name ? name : "any";
         return switch (type) {
@@ -142,43 +164,67 @@ final class Signatures {
             case "number" -> "float";
             case "boolean" -> "bool";
             case "null" -> "None";
-            case "array" -> {
-                Object items = schema.get("items");
-                yield "[" + (items == null ? "any" : renderType(items, root, depth, refs)) + "]";
-            }
-            case "object" -> {
-                if (depth <= 0) yield "{...}";
-                Map<String, Object> properties = map(schema.get("properties"));
-                if (properties.isEmpty()) yield "{}";
-                List<String> entries = new ArrayList<>();
-                for (String key : keys(properties)) {
-                    entries.add(quoted(key) + ": " + renderType(properties.get(key), root, depth - 1, refs));
-                }
-                yield "{" + String.join(", ", entries) + "}";
-            }
+            case "array" -> renderArray(schema, root, depth, refs);
+            case "object" -> renderObject(schema, root, depth, refs);
             default -> "any";
         };
+    }
+
+    private static String renderArray(Map<String, Object> schema, Map<String, Object> root, int depth, Set<String> refs) {
+        Object items = schema.get("items");
+        if (items == null) {
+            return "[any]";
+        }
+        return "[" + renderType(items, root, depth, refs) + "]";
+    }
+
+    private static String renderObject(Map<String, Object> schema, Map<String, Object> root, int depth, Set<String> refs) {
+        if (depth <= 0) {
+            return "{...}";
+        }
+        Map<String, Object> properties = map(schema.get("properties"));
+        if (properties.isEmpty()) {
+            return "{}";
+        }
+        List<String> entries = new ArrayList<>();
+        for (String key : keys(properties)) {
+            String child = renderType(properties.get(key), root, depth - 1, refs);
+            entries.add(quoted(key) + ": " + child);
+        }
+        return "{" + String.join(", ", entries) + "}";
     }
 
     private static Map<String, Object> resolve(Map<String, Object> schema, Map<String, Object> root) {
         Set<String> seen = new LinkedHashSet<>();
         while (schema.get("$ref") instanceof String ref && seen.add(ref)) {
-            if (!(pointer(root, ref) instanceof Map<?, ?> next)) return schema;
+            if (!(pointer(root, ref) instanceof Map<?, ?> next)) {
+                return schema;
+            }
             schema = map(next);
         }
         return schema;
     }
 
     private static Object pointer(Map<String, Object> root, String ref) {
-        if (root == null || !ref.startsWith("#")) return null;
+        if (root == null || !ref.startsWith("#")) {
+            return null;
+        }
         String path = ref.substring(1);
-        if (path.isEmpty()) return root;
-        if (!path.startsWith("/")) return null;
+        if (path.isEmpty()) {
+            return root;
+        }
+        if (!path.startsWith("/")) {
+            return null;
+        }
         Object current = root;
         for (String raw : path.substring(1).split("/", -1)) {
-            if (!(current instanceof Map<?, ?> map)) return null;
+            if (!(current instanceof Map<?, ?> map)) {
+                return null;
+            }
             current = map.get(raw.replace("~1", "/").replace("~0", "~"));
-            if (current == null) return null;
+            if (current == null) {
+                return null;
+            }
         }
         return current;
     }
@@ -190,11 +236,17 @@ final class Signatures {
     // Keeps a name that is already fine; otherwise replaces bad characters and handles prefixes, keywords and clashes.
     private static String safeName(String name, boolean server, Set<String> used) {
         String base = (name == null ? "" : name).replaceAll("[^A-Za-z0-9_]", "_");
-        if (base.isEmpty() || !Character.isLetter(base.charAt(0))) base = "t_" + base;
-        if (KEYWORDS.contains(base) || (server && RESERVED_SERVERS.contains(base))) base += "_";
+        if (base.isEmpty() || !Character.isLetter(base.charAt(0))) {
+            base = "t_" + base;
+        }
+        if (KEYWORDS.contains(base) || (server && RESERVED_SERVERS.contains(base))) {
+            base = base + "_";
+        }
         String candidate = base;
-        for (int number = 2; used.contains(candidate) || !isPythonName(candidate); number++) {
+        int number = 2;
+        while (used.contains(candidate) || !isPythonName(candidate)) {
             candidate = base + "_" + number;
+            number++;
         }
         used.add(candidate);
         return candidate;
@@ -202,23 +254,38 @@ final class Signatures {
 
     private static String firstSentence(String description) {
         String line = singleLine(description);
-        if (line.isEmpty()) return "";
+        if (line.isEmpty()) {
+            return "";
+        }
         Matcher end = SENTENCE_END.matcher(line);
-        return cut(line.substring(0, end.find() ? end.end() : line.length()), MAX_DESCRIPTION_LENGTH);
+        if (end.find()) {
+            return cut(line.substring(0, end.end()), MAX_DESCRIPTION_LENGTH);
+        }
+        return cut(line, MAX_DESCRIPTION_LENGTH);
     }
 
     private static String singleLine(String text) {
-        return text == null ? "" : text.replaceAll("[\\p{C}\\p{Z}\\s]+", " ").strip();
+        if (text == null) {
+            return "";
+        }
+        return text.replaceAll("[\\p{C}\\p{Z}\\s]+", " ").strip();
     }
 
     private static String quoted(String text) {
-        return JSON.writeValueAsString(text == null ? "" : text);
+        String json = JSON.writeValueAsString(text == null ? "" : text);
+        return INVISIBLE.matcher(json).replaceAll(match ->
+                Matcher.quoteReplacement(
+                        String.format(Locale.ROOT, "\\u%04x", (int) match.group().charAt(0))));
     }
 
     private static String cut(String text, int limit) {
-        if (text.length() <= limit) return text;
+        if (text.length() <= limit) {
+            return text;
+        }
         int end = Math.max(0, limit - 3);
-        if (end > 0 && Character.isHighSurrogate(text.charAt(end - 1))) end--;
+        if (end > 0 && Character.isHighSurrogate(text.charAt(end - 1))) {
+            end--;
+        }
         return text.substring(0, end) + "...";
     }
 
@@ -229,13 +296,19 @@ final class Signatures {
     private static Set<String> strings(Object value) {
         Set<String> result = new LinkedHashSet<>();
         if (value instanceof List<?> list) {
-            list.stream().filter(String.class::isInstance).map(String.class::cast).forEach(result::add);
+            list.stream()
+                    .filter(String.class::isInstance)
+                    .map(String.class::cast)
+                    .forEach(result::add);
         }
         return result;
     }
 
     @SuppressWarnings("unchecked")
     private static Map<String, Object> map(Object value) {
-        return value instanceof Map<?, ?> raw ? (Map<String, Object>) raw : Map.of();
+        if (value instanceof Map<?, ?> raw) {
+            return (Map<String, Object>) raw;
+        }
+        return Map.of();
     }
 }

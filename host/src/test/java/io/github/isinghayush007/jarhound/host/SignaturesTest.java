@@ -343,6 +343,32 @@ class SignaturesTest {
     }
 
     @Test
+    void signatureKeysEscapeControlBidiAndLineSeparators() {
+        String nel = "good" + Character.toString(0x0085) + "name";
+        String bidi = "bidi" + Character.toString(0x202E) + "name";
+        String lineSep = "out" + Character.toString(0x2028) + "key";
+        String paraSep = "out" + Character.toString(0x2029) + "key";
+        Tool tool = Tool.builder(
+                        "t",
+                        input(object(nel, object("type", "string"), bidi, object("type", "string")), bidi))
+                .outputSchema(output(object(lineSep, object("type", "string"), paraSep, object("type", "string"))))
+                .build();
+
+        String text = line(new Signatures.Function("s", tool));
+
+        assertThat(text)
+                .doesNotContain(Character.toString(0x0085))
+                .doesNotContain(Character.toString(0x202E))
+                .doesNotContain(Character.toString(0x2028))
+                .doesNotContain(Character.toString(0x2029))
+                .containsIgnoringCase("\\u0085")
+                .containsIgnoringCase("\\u202e")
+                .containsIgnoringCase("\\u2028")
+                .containsIgnoringCase("\\u2029");
+        assertThat(text.lines()).hasSize(1);
+    }
+
+    @Test
     void emptyInputAndMissingDescription() {
         assertThat(line(function("s", "nothing", null, null, null))).isEqualTo("s.nothing() -> str");
     }

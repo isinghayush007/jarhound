@@ -261,8 +261,9 @@ def _run_program(runner, code, namespaces):
 def _main():
     proto_in = os.fdopen(os.dup(0), "rb")
     proto_out = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
-    devnull = os.open(os.devnull, os.O_RDONLY)
+    devnull = os.open(os.devnull, os.O_RDWR)
     os.dup2(devnull, 0)
+    os.dup2(devnull, 2)
     os.close(devnull)
     try:
         line = _readline(proto_in)
