@@ -9,16 +9,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Stream;
-import javax.xml.XMLConstants;
-import javax.xml.parsers.DocumentBuilder;
-import javax.xml.parsers.DocumentBuilderFactory;
-import javax.xml.parsers.ParserConfigurationException;
-import org.w3c.dom.Document;
-import org.w3c.dom.Element;
-import org.w3c.dom.Node;
-import org.xml.sax.ErrorHandler;
-import org.xml.sax.SAXException;
-import org.xml.sax.SAXParseException;
 
 /** Finds the Maven services under a folder and reads their coordinates from each top-most pom.xml. */
 final class WorkspaceScanner {
@@ -58,7 +48,7 @@ final class WorkspaceScanner {
             return;
         }
         if (Files.isRegularFile(pom, LinkOption.NOFOLLOW_LINKS)) {
-            readPom(directory, relative, pom, services, problems);
+            readPom(relative, pom, services, problems);
             return;
         }
 
@@ -79,106 +69,20 @@ final class WorkspaceScanner {
         }
     }
 
-    /** Reads a pom.xml into a service or a problem; a missing groupId or version comes from its parent section. */
-    private void readPom(
-            Path directory, Path relative, Path pom, List<ServiceInfo> services, List<Problem> problems) {
+    /** Reads a pom.xml into a service or a problem, keeping the reader's message as the problem. */
+    private void readPom(Path relative, Path pom, List<ServiceInfo> services, List<Problem> problems) {
         String pomPath = displayPath(relative.resolve(POM));
         try {
-            Document document = newDocumentBuilder().parse(pom.toFile());
-            Element project = document.getDocumentElement();
-            if (!"project".equals(localName(project))) {
-                problems.add(new Problem(pomPath, "Root element is not <project>"));
-                return;
-            }
-
-            Element parent = child(project, "parent");
-            String groupId = firstNonNull(text(project, "groupId"), parent == null ? null : text(parent, "groupId"));
-            String artifactId = text(project, "artifactId");
-            String version = firstNonNull(text(project, "version"), parent == null ? null : text(parent, "version"));
-
-            List<String> missing = new ArrayList<>();
-            if (groupId == null) {
-                missing.add("groupId");
-            }
-            if (artifactId == null) {
-                missing.add("artifactId");
-            }
-            if (version == null) {
-                missing.add("version");
-            }
-            if (!missing.isEmpty()) {
-                problems.add(new Problem(pomPath, "pom.xml is missing " + String.join(", ", missing)));
-                return;
-            }
-
+            PomReader.Coordinates coordinates = PomReader.read(pom);
             services.add(new ServiceInfo(
-                    serviceName(relative), displayPath(relative), groupId, artifactId, version));
-        } catch (SAXException e) {
-            problems.add(new Problem(pomPath, "Invalid pom.xml: " + message(e)));
-        } catch (IOException e) {
-            problems.add(new Problem(pomPath, "Could not read pom.xml: " + message(e)));
-        } catch (ParserConfigurationException e) {
-            problems.add(new Problem(pomPath, "Could not configure the XML parser: " + message(e)));
+                    serviceName(relative),
+                    displayPath(relative),
+                    coordinates.groupId(),
+                    coordinates.artifactId(),
+                    coordinates.version()));
+        } catch (PomReader.PomException e) {
+            problems.add(new Problem(pomPath, e.getMessage()));
         }
-    }
-
-    /** Builds a namespace-aware XML parser that rejects doctypes, so a pom cannot load external entities. */
-    private static DocumentBuilder newDocumentBuilder() throws ParserConfigurationException {
-        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-        factory.setNamespaceAware(true);
-        factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
-        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-
-        DocumentBuilder builder = factory.newDocumentBuilder();
-        builder.setErrorHandler(new ErrorHandler() {
-            @Override
-            public void warning(SAXParseException exception) {
-                // Warnings do not make a pom unreadable.
-            }
-
-            @Override
-            public void error(SAXParseException exception) throws SAXException {
-                throw exception;
-            }
-
-            @Override
-            public void fatalError(SAXParseException exception) throws SAXException {
-                throw exception;
-            }
-        });
-        return builder;
-    }
-
-    private static Element child(Element parent, String name) {
-        for (Node node = parent.getFirstChild(); node != null; node = node.getNextSibling()) {
-            if (node instanceof Element element && name.equals(localName(element))) {
-                return element;
-            }
-        }
-        return null;
-    }
-
-    /** Returns the trimmed text of a direct child element, or null when it is missing or blank. */
-    private static String text(Element parent, String name) {
-        Element element = child(parent, name);
-        if (element == null) {
-            return null;
-        }
-        String value = element.getTextContent();
-        if (value == null) {
-            return null;
-        }
-        String trimmed = value.trim();
-        return trimmed.isEmpty() ? null : trimmed;
-    }
-
-    private static String localName(Element element) {
-        String local = element.getLocalName();
-        return local != null ? local : element.getNodeName();
-    }
-
-    private static String firstNonNull(String first, String second) {
-        return first != null ? first : second;
     }
 
     private String serviceName(Path relative) {
