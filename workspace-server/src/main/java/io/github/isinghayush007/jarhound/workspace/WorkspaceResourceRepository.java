@@ -37,11 +37,12 @@ import java.util.Map;
 final class WorkspaceResourceRepository implements McpSyncResourceRepository {
 
     static final long LIST_TTL_MS = 300_000;
+    static final long CONTENT_TTL_MS = 600_000;
 
     private static final String PREFIX = "repo://";
-    private static final String SERVICES_URI = "repo://services";
-    private static final String POM_SUFFIX = "/pom.xml";
-    private static final String DEPS_SUFFIX = "/dependencies";
+    static final String SERVICES_URI = "repo://services";
+    static final String POM_SUFFIX = "/pom.xml";
+    static final String DEPS_SUFFIX = "/dependencies";
     private static final String POM_TEMPLATE = "repo://{service}/pom.xml";
     private static final String DEPS_TEMPLATE = "repo://{service}/dependencies";
     private static final String JSON_MIME = "application/json";
@@ -72,7 +73,11 @@ final class WorkspaceResourceRepository implements McpSyncResourceRepository {
         if (cursor != null) {
             throw McpException.invalidParams("Unknown cursor: " + cursor);
         }
-        ScanResult scan = scanOrFail();
+        return new ResourcesPage(resources(scanOrFail()), null, LIST_TTL_MS, CacheScope.PRIVATE);
+    }
+
+    /** The resources listed for a scan: the services list and each service's pom.xml. */
+    static List<Resource> resources(ScanResult scan) {
         List<Resource> resources = new ArrayList<>();
         resources.add(Resource.builder(SERVICES_URI, "services")
                 .description("The Maven services in the workspace folder as JSON, the same content as list_services.")
@@ -84,7 +89,7 @@ final class WorkspaceResourceRepository implements McpSyncResourceRepository {
                 .description("The raw pom.xml of service " + service.name() + ".")
                 .mimeType(XML_MIME)
                 .build()));
-        return new ResourcesPage(resources, null, LIST_TTL_MS, CacheScope.PRIVATE);
+        return List.copyOf(resources);
     }
 
     @Override
@@ -129,6 +134,11 @@ final class WorkspaceResourceRepository implements McpSyncResourceRepository {
     }
 
     @Override
+    public boolean supportsSubscribe() {
+        return true;
+    }
+
+    @Override
     public boolean supportsCompletion() {
         return true;
     }
@@ -152,9 +162,10 @@ final class WorkspaceResourceRepository implements McpSyncResourceRepository {
                 mimeType = JSON_MIME;
             }
         }
+        long ttlMs = parsed.kind() == Kind.SERVICES ? LIST_TTL_MS : CONTENT_TTL_MS;
         return ReadResourceResult.builder(List.<ResourceContents>of(
                         TextResourceContents.builder(uri, text).mimeType(mimeType).build()))
-                .ttlMs(0)
+                .ttlMs(ttlMs)
                 .cacheScope(CacheScope.PRIVATE)
                 .build();
     }
@@ -210,7 +221,7 @@ final class WorkspaceResourceRepository implements McpSyncResourceRepository {
     }
 
     /** Splits a resource URI into the services list or a service and the kind of its content, decoding the service once. */
-    private static Parsed parse(String uri) {
+    static Parsed parse(String uri) {
         if (SERVICES_URI.equals(uri)) {
             return new Parsed(null, Kind.SERVICES);
         }
@@ -283,12 +294,12 @@ final class WorkspaceResourceRepository implements McpSyncResourceRepository {
         return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
-    private enum Kind {
+    enum Kind {
         SERVICES,
         POM,
         DEPENDENCIES
     }
 
-    private record Parsed(String service, Kind kind) {
+    record Parsed(String service, Kind kind) {
     }
 }

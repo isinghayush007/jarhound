@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -225,6 +226,37 @@ class McpClientTest {
                 assertThat(capabilities.size()).isZero();
             }
         }
+    }
+
+    @Test
+    void listenAsksForAllListChangesAndTheGivenUris() {
+        List<JsonNode> sent = new CopyOnWriteArrayList<>();
+        McpClient client = new McpClient(new RequestSender() {
+            @Override
+            public JsonNode send(JsonNode request) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public CompletableFuture<JsonNode> sendAsync(JsonNode request) {
+                sent.add(request.deepCopy());
+                return CompletableFuture.completedFuture(JSON.createObjectNode());
+            }
+        });
+
+        client.listen(List.of("repo://orders/pom.xml", "repo://services")).join();
+
+        assertThat(sent).hasSize(1);
+        JsonNode request = sent.get(0);
+        assertThat(request.path("method").asString()).isEqualTo("subscriptions/listen");
+        assertThat(request.path("params").path("_meta").path("io.modelcontextprotocol/protocolVersion").asString())
+                .isEqualTo("2026-07-28");
+        JsonNode notifications = request.path("params").path("notifications");
+        assertThat(notifications.path("toolsListChanged").asBoolean()).isTrue();
+        assertThat(notifications.path("promptsListChanged").asBoolean()).isTrue();
+        assertThat(notifications.path("resourcesListChanged").asBoolean()).isTrue();
+        assertThat(notifications.path("resourceSubscriptions").values().stream().map(JsonNode::asString))
+                .containsExactly("repo://orders/pom.xml", "repo://services");
     }
 
     @Test
