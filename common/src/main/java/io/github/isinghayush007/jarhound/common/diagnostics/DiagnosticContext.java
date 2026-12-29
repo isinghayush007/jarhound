@@ -92,6 +92,10 @@ public final class DiagnosticContext {
         long totalLatency = Math.max(0, now - startMillis);
         long downstreamLatency = downstreamLatency(now);
         Status current = status.get();
+        if (current == Status.SUCCESS
+                && calls.stream().anyMatch(call -> call.error() != null)) {
+            current = Status.PARTIAL;
+        }
         snapshot.put("status", current.text);
         if (current == Status.FAILURE && error.get() != null) {
             snapshot.put("error", error.get());

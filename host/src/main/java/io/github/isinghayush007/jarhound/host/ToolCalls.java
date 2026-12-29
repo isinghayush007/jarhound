@@ -16,6 +16,7 @@ import io.modelcontextprotocol.modern.client.McpTimeoutException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -30,6 +31,7 @@ import tools.jackson.databind.node.ObjectNode;
 /** Finds, checks, runs and turns MCP tool calls into messages for the LLM. */
 final class ToolCalls {
 
+    static final int TOOL_RESULT_LIMIT = 50_000;
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final JsonSchemaValidator VALIDATOR = McpJsonDefaults.getSchemaValidator();
     private static final int TERMINAL_LINE_LIMIT = 120;
@@ -99,7 +101,7 @@ final class ToolCalls {
                     Thread.currentThread().interrupt();
                     throw new LlmException("Interrupted while running tools.");
                 } catch (ExecutionException e) {
-                    results.add(new ToolResult(
+                    results.add(toolResult(
                             calls.get(i).id(), "Error: tool call failed: " + failureReason(e), true));
                 }
             }
@@ -113,32 +115,49 @@ final class ToolCalls {
             String message = servers.isNotAllowed(call.name())
                     ? "Error: tool \"" + call.name() + "\" is not allowed."
                     : "Error: unknown tool \"" + call.name() + "\".";
-            return new ToolResult(call.id(), message, true);
+            return toolResult(call.id(), message, true);
         }
         Map<String, Object> arguments;
         try {
             arguments = parseArguments(call.arguments());
         } catch (IllegalArgumentException e) {
-            return new ToolResult(call.id(), "Error: " + e.getMessage(), true);
+            return toolResult(call.id(), "Error: " + e.getMessage(), true);
         }
         String validationError = validate(tool.definition(), arguments);
         if (validationError != null) {
-            return new ToolResult(call.id(), "Error: " + validationError, true);
+            return toolResult(call.id(), "Error: " + validationError, true);
         }
         try {
             CallToolResult result =
                     servers.callTool(tool.server(), tool.definition().name(), arguments, diagnostics);
             if (Boolean.TRUE.equals(result.isError())) {
                 String text = contentText(result);
-                return new ToolResult(call.id(), text.isEmpty() ? "Error: tool returned an error." : text, true);
+                return toolResult(call.id(), text.isEmpty() ? "Error: tool returned an error." : text, true);
             }
-            return new ToolResult(call.id(), successText(result), false);
+            return toolResult(call.id(), successText(result), false);
         } catch (Exception e) {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
-            return new ToolResult(call.id(), "Error: " + failureReason(e), true);
+            return toolResult(call.id(), "Error: " + failureReason(e), true);
         }
+    }
+
+    private static ToolResult toolResult(String id, String content, boolean error) {
+        return new ToolResult(id, limitText(content), error);
+    }
+
+    private static String limitText(String text) {
+        if (text == null || text.length() <= TOOL_RESULT_LIMIT) {
+            return text;
+        }
+        int end = TOOL_RESULT_LIMIT;
+        if (end > 0 && Character.isHighSurrogate(text.charAt(end - 1))) {
+            end--;
+        }
+        int omitted = text.length() - end;
+        return text.substring(0, end)
+                + "\n[cut: " + String.format(Locale.ROOT, "%,d", omitted) + " more characters left out]";
     }
 
     private static Map<String, Object> parseArguments(String arguments) {
