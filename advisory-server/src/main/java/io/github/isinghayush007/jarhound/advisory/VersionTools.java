@@ -188,15 +188,16 @@ final class VersionTools {
                 safeOtherLines.add(otherLineCandidates.get(index));
             }
         }
+        String recordedNote = queries.stream()
+                .anyMatch(queried -> recorded.affecting(packageName, queried).stream()
+                        .anyMatch(advisory -> !advisory.isWithdrawn()))
+                ? " A recorded demo advisory was included in this check, not a real vulnerability."
+                : "";
         String newestSafe = safeAbove.isEmpty() ? null : safeAbove.get(safeAbove.size() - 1);
         if (askedSafe) {
             return new SafeVersionReport(packageName, version, SafeStatus.already_safe, null, null, newestSafe,
-                    "Version " + version + " has no known vulnerability.");
+                    "Version " + version + " has no known vulnerability." + recordedNote);
         }
-        String recordedNote = recorded.affecting(packageName, version).stream()
-                .anyMatch(advisory -> !advisory.isWithdrawn())
-                ? " A recorded demo advisory is among them, not a real vulnerability."
-                : "";
         if (safeAbove.isEmpty()) {
             String reason = "No stable version above " + version + " in the same line of builds is known to be safe.";
             if (!safeOtherLines.isEmpty()) {

@@ -37,6 +37,7 @@ final class RecordedAdvisories {
 
     private volatile List<Recorded> entries = List.of();
     private volatile byte[] lastSeen;
+    private volatile String lastReadError;
     private volatile boolean running = true;
     private Thread watcher;
 
@@ -98,13 +99,20 @@ final class RecordedAdvisories {
             logger.info("Recorded advisory file {} does not exist yet; waiting for it.", file);
             return;
         }
+        byte[] bytes;
         try {
-            byte[] bytes = Files.readAllBytes(file);
+            bytes = Files.readAllBytes(file);
             lastSeen = bytes;
+        } catch (IOException e) {
+            lastReadError = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            logger.warn("Could not read the recorded advisory file {}: {}", file, lastReadError);
+            return;
+        }
+        try {
             entries = parse(bytes);
             logger.info("Loaded {} recorded advisories from {}.", entries.size(), file);
-        } catch (IOException | RuntimeException e) {
-            logger.warn("Recorded advisory file {} is not readable or not valid JSON yet; starting with none.", file);
+        } catch (RuntimeException e) {
+            logger.warn("Recorded advisory file {} is not valid JSON yet; starting with none.", file);
         }
     }
 
@@ -144,8 +152,13 @@ final class RecordedAdvisories {
         byte[] bytes;
         try {
             bytes = Files.readAllBytes(file);
+            lastReadError = null;
         } catch (IOException e) {
-            logger.warn("Could not read the recorded advisory file {}: {}", file, e.getMessage());
+            String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            if (!message.equals(lastReadError)) {
+                lastReadError = message;
+                logger.warn("Could not read the recorded advisory file {}: {}", file, message);
+            }
             return;
         }
         if (lastSeen != null && Arrays.equals(bytes, lastSeen)) {

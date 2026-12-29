@@ -91,9 +91,11 @@ class AdvisorySubscriptionTest {
     @BeforeEach
     void reset() throws IOException {
         SOURCE.reset();
-        Logger logger = (Logger) LoggerFactory.getLogger(DiagnosticLogger.class);
-        if (!logger.isAttached(LOGS)) {
-            logger.addAppender(LOGS);
+        for (Class<?> logged : List.of(DiagnosticLogger.class, RecordedAdvisories.class)) {
+            Logger logger = (Logger) LoggerFactory.getLogger(logged);
+            if (!logger.isAttached(LOGS)) {
+                logger.addAppender(LOGS);
+            }
         }
         LOGS.list.clear();
         writeRecorded("{\"vulns\":[]}");
@@ -111,6 +113,46 @@ class AdvisorySubscriptionTest {
     @AfterAll
     static void stopSource() {
         SOURCE.stop();
+    }
+
+    @Test
+    void findSafeVersionMentionsRecordedAdvisoryWhenItAffectsAnotherVersion() {
+        String packageName = "org.example:demo";
+        stubPackageList(packageName, "1.1.0", "1.2.0");
+        stubQueryBatch(queryBatchResponse("{}", "{}"));
+        writeRecorded(recordedFile(recordedAdvisory("JARHOUND-DEMO-0002", packageName, "1.2.0", "1.3.0")));
+        awaitUntil(() -> recorded.byId("JARHOUND-DEMO-0002").isPresent());
+
+        CallToolResult result = client().tool("find_safe_version")
+                .arguments(Map.of("package", packageName, "version", "1.1.0"))
+                .call();
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> content = (Map<String, Object>) result.structuredContent();
+        assertThat(content.get("status")).isEqualTo("already_safe");
+        assertThat(content.get("newestSafeVersion")).isNull();
+        assertThat((String) content.get("reason")).contains("recorded demo advisory");
+    }
+
+    @Test
+    void unreadableRecordedPathIsWarnedOnce() throws Exception {
+        Files.deleteIfExists(RECORDED_FILE);
+        Files.createDirectory(RECORDED_FILE);
+        try {
+            String loggerName = RecordedAdvisories.class.getName();
+            awaitUntil(() -> LOGS.list.stream()
+                    .anyMatch(event -> loggerName.equals(event.getLoggerName())
+                            && event.getFormattedMessage().contains("Could not read the recorded advisory file")));
+            Thread.sleep(500);
+            assertThat(LOGS.list.stream()
+                            .filter(event -> loggerName.equals(event.getLoggerName())
+                                    && event.getFormattedMessage().contains("Could not read the recorded advisory file"))
+                            .count())
+                    .isEqualTo(1);
+        } finally {
+            Files.deleteIfExists(RECORDED_FILE);
+            writeRecorded("{\"vulns\":[]}");
+        }
     }
 
     @Test
@@ -293,6 +335,31 @@ class AdvisorySubscriptionTest {
                 HttpRequest.request().withMethod("POST").withPath("/v1/querybatch"));
         assertThat(requests).isNotEmpty();
         assertThat(requests[0].getBodyAsString()).contains("org.example:demo").doesNotContain("bad");
+    }
+
+    @Test
+    void replacingLastListenerDuringReloadDoesNotNotifyTheNewOne() throws Exception {
+        String uri = "vulns://org.example/demo/1.0";
+        stubQueryBatch(queryBatchResponse(batchRef("GHSA-race-0001", "2026-01-01T00:00:00Z")));
+        stubQuery(advisory("GHSA-race-0001", "org.example:demo", "0", "1.1"));
+        stubDeps("org.example:demo", "1.0", 200, "{}");
+        Subscription first = open(uri);
+        awaitSubscribed(first);
+        awaitRecheck(1);
+
+        restubQueryBatch(queryBatchResponse(batchRef("GHSA-race-0002", "2026-01-02T00:00:00Z")));
+        HttpRequest queryRequest = HttpRequest.request().withMethod("POST").withPath("/v1/query");
+        SOURCE.clear(queryRequest);
+        SOURCE.when(queryRequest)
+                .respond(jsonResponse(advisory("GHSA-race-0002", "org.example:demo", "0", "1.1"))
+                        .withDelay(Delay.milliseconds(800)));
+        stubDeps("org.example:demo", "1.0", 200, "{}");
+        awaitUntil(() -> SOURCE.retrieveRecordedRequests(queryRequest).length > 0);
+        first.close();
+        awaitUntil(() -> monitor.activeStreams() == 0);
+        Subscription second = open(uri);
+        awaitSubscribed(second);
+        assertNoNotice(second, 1_000);
     }
 
     @Test
@@ -632,6 +699,28 @@ class AdvisorySubscriptionTest {
                 .respond(HttpResponse.response(body)
                         .withStatusCode(status)
                         .withContentType(MediaType.APPLICATION_JSON));
+    }
+
+    private void stubPackageList(String packageName, String... versions) {
+        StringBuilder body = new StringBuilder("{\"packageKey\":{\"system\":\"MAVEN\",\"name\":\"")
+                .append(packageName)
+                .append("\"},\"versions\":[");
+        for (int index = 0; index < versions.length; index++) {
+            if (index > 0) {
+                body.append(',');
+            }
+            body.append("{\"versionKey\":{\"system\":\"MAVEN\",\"name\":\"")
+                    .append(packageName)
+                    .append("\",\"version\":\"")
+                    .append(versions[index])
+                    .append("\"},\"publishedAt\":\"2025-01-01T00:00:00Z\"}");
+        }
+        body.append("]}");
+        HttpRequest request = HttpRequest.request()
+                .withMethod("GET")
+                .withPath("/v3/systems/maven/packages/" + encode(packageName));
+        SOURCE.clear(request);
+        SOURCE.when(request).respond(jsonResponse(body.toString()));
     }
 
     private static String depsPath(String packageName, String version) {

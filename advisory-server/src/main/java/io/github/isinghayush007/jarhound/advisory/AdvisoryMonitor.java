@@ -52,6 +52,7 @@ final class AdvisoryMonitor {
     private final Map<Object, List<String>> pending = new WeakHashMap<>();
     private final Map<Long, Stream> streams = new HashMap<>();
     private final Map<String, Set<Long>> listeners = new HashMap<>();
+    private final Map<String, Long> activations = new HashMap<>();
     private final Map<String, List<OsvClient.AdvisoryRef>> fingerprints = new HashMap<>();
     private final Map<String, VulnerabilityLookup.VulnerabilityReport> kept = new HashMap<>();
     private final AtomicLong nextStreamId = new AtomicLong();
@@ -145,6 +146,7 @@ final class AdvisoryMonitor {
                 Set<Long> ids = listeners.computeIfAbsent(uri, key -> new HashSet<>());
                 if (ids.isEmpty()) {
                     newlyActive.add(uri);
+                    activations.put(uri, id);
                 }
                 ids.add(id);
             }
@@ -169,6 +171,7 @@ final class AdvisoryMonitor {
                 ids.remove(stream.id());
                 if (ids.isEmpty()) {
                     listeners.remove(uri);
+                    activations.remove(uri);
                     fingerprints.remove(uri);
                     kept.remove(uri);
                 }
@@ -259,7 +262,8 @@ final class AdvisoryMonitor {
         List<ActiveUri> active;
         synchronized (lock) {
             active = listeners.keySet().stream()
-                    .map(uri -> new ActiveUri(uri, VulnsUri.find(uri).orElse(null)))
+                    .map(uri -> new ActiveUri(
+                            uri, VulnsUri.find(uri).orElse(null), activations.getOrDefault(uri, -1L)))
                     .filter(entry -> entry.coordinates() != null)
                     .sorted(Comparator.comparing(ActiveUri::uri))
                     .toList();
@@ -292,7 +296,7 @@ final class AdvisoryMonitor {
                 List<OsvClient.AdvisoryRef> current = results.get(index);
                 List<OsvClient.AdvisoryRef> previous;
                 synchronized (lock) {
-                    if (!isActive(entry.uri())) {
+                    if (!isCurrent(entry)) {
                         continue;
                     }
                     previous = fingerprints.get(entry.uri());
@@ -309,7 +313,7 @@ final class AdvisoryMonitor {
                             entry.coordinates().packageName(), entry.coordinates().version(), diagnostics);
                     boolean notify;
                     synchronized (lock) {
-                        if (!isActive(entry.uri())) {
+                        if (!isCurrent(entry)) {
                             continue;
                         }
                         VulnerabilityLookup.VulnerabilityReport old = kept.get(entry.uri());
@@ -332,11 +336,12 @@ final class AdvisoryMonitor {
         diagnosticsLogger.log(diagnostics);
     }
 
-    private boolean isActive(String uri) {
-        return listeners.containsKey(uri);
+    private boolean isCurrent(ActiveUri entry) {
+        return listeners.containsKey(entry.uri())
+                && activations.getOrDefault(entry.uri(), -1L) == entry.activation();
     }
 
-    private record ActiveUri(String uri, VulnsUri.Coordinates coordinates) {
+    private record ActiveUri(String uri, VulnsUri.Coordinates coordinates, long activation) {
     }
 
     private record Stream(long id, List<String> uris, long startedMillis) {
