@@ -36,3 +36,9 @@ No user identifiers are present.
   `org.springframework:spring-core`: `5.3.17` and every higher stable version in the default line through `7.1.1`
 - `log4j-1.2.17-batch-osv.json`: `POST https://api.osv.dev/v1/querybatch` with 1 query for
   `log4j:log4j`: `1.2.17`
+- `advisory-GHSA-jfh8-c2jp-5v3q.json`: `GET https://api.osv.dev/v1/vulns/GHSA-jfh8-c2jp-5v3q`
+- `advisory-GHSA-226h-qrg4-8236.json`: `GET https://api.osv.dev/v1/vulns/GHSA-226h-qrg4-8236`
+  (a Maven advisory with a last-affected range and no fixed version)
+- `advisory-GHSA-22c5-cpvr-cfvq.json`: `GET https://api.osv.dev/v1/vulns/GHSA-22c5-cpvr-cfvq` (withdrawn)
+- `advisory-CVE-2021-44228.json`: `GET https://api.osv.dev/v1/vulns/CVE-2021-44228`
+  (a different 61 KB record with no Maven package)

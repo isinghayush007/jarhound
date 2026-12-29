@@ -233,11 +233,10 @@ class ReplayServer:
 
 
 def advisory_environment(replay_url):
-    """The advisory server's three source addresses, all pointing at the replay server."""
+    """The advisory server's two source base addresses, both pointing at the replay server."""
     return {
-        "JARHOUND_ADVISORY_OSV_URL": f"{replay_url}/v1/query",
-        "JARHOUND_ADVISORY_OSV_BATCH_URL": f"{replay_url}/v1/querybatch",
-        "JARHOUND_ADVISORY_DEPS_DEV_URL": f"{replay_url}/v3/systems/maven/packages",
+        "JARHOUND_ADVISORY_OSV_URL": replay_url,
+        "JARHOUND_ADVISORY_DEPS_DEV_URL": replay_url,
     }
 
 
