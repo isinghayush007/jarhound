@@ -14,9 +14,15 @@ jarhound:
         - -jar
         - workspace-server/target/workspace-server.jar
         - ${JARHOUND_WORKSPACE:samples}
+        - config/workspace
       read-only-tools:
         - list_services
         - list_dependencies
+      approval-tools:
+        - apply_upgrade
+        - check_build
+      tool-timeouts:
+        check_build: 660000
     advisory:
       url: ${JARHOUND_ADVISORY_URL:http://127.0.0.1:8090/mcp}
       read-only-tools:

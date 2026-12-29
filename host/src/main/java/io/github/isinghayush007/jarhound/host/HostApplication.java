@@ -94,7 +94,12 @@ public class HostApplication {
                     client,
                     config.llm().model(),
                     tools,
-                    Conversation.systemPrompt(servers.instructions(), servers.serverCount()),
+                    Conversation.systemPrompt(
+                            servers.instructions(),
+                            servers.serverCount(),
+                            servers.tools().stream()
+                                    .map(ServerConnections.ExposedTool::qualifiedName)
+                                    .toList()),
                     config.maxRounds(),
                     config.maxTokensPerQuestion());
             ServerCatalog catalog = new ServerCatalog(servers);

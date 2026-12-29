@@ -2,6 +2,7 @@ package io.github.isinghayush007.jarhound.host;
 
 import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticContext;
 import io.github.isinghayush007.jarhound.common.diagnostics.DownstreamCall;
+import io.github.isinghayush007.jarhound.host.RecordingTransport.RoundRecorder;
 import io.modelcontextprotocol.modern.McpSchema.CallToolResult;
 import io.modelcontextprotocol.modern.McpSchema.DiscoverResult;
 import io.modelcontextprotocol.modern.McpSchema.GetPromptResult;
@@ -10,6 +11,7 @@ import io.modelcontextprotocol.modern.McpSchema.ListPromptsResult;
 import io.modelcontextprotocol.modern.McpSchema.ListResourceTemplatesResult;
 import io.modelcontextprotocol.modern.McpSchema.ListResourcesResult;
 import io.modelcontextprotocol.modern.McpSchema.ListToolsResult;
+import io.modelcontextprotocol.modern.McpSchema.ProgressParams;
 import io.modelcontextprotocol.modern.McpSchema.ReadResourceResult;
 import io.modelcontextprotocol.modern.McpSchema.ServerCapabilities;
 import io.modelcontextprotocol.modern.McpSchema.Tool;
@@ -30,6 +32,8 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -46,7 +50,7 @@ final class ServerConnections implements AutoCloseable {
     private static final String CLIENT_NAME = "jarhound-host";
     private static final String CLIENT_VERSION = "0.1.0-SNAPSHOT";
 
-    record ExposedTool(String qualifiedName, String server, Tool definition) {
+    record ExposedTool(String qualifiedName, String server, Tool definition, boolean approval) {
     }
 
     record ServerInstructions(String server, String text) {
@@ -64,9 +68,16 @@ final class ServerConnections implements AutoCloseable {
             RecordingTransport recording,
             List<Tool> tools,
             List<String> readOnlyTools,
+            List<String> approvalTools,
+            Map<String, Long> toolTimeouts,
             String instructions,
             long toolTimeoutMs,
             ServerCapabilities capabilities) {
+
+        long timeoutFor(String toolName) {
+            Long override = toolTimeouts.get(toolName);
+            return override != null && override > 0 ? override : toolTimeoutMs;
+        }
     }
 
     private final Object lock = new Object();
@@ -77,6 +88,8 @@ final class ServerConnections implements AutoCloseable {
     private List<ExposedTool> tools = List.of();
     private Set<String> notAllowedTools = Set.of();
     private List<ServerInstructions> instructions = List.of();
+    private Terminal terminal;
+    private Form form;
 
     ServerConnections() {
         this(DEFAULT_STARTUP_TIMEOUT_MS);
@@ -88,11 +101,13 @@ final class ServerConnections implements AutoCloseable {
 
     /**
      * Opens every configured server at the same time and keeps the configuration order for tools
-     * and instructions, whatever answers first. Only the tools named in a server's read-only-tools
-     * list are exposed. A server with a bad name or configuration, or one that fails to answer,
-     * gets one line on stderr and is skipped.
+     * and instructions, whatever answers first. A tool is exposed only when it is in its server's
+     * read-only-tools or approval-tools list; one in both needs approval. A server with a bad name
+     * or configuration, or one that fails to answer, gets one line on stderr and is skipped.
      */
     void connect(HostConfig config, Terminal terminal, DiagnosticContext startup) {
+        this.terminal = terminal;
+        this.form = new Form(terminal);
         Map<String, HostConfig.Server> servers = config.servers() == null ? Map.of() : config.servers();
         String apiKey = config.llm() == null ? null : config.llm().apiKey();
         List<Future<Optional<Connection>>> futures;
@@ -129,11 +144,13 @@ final class ServerConnections implements AutoCloseable {
                     blockedTools.add(qualified);
                     continue;
                 }
-                if (!connection.readOnlyTools().contains(tool.name())) {
+                boolean approval = connection.approvalTools().contains(tool.name());
+                boolean readOnly = connection.readOnlyTools().contains(tool.name());
+                if (!approval && !readOnly) {
                     blockedTools.add(qualified);
                     continue;
                 }
-                exposedTools.add(new ExposedTool(qualified, name, tool));
+                exposedTools.add(new ExposedTool(qualified, name, tool, approval));
             }
         }
         connections = List.copyOf(openedConnections);
@@ -167,29 +184,59 @@ final class ServerConnections implements AutoCloseable {
                 .toList();
     }
 
-    /** Runs one read-only tool on its server, recording the exchange under the question's diagnostics. */
+    /** Runs one tool on its server, recording each round under the question's diagnostics. */
     CallToolResult callTool(
             String serverName, String toolName, Map<String, Object> arguments, DiagnosticContext diagnostics) {
         Connection connection = connection(serverName);
-        try (DownstreamCall call = diagnostics.downstreamCall(serverName)) {
-            try {
-                Duration timeout = Duration.ofMillis(connection.toolTimeoutMs());
-                CallToolResult result = connection
-                        .recording()
-                        .withCall(call, () -> connection.client()
-                                .tool(toolName)
-                                .arguments(arguments)
-                                .roundTimeout(timeout)
-                                .callTimeout(timeout)
-                                .call());
-                if (Boolean.TRUE.equals(result.isError())) {
-                    call.fail("Tool returned an error result");
+        RoundRecorder recorder = new RoundRecorder(diagnostics, serverName);
+        try {
+            CallToolResult result = connection.recording().withRecorder(recorder, () -> {
+                AtomicBoolean running = new AtomicBoolean(true);
+                AtomicLong lastProgress = new AtomicLong();
+                try {
+                    return connection.client()
+                            .tool(toolName)
+                            .arguments(arguments)
+                            .roundTimeout(Duration.ofMillis(connection.timeoutFor(toolName)))
+                            .formElicitation(request -> form.ask(serverName, request, diagnostics))
+                            .progress(progress -> printProgress(
+                                    serverName, toolName, progress, running, lastProgress))
+                            .call();
+                } finally {
+                    running.set(false);
                 }
-                return result;
-            } catch (RuntimeException e) {
-                call.fail(e);
-                throw e;
+            });
+            if (Boolean.TRUE.equals(result.isError())) {
+                recorder.failLast("Tool returned an error result");
             }
+            return result;
+        } catch (RuntimeException e) {
+            recorder.failLast(e);
+            throw e;
+        }
+    }
+
+    // Prints progress at most once a second and never after the call has ended.
+    private void printProgress(
+            String serverName, String toolName, ProgressParams progress, AtomicBoolean running, AtomicLong lastPrint) {
+        if (!running.get() || progress == null) {
+            return;
+        }
+        String message = progress.message();
+        if (message == null || message.isBlank()) {
+            return;
+        }
+        String cleaned = Terminal.visible(Terminal.withoutControl(message).replaceAll("\\s+", " ").trim());
+        if (cleaned.isEmpty()) {
+            return;
+        }
+        long now = System.nanoTime();
+        long previous = lastPrint.get();
+        if (previous != 0 && now - previous < 1_000_000_000L) {
+            return;
+        }
+        if (lastPrint.compareAndSet(previous, now)) {
+            terminal.status(serverName + ": " + toolName + ": " + cleaned);
         }
     }
 
@@ -200,7 +247,6 @@ final class ServerConnections implements AutoCloseable {
                 .prompts()
                 .cursor(cursor)
                 .roundTimeout(timeout)
-                .callTimeout(timeout)
                 .list());
     }
 
@@ -211,7 +257,6 @@ final class ServerConnections implements AutoCloseable {
                 .resources()
                 .cursor(cursor)
                 .roundTimeout(timeout)
-                .callTimeout(timeout)
                 .list());
     }
 
@@ -222,7 +267,6 @@ final class ServerConnections implements AutoCloseable {
                 .resourceTemplates()
                 .cursor(cursor)
                 .roundTimeout(timeout)
-                .callTimeout(timeout)
                 .list());
     }
 
@@ -234,7 +278,7 @@ final class ServerConnections implements AutoCloseable {
                 .prompt(name)
                 .arguments(arguments)
                 .roundTimeout(timeout)
-                .callTimeout(timeout)
+                .formElicitation(request -> form.ask(serverName, request, diagnostics))
                 .get());
     }
 
@@ -244,7 +288,7 @@ final class ServerConnections implements AutoCloseable {
         return recorded(connection, diagnostics, () -> connection.client()
                 .resource(uri)
                 .roundTimeout(timeout)
-                .callTimeout(timeout)
+                .formElicitation(request -> form.ask(serverName, request, diagnostics))
                 .read());
     }
 
@@ -256,13 +300,12 @@ final class ServerConnections implements AutoCloseable {
     }
 
     private static <T> T recorded(Connection connection, DiagnosticContext diagnostics, Supplier<T> work) {
-        try (DownstreamCall call = diagnostics.downstreamCall(connection.name())) {
-            try {
-                return connection.recording().withCall(call, work);
-            } catch (RuntimeException e) {
-                call.fail(e);
-                throw e;
-            }
+        RoundRecorder recorder = new RoundRecorder(diagnostics, connection.name());
+        try {
+            return connection.recording().withRecorder(recorder, work);
+        } catch (RuntimeException e) {
+            recorder.failLast(e);
+            throw e;
         }
     }
 
@@ -427,6 +470,8 @@ final class ServerConnections implements AutoCloseable {
                 recording,
                 listed.tools() == null ? List.of() : listed.tools(),
                 server.readOnlyTools() == null ? List.of() : server.readOnlyTools(),
+                server.approvalTools() == null ? List.of() : server.approvalTools(),
+                server.toolTimeouts() == null ? Map.of() : Map.copyOf(server.toolTimeouts()),
                 discovered.instructions(),
                 toolTimeoutMs,
                 discovered.capabilities());
@@ -438,7 +483,6 @@ final class ServerConnections implements AutoCloseable {
         return McpClient.sync(recording)
                 .clientInfo(Implementation.builder(CLIENT_NAME, CLIENT_VERSION).build())
                 .roundTimeout(startupTimeout)
-                .callTimeout(startupTimeout)
                 .transportContextProvider(recording::transportContext)
                 .build();
     }
@@ -461,13 +505,12 @@ final class ServerConnections implements AutoCloseable {
 
     private static <T> T tracked(
             RecordingTransport recording, DiagnosticContext diagnostics, String serverName, Supplier<T> work) {
-        try (DownstreamCall call = diagnostics.downstreamCall(serverName)) {
-            try {
-                return recording.withCall(call, work);
-            } catch (RuntimeException e) {
-                call.fail(e);
-                throw e;
-            }
+        RoundRecorder recorder = new RoundRecorder(diagnostics, serverName);
+        try {
+            return recording.withRecorder(recorder, work);
+        } catch (RuntimeException e) {
+            recorder.failLast(e);
+            throw e;
         }
     }
 

@@ -38,8 +38,8 @@ class ServerConnectionsTest {
                         "Fast instructions.")) {
             slow.delayEveryRequest(1500);
             Map<String, HostConfig.Server> servers = new LinkedHashMap<>();
-            servers.put("slow", new HostConfig.Server(null, slow.url(), List.of("echo")));
-            servers.put("fast", new HostConfig.Server(null, fast.url(), List.of("echo")));
+            servers.put("slow", new HostConfig.Server(null, slow.url(), List.of("echo"), List.of(), Map.of()));
+            servers.put("fast", new HostConfig.Server(null, fast.url(), List.of("echo"), List.of(), Map.of()));
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             ByteArrayOutputStream err = new ByteArrayOutputStream();
             DiagnosticContext diagnostics = new DiagnosticContext();
@@ -82,8 +82,8 @@ class ServerConnectionsTest {
                         "Fast instructions.")) {
             silent.delayEveryRequest(60_000);
             Map<String, HostConfig.Server> servers = new LinkedHashMap<>();
-            servers.put("silent", new HostConfig.Server(null, silent.url(), List.of("echo")));
-            servers.put("fast", new HostConfig.Server(null, fast.url(), List.of("echo")));
+            servers.put("silent", new HostConfig.Server(null, silent.url(), List.of("echo"), List.of(), Map.of()));
+            servers.put("fast", new HostConfig.Server(null, fast.url(), List.of("echo"), List.of(), Map.of()));
             HostConfig config = new HostConfig(
                     new HostConfig.Llm("http://localhost:1", "", "model", 1000), servers, 120_000, 10, 200000);
             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -122,8 +122,8 @@ class ServerConnectionsTest {
         try (FakeHttpMcpServer server = new FakeHttpMcpServer(
                 List.of(FakeHttpMcpServer.Tool.noArgs("echo", "Echo", () -> "echo")), "Instructions.")) {
             Map<String, HostConfig.Server> servers = new LinkedHashMap<>();
-            servers.put("Bad_Name", new HostConfig.Server(null, server.url(), List.of("echo")));
-            servers.put("a".repeat(21), new HostConfig.Server(null, server.url(), List.of("echo")));
+            servers.put("Bad_Name", new HostConfig.Server(null, server.url(), List.of("echo"), List.of(), Map.of()));
+            servers.put("a".repeat(21), new HostConfig.Server(null, server.url(), List.of("echo"), List.of(), Map.of()));
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             ByteArrayOutputStream err = new ByteArrayOutputStream();
             DiagnosticContext diagnostics = new DiagnosticContext();
@@ -150,8 +150,8 @@ class ServerConnectionsTest {
         try (FakeHttpMcpServer server = new FakeHttpMcpServer(
                 List.of(FakeHttpMcpServer.Tool.noArgs("echo", "Echo", () -> "echo")), "Instructions.")) {
             Map<String, HostConfig.Server> servers = new LinkedHashMap<>();
-            servers.put("both", new HostConfig.Server(List.of("/no/such/server"), server.url(), List.of("echo")));
-            servers.put("neither", new HostConfig.Server(null, null, List.of("echo")));
+            servers.put("both", new HostConfig.Server(List.of("/no/such/server"), server.url(), List.of("echo"), List.of(), Map.of()));
+            servers.put("neither", new HostConfig.Server(null, null, List.of("echo"), List.of(), Map.of()));
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             ByteArrayOutputStream err = new ByteArrayOutputStream();
             DiagnosticContext diagnostics = new DiagnosticContext();

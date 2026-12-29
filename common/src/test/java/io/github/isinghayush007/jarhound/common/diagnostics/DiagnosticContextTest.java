@@ -236,6 +236,34 @@ class DiagnosticContextTest {
                 .doesNotContainKey("absent");
     }
 
+    @Test
+    void userWaitIsNeitherDownstreamNorServiceOverhead() {
+        DownstreamCall call = context.downstreamCall("search");
+        clock.advance(50);
+        call.close();
+
+        String result = context.userWait(() -> {
+            clock.advance(200);
+            return "done";
+        });
+        clock.advance(20);
+
+        assertThat(result).isEqualTo("done");
+        assertThat(context.snapshot())
+                .containsEntry("total-latency-ms", "270")
+                .containsEntry("downstream-latency-ms", "50")
+                .containsEntry("user-wait-ms", "200")
+                .containsEntry("service-overhead-ms", "20");
+    }
+
+    @Test
+    void incrementCountsValuesStartingFromMissingKey() {
+        context.increment("approvals");
+        context.increment("approvals");
+
+        assertThat(context.snapshot()).containsEntry("approvals", "2");
+    }
+
     private static final class MutableClock extends Clock {
         private long millis;
 

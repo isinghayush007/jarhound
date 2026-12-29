@@ -13,6 +13,7 @@ import io.modelcontextprotocol.modern.McpSchema.TextContent;
 import io.modelcontextprotocol.modern.McpSchema.Tool;
 import io.modelcontextprotocol.modern.client.McpTimeoutException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -41,14 +42,23 @@ final class ToolCalls {
     record ToolResult(String id, String content, boolean error) {
     }
 
+    private record Prepared(
+            ToolCall call, ServerConnections.ExposedTool tool, Map<String, Object> arguments, ToolResult error) {
+    }
+
+    private record Pending(int index, Future<ToolResult> future) {
+    }
+
     private final ServerConnections servers;
     private final Terminal terminal;
+    private final Approval approval;
     private final Map<String, ServerConnections.ExposedTool> tools = new LinkedHashMap<>();
     private final ArrayNode definitions;
 
     ToolCalls(ServerConnections servers, Terminal terminal) {
         this.servers = servers;
         this.terminal = terminal;
+        this.approval = new Approval(terminal);
         servers.tools().forEach(tool -> tools.put(tool.qualifiedName(), tool));
         this.definitions = buildDefinitions();
     }
@@ -82,53 +92,87 @@ final class ToolCalls {
         return result;
     }
 
-    /** Runs all calls of one message at the same time and returns their results in call order. */
+    /**
+     * Runs the read-only calls of one message in parallel, then calls that need approval one by one in
+     * the LLM's order, and returns all results in call order.
+     */
     List<ToolResult> runAll(List<ToolCall> calls, DiagnosticContext diagnostics) {
         calls.forEach(this::printCall);
         if (calls.isEmpty()) {
             return List.of();
         }
+        List<Prepared> prepared = calls.stream().map(this::prepare).toList();
+        ToolResult[] results = new ToolResult[calls.size()];
+        List<Integer> approvals = new ArrayList<>();
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            List<Future<ToolResult>> futures = calls.stream()
-                    .map(call -> executor.submit(() -> execute(call, diagnostics)))
-                    .toList();
-            List<ToolResult> results = new ArrayList<>(calls.size());
-            for (int i = 0; i < futures.size(); i++) {
+            List<Pending> pending = new ArrayList<>();
+            for (int i = 0; i < prepared.size(); i++) {
+                Prepared item = prepared.get(i);
+                if (item.error() != null) {
+                    results[i] = item.error();
+                } else if (item.tool().approval()) {
+                    approvals.add(i);
+                } else {
+                    int index = i;
+                    pending.add(new Pending(index, executor.submit(() -> execute(item, diagnostics))));
+                }
+            }
+            for (Pending job : pending) {
                 try {
-                    results.add(futures.get(i).get());
+                    results[job.index()] = job.future().get();
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     throw new LlmException("Interrupted while running tools.");
                 } catch (ExecutionException e) {
-                    results.add(toolResult(
-                            calls.get(i).id(), "Error: tool call failed: " + failureReason(e), true));
+                    results[job.index()] = toolResult(
+                            calls.get(job.index()).id(), "Error: tool call failed: " + failureReason(e), true);
                 }
             }
-            return results;
         }
+        for (int index : approvals) {
+            Prepared item = prepared.get(index);
+            Approval.Decision decision = approval.decide(
+                    item.tool().server(), item.tool().definition().name(), item.arguments(), diagnostics);
+            results[index] = switch (decision) {
+                case ALLOW -> execute(item, diagnostics);
+                case DENY -> toolResult(item.call().id(),
+                        "Error: the user did not allow " + item.tool().qualifiedName()
+                                + " to run. Do not try again unless the user asks.", true);
+                case TOO_LONG -> toolResult(item.call().id(),
+                        "Error: the arguments for " + item.tool().qualifiedName()
+                                + " are longer than " + Approval.MAX_ARGUMENT_CHARS
+                                + " characters, so the user was not asked and the tool was not run.", true);
+            };
+        }
+        return Arrays.asList(results);
     }
 
-    private ToolResult execute(ToolCall call, DiagnosticContext diagnostics) {
+    private Prepared prepare(ToolCall call) {
         ServerConnections.ExposedTool tool = tools.get(call.name());
         if (tool == null) {
             String message = servers.isNotAllowed(call.name())
                     ? "Error: tool \"" + call.name() + "\" is not allowed."
                     : "Error: unknown tool \"" + call.name() + "\".";
-            return toolResult(call.id(), message, true);
+            return new Prepared(call, null, Map.of(), toolResult(call.id(), message, true));
         }
         Map<String, Object> arguments;
         try {
             arguments = parseArguments(call.arguments());
         } catch (IllegalArgumentException e) {
-            return toolResult(call.id(), "Error: " + e.getMessage(), true);
+            return new Prepared(call, tool, Map.of(), toolResult(call.id(), "Error: " + e.getMessage(), true));
         }
         String validationError = validate(tool.definition(), arguments);
         if (validationError != null) {
-            return toolResult(call.id(), "Error: " + validationError, true);
+            return new Prepared(call, tool, arguments, toolResult(call.id(), "Error: " + validationError, true));
         }
+        return new Prepared(call, tool, arguments, null);
+    }
+
+    private ToolResult execute(Prepared item, DiagnosticContext diagnostics) {
+        ToolCall call = item.call();
         try {
-            CallToolResult result =
-                    servers.callTool(tool.server(), tool.definition().name(), arguments, diagnostics);
+            CallToolResult result = servers.callTool(
+                    item.tool().server(), item.tool().definition().name(), item.arguments(), diagnostics);
             if (Boolean.TRUE.equals(result.isError())) {
                 String text = contentText(result);
                 return toolResult(call.id(), text.isEmpty() ? "Error: tool returned an error." : text, true);
@@ -245,9 +289,15 @@ final class ToolCalls {
         String displayName = separator >= 0
                 ? call.name().substring(0, separator) + ": " + call.name().substring(separator + 2)
                 : call.name();
+        ServerConnections.ExposedTool tool = tools.get(call.name());
+        if (tool != null && tool.approval()) {
+            // The approval question shows the whole arguments, or refuses them when too long.
+            terminal.status(displayName);
+            return;
+        }
         String arguments = call.arguments() == null || call.arguments().isBlank() ? "" : call.arguments();
         String raw = arguments.isEmpty() ? displayName : displayName + " " + arguments;
-        String line = Terminal.withoutControl(raw).replaceAll("\\s+", " ").trim();
+        String line = Terminal.visible(Terminal.withoutControl(raw).replaceAll("\\s+", " ").trim());
         if (line.length() > TERMINAL_LINE_LIMIT) {
             line = line.substring(0, TERMINAL_LINE_LIMIT);
         }

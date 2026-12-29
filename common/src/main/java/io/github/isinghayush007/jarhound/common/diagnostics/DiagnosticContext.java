@@ -8,7 +8,9 @@ import java.util.TreeMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -37,6 +39,7 @@ public final class DiagnosticContext {
     private final ConcurrentLinkedQueue<DownstreamCall> calls = new ConcurrentLinkedQueue<>();
     private final AtomicReference<Status> status = new AtomicReference<>(Status.SUCCESS);
     private final AtomicReference<String> error = new AtomicReference<>();
+    private final AtomicLong userWaitMillis = new AtomicLong();
 
     public DiagnosticContext() {
         this(Clock.systemUTC());
@@ -50,6 +53,22 @@ public final class DiagnosticContext {
     public void add(String key, Object value) {
         if (key != null && value != null) {
             values.put(key, String.valueOf(value));
+        }
+    }
+
+    public void increment(String key) {
+        if (key != null) {
+            values.merge(key, "1", (current, one) -> Long.toString(Long.parseLong(current) + 1));
+        }
+    }
+
+    /** Measures the time the work waits for the user, which is kept out of downstream and overhead time. */
+    public <T> T userWait(Supplier<T> work) {
+        long start = clock.millis();
+        try {
+            return work.get();
+        } finally {
+            userWaitMillis.addAndGet(Math.max(0, clock.millis() - start));
         }
     }
 
@@ -91,6 +110,7 @@ public final class DiagnosticContext {
 
         long totalLatency = Math.max(0, now - startMillis);
         long downstreamLatency = downstreamLatency(now);
+        long userWait = userWaitMillis.get();
         Status current = status.get();
         if (current == Status.SUCCESS
                 && calls.stream().anyMatch(call -> call.error() != null)) {
@@ -102,7 +122,9 @@ public final class DiagnosticContext {
         }
         snapshot.put("total-latency-ms", Long.toString(totalLatency));
         snapshot.put("downstream-latency-ms", Long.toString(downstreamLatency));
-        snapshot.put("service-overhead-ms", Long.toString(Math.max(0, totalLatency - downstreamLatency)));
+        snapshot.put("user-wait-ms", Long.toString(userWait));
+        snapshot.put(
+                "service-overhead-ms", Long.toString(Math.max(0, totalLatency - downstreamLatency - userWait)));
         return snapshot;
     }
 

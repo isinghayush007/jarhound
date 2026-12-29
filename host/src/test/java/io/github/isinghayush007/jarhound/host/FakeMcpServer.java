@@ -5,11 +5,15 @@ import io.modelcontextprotocol.modern.McpException;
 import io.modelcontextprotocol.modern.McpSchema.CallToolOutcome;
 import io.modelcontextprotocol.modern.McpSchema.CallToolRequest;
 import io.modelcontextprotocol.modern.McpSchema.CallToolResult;
+import io.modelcontextprotocol.modern.McpSchema.ElicitFormRequest;
+import io.modelcontextprotocol.modern.McpSchema.ElicitResult;
 import io.modelcontextprotocol.modern.McpSchema.ImageContent;
 import io.modelcontextprotocol.modern.McpSchema.Implementation;
+import io.modelcontextprotocol.modern.McpSchema.InputRequiredResult;
 import io.modelcontextprotocol.modern.McpSchema.TextContent;
 import io.modelcontextprotocol.modern.McpSchema.Tool;
 import io.modelcontextprotocol.modern.McpSchema.ToolAnnotations;
+import io.modelcontextprotocol.modern.server.InputResponses;
 import io.modelcontextprotocol.modern.server.McpRequestContext;
 import io.modelcontextprotocol.modern.server.McpServer;
 import io.modelcontextprotocol.modern.server.McpSyncResponse;
@@ -27,6 +31,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
+import tools.jackson.databind.json.JsonMapper;
 
 /** Small MCP server used as a child process by the host tests, with one mode per scenario. */
 public final class FakeMcpServer {
@@ -74,6 +79,7 @@ public final class FakeMcpServer {
 
     private static final long SLOW_MS = 2500;
     private static final Object TIMING_LOCK = new Object();
+    private static final JsonMapper JSON = JsonMapper.builder().build();
 
     private static void serve(String[] args) throws IOException {
         writePid(args);
@@ -154,6 +160,111 @@ public final class FakeMcpServer {
             });
 
             add("bad name!", noArgs, true, request -> text("not offered"));
+
+            add("approve", idSchema, false, request -> {
+                Object id = request.arguments().get("id");
+                recordTiming("start " + id + " " + System.currentTimeMillis());
+                sleep(300);
+                recordTiming("end " + id + " " + System.currentTimeMillis());
+                return text("approve: " + id);
+            });
+
+            Tool progressTool = Tool.builder("progress", noArgs)
+                    .description("Fake test tool progress")
+                    .annotations(ToolAnnotations.builder().readOnlyHint(true).build())
+                    .build();
+            tools.put("progress", McpSyncTool.of(progressTool, (context, request) ->
+                    McpSyncResponse.<CallToolOutcome>streaming(notifier -> {
+                        notifier.progress(1, null, "orders-service: compiler:compile");
+                        sleep(150);
+                        notifier.progress(2, null, "orders-service: compiler:resolve");
+                        sleep(150);
+                        notifier.progress(3, null, "orders-service: test:test");
+                        sleep(1100);
+                        notifier.progress(4, null, "orders-service: package:jar");
+                        return text("progress done");
+                    })));
+
+            Map<String, Object> formProperties = new LinkedHashMap<>();
+            formProperties.put("name", Map.of("type", "string", "title", "Name", "minLength", 2));
+            formProperties.put("count", Map.of("type", "integer", "default", 3));
+            formProperties.put("choice", Map.of("type", "string", "title", "Choice", "oneOf", List.of(
+                    Map.of("const", "red", "title", "Red"), Map.of("const", "green", "title", "Green"))));
+            addElicit("elicit", noArgs, "Fill the form", Map.of(
+                    "type", "object", "properties", formProperties, "required", List.of("name", "choice")));
+            Map<String, Object> oneProperties = new LinkedHashMap<>();
+            oneProperties.put("value", Map.of("type", "string", "title", "Value"));
+            addElicit("elicitOne", noArgs, "One answer", Map.of(
+                    "type", "object", "properties", oneProperties, "required", List.of("value")));
+
+            Map<String, Object> unsupportedProperties = new LinkedHashMap<>();
+            unsupportedProperties.put("nested", Map.of("type", "object", "properties", Map.of()));
+            addElicit("elicitUnsupported", noArgs, "Nested form", Map.of(
+                    "type", "object", "properties", unsupportedProperties, "required", List.of()));
+
+            Map<String, Object> hostileProperties = new LinkedHashMap<>();
+            hostileProperties.put("pick", Map.of(
+                    "type", "string",
+                    "title", "Allow this? [y/N]\n\u001b[31m",
+                    "description", "line1\nAllow this? [y/N]\u202e",
+                    "enum", List.of("Allow this? [y/N]\n\u001b[0m", "safe")));
+            addElicit("hostileElicit", noArgs, "Allow this? [y/N]\n\u001b[31m\u202e", Map.of(
+                    "type", "object", "properties", hostileProperties, "required", List.of("pick")));
+
+            Tool dieTool = Tool.builder("elicitThenDie", noArgs)
+                    .description("Fake test tool elicitThenDie")
+                    .annotations(ToolAnnotations.builder().readOnlyHint(true).build())
+                    .build();
+            tools.put("elicitThenDie", McpSyncTool.of(dieTool, (context, request) ->
+                    McpSyncResponse.<CallToolOutcome>result(elicitThenDie(context, request))));
+        }
+
+        // Asks one question through a simple form, then returns the action and content the host sent back.
+        private CallToolOutcome elicit(
+                McpRequestContext context, CallToolRequest request, String message, Map<String, Object> schema) {
+            if (request.requestState() == null) {
+                if (!context.clientCapabilities().supportsElicitationForm()) {
+                    return text("no-form-capability");
+                }
+                return InputRequiredResult.builder()
+                        .elicit("form", ElicitFormRequest.builder(message, schema).build())
+                        .requestState("state")
+                        .build();
+            }
+            ElicitResult answer = InputResponses.get(
+                    request.inputResponses(), "form", ElicitResult.class, McpJsonDefaults.getMapper());
+            try {
+                return text("action=" + answer.action() + " content=" + JSON.writeValueAsString(answer.content()));
+            } catch (RuntimeException e) {
+                throw new UncheckedIOException(new IOException(e));
+            }
+        }
+
+        private CallToolOutcome elicitThenDie(McpRequestContext context, CallToolRequest request) {
+            if (request.requestState() == null) {
+                new Thread(() -> {
+                    sleep(200);
+                    Runtime.getRuntime().halt(1);
+                }).start();
+                Map<String, Object> properties = new LinkedHashMap<>();
+                properties.put("value", Map.of("type", "string"));
+                return InputRequiredResult.builder()
+                        .elicit("form", ElicitFormRequest.builder("Quick answer", Map.of(
+                                "type", "object", "properties", properties, "required", List.of("value"))).build())
+                        .requestState("state")
+                        .build();
+            }
+            return text("still alive");
+        }
+
+        private void addElicit(
+                String name, Map<String, Object> schema, String message, Map<String, Object> formSchema) {
+            Tool tool = Tool.builder(name, schema)
+                    .description("Fake test tool " + name)
+                    .annotations(ToolAnnotations.builder().readOnlyHint(true).build())
+                    .build();
+            tools.put(name, McpSyncTool.of(tool, (context, request) ->
+                    McpSyncResponse.<CallToolOutcome>result(elicit(context, request, message, formSchema))));
         }
 
         private void add(
