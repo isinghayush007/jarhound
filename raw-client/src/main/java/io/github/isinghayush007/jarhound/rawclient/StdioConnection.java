@@ -55,8 +55,6 @@ public final class StdioConnection implements RequestSender, AutoCloseable {
         reader = new Thread(this::readLoop, "mcp-stdout-reader");
         reader.setDaemon(true);
         reader.start();
-        // The reader's end is the only place that ends the connection: an answer written just
-        // before the server exits must be drained from the pipe before pending requests fail.
     }
 
     /**
@@ -70,6 +68,11 @@ public final class StdioConnection implements RequestSender, AutoCloseable {
         return new StdioConnection(builder.start(), timeout, trace);
     }
 
+    /**
+     * Matches one request to its answer by id and waits at most the configured timeout. A write
+     * failure on a server that already exited waits briefly for the reader's end reason, so
+     * invalid server output is reported instead of the broken pipe.
+     */
     @Override
     public JsonNode send(JsonNode request) {
         JsonNode id = request.get("id");
@@ -141,6 +144,8 @@ public final class StdioConnection implements RequestSender, AutoCloseable {
         }
     }
 
+    // Drains server output until the pipe closes, then ends the connection with why it ended.
+    // Nothing else ends it, so an answer written just before the server exits is still delivered.
     private void readLoop() {
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
@@ -156,6 +161,7 @@ public final class StdioConnection implements RequestSender, AutoCloseable {
         }
     }
 
+    // Waits a short while for the stdout reader to finish, so its end reason is known.
     private void joinReader() {
         try {
             reader.join(EXIT_CODE_WAIT.toMillis());
@@ -164,6 +170,7 @@ public final class StdioConnection implements RequestSender, AutoCloseable {
         }
     }
 
+    // Reports the exit code when the process ends within a short wait, otherwise that its output closed.
     private String endReason() {
         try {
             if (process.waitFor(EXIT_CODE_WAIT.toMillis(), TimeUnit.MILLISECONDS)) {
@@ -175,6 +182,8 @@ public final class StdioConnection implements RequestSender, AutoCloseable {
         return "Server closed its output";
     }
 
+    // Routes one server line to the request waiting on its id. Notifications have a method and no
+    // id, and unknown or late ids are dropped; a line that is not JSON ends the connection.
     private void handle(String line) {
         JsonNode message;
         try {
@@ -212,6 +221,8 @@ public final class StdioConnection implements RequestSender, AutoCloseable {
         }
     }
 
+    // Records why the server stopped and fails every still-open request once. Only the first
+    // reason counts, so a later close or end keeps the original one.
     private void endServer(String reason) {
         if (!ended.compareAndSet(null, reason)) {
             return;
@@ -224,6 +235,7 @@ public final class StdioConnection implements RequestSender, AutoCloseable {
         });
     }
 
+    // Normalizes a JSON-RPC id for the pending map, keeping integer and string ids distinct.
     private static String idKey(JsonNode id) {
         if (id == null) {
             return null;
@@ -244,7 +256,10 @@ public final class StdioConnection implements RequestSender, AutoCloseable {
         }
     }
 
-    /** Closes the server's stdin, waits briefly, then terminates the process if it is still running. */
+    /**
+     * Closes the server's stdin and waits briefly for it to exit; a server that ignores that
+     * is terminated, then killed.
+     */
     @Override
     public void close() {
         endServer("Client closed the connection");

@@ -18,6 +18,10 @@ public final class DiagnosticLogger {
         this.logger = Objects.requireNonNull(logger, "logger");
     }
 
+    /**
+     * Logs the snapshot as one INFO event with each entry as a key-value pair. A logging failure
+     * is warned and swallowed so it never replaces the result or exception already on its way.
+     */
     public void log(DiagnosticContext context) {
         try {
             LoggingEventBuilder builder = logger.atInfo();

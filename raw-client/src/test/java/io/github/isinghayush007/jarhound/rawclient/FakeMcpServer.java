@@ -40,6 +40,8 @@ public final class FakeMcpServer {
         }
     }
 
+    // Answers each request according to the scenario, with paged tools by default; a few
+    // scenarios add a notification or an error before the normal answer.
     private static void serve(String scenario) throws IOException {
         if (scenario.equals("stderr")) {
             System.err.println("fake-server-stderr-marker");
@@ -67,6 +69,7 @@ public final class FakeMcpServer {
         }
     }
 
+    // Reads two requests before answering the second first, with a notification in between.
     private static void reverse() throws IOException {
         JsonNode first = JSON.readTree(IN.readLine());
         JsonNode second = JSON.readTree(IN.readLine());
@@ -88,11 +91,14 @@ public final class FakeMcpServer {
         }
     }
 
+    // Writes its pid and sleeps, ignoring stdin close, so the client must terminate it.
     private static void stubborn(Path pidFile) throws Exception {
         Files.writeString(pidFile, Long.toString(ProcessHandle.current().pid()));
         Thread.sleep(600_000);
     }
 
+    // Answers everything at once except tools/call, which answers after a delay on another
+    // thread so a timed-out request still gets a late answer.
     private static void late() throws IOException {
         String line;
         while ((line = IN.readLine()) != null) {
@@ -114,6 +120,8 @@ public final class FakeMcpServer {
         }
     }
 
+    // Answers one request and exits at once; the large variant writes 500 KB so the answer
+    // cannot fit in the pipe buffer before the process ends.
     private static void answerAndExit(boolean large) throws IOException {
         JsonNode request = JSON.readTree(IN.readLine());
         if (large) {
@@ -156,6 +164,7 @@ public final class FakeMcpServer {
                 """);
     }
 
+    // Builds the first page with alpha and a nextCursor when paged, and any later page with beta.
     private static ObjectNode toolsResult(JsonNode request, boolean paged) {
         ObjectNode result = JSON.createObjectNode();
         result.put("resultType", "complete");

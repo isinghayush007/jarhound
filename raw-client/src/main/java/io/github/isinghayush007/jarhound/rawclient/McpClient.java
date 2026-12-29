@@ -43,6 +43,10 @@ public final class McpClient {
                 result.hasNonNull("instructions") ? result.get("instructions").asString() : null);
     }
 
+    /**
+     * Collects tools across all pages, following nextCursor until it is absent. Cursors are
+     * opaque, so an empty string is still a cursor and a repeated one is an error instead of a loop.
+     */
     public List<Tool> listTools() {
         List<Tool> tools = new ArrayList<>();
         Set<String> seenCursors = new HashSet<>();
@@ -94,6 +98,8 @@ public final class McpClient {
         return complete(method, sender.send(request));
     }
 
+    // Checks resultType before a result is trusted: absent counts as complete, complete passes,
+    // and input_required or any other value is an error for this client.
     private static JsonNode complete(String method, JsonNode result) {
         if (result == null || !result.isObject()) {
             throw new McpException(method + " returned a result that is not a JSON object");

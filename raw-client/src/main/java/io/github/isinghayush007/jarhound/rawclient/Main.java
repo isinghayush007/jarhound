@@ -23,6 +23,8 @@ public final class Main {
         System.exit(run(args, System.out, System.err));
     }
 
+    // Runs one client session and maps the outcome to an exit code, logging diagnostics even when
+    // it fails. Command-line usage errors return 2 before any diagnostics context exists.
     static int run(String[] args, PrintStream out, PrintStream err) {
         Options options;
         try {
@@ -57,6 +59,8 @@ public final class Main {
         }
     }
 
+    // Connects, runs discover and tools/list, then the optional tool call. A tool result with
+    // isError fails the run and is reported on stderr, unlike a thrown protocol error.
     private static int execute(Options options, DiagnosticContext diagnostics, PrintStream out, PrintStream err)
             throws IOException {
         try (StdioConnection connection = StdioConnection.start(
@@ -79,6 +83,8 @@ public final class Main {
 
     record Options(boolean trace, String tool, JsonNode arguments, List<String> command) {
 
+        // Splits the command line at "--": options before it, the server command after it. The token
+        // after a --call tool name is JSON arguments only when it does not look like another option.
         static Options parse(String[] args) {
             boolean trace = false;
             String tool = null;

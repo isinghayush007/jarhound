@@ -70,6 +70,7 @@ public final class DiagnosticContext {
         }
     }
 
+    // Records the first failure and marks the run failed; later failures keep the first error.
     public void fail(Throwable failure) {
         error.compareAndSet(null, ErrorText.sanitize(failure));
         status.set(Status.FAILURE);
@@ -101,6 +102,8 @@ public final class DiagnosticContext {
         return snapshot;
     }
 
+    // Writes the call count, failures, total and max latency under one downstream prefix, and
+    // the distinct error messages only when there are any.
     private static void addDownstream(
             Map<String, String> snapshot, String name, List<DownstreamCall> group, long now) {
         String prefix = "downstream-" + name + "-";
@@ -123,6 +126,7 @@ public final class DiagnosticContext {
         }
     }
 
+    // Wall-clock time covered by downstream calls, counting overlaps once and running calls up to now.
     private long downstreamLatency(long now) {
         List<long[]> intervals = calls.stream()
                 .map(call -> new long[] {call.startMillis(), call.endMillis(now)})

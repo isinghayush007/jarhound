@@ -13,6 +13,10 @@ public final class DownstreamInterceptor {
     private DownstreamInterceptor() {
     }
 
+    /**
+     * Wraps a sender so each request is recorded as one downstream call in the run's diagnostics;
+     * a thrown error or a tool result with isError=true fails that call.
+     */
     public static RequestSender wrap(RequestSender sender, DiagnosticContext diagnostics) {
         Objects.requireNonNull(sender, "sender");
         Objects.requireNonNull(diagnostics, "diagnostics");
