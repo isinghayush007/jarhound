@@ -48,6 +48,23 @@ class DownstreamInterceptorTest {
     }
 
     @Test
+    void recordsAToolErrorAsAFailedDownstreamCall() {
+        DiagnosticContext diagnostics = new DiagnosticContext();
+        RequestSender toolError = request -> JSON.readTree("""
+                {"resultType": "complete", "content": [{"type": "text", "text": "Invalid date"}], "isError": true}
+                """);
+        McpClient client = new McpClient(DownstreamInterceptor.wrap(toolError, diagnostics));
+
+        McpClient.ToolResult result = client.callTool("check", JSON.createObjectNode());
+
+        assertThat(result.isError()).isTrue();
+        assertThat(diagnostics.snapshot())
+                .containsEntry("downstream-mcp-calls", "1")
+                .containsEntry("downstream-mcp-failures", "1")
+                .containsEntry("downstream-mcp-errors", "Tool error");
+    }
+
+    @Test
     void recordsATimeoutAsAFailedDownstreamCall() throws Exception {
         DiagnosticContext diagnostics = new DiagnosticContext();
         try (StdioConnection connection = TestSupport.connect("silent", Duration.ofMillis(300))) {

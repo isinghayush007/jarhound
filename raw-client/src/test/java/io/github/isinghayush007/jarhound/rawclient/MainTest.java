@@ -85,7 +85,9 @@ class MainTest {
                 .contains("Tool error (isError=true):")
                 .contains("text: Invalid date: must be in the future")
                 .doesNotContain("Protocol error")
-                .contains("status=\"Failure\"");
+                .contains("status=\"Failure\"")
+                .contains("downstream-mcp-failures=\"1\"")
+                .contains("downstream-mcp-errors=\"Tool error\"");
     }
 
     @Test

@@ -3,6 +3,7 @@ package io.github.isinghayush007.jarhound.rawclient;
 import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticContext;
 import io.github.isinghayush007.jarhound.common.diagnostics.DownstreamCall;
 import java.util.Objects;
+import tools.jackson.databind.JsonNode;
 
 /** Records every outgoing MCP request as a downstream call in the run's diagnostics. */
 public final class DownstreamInterceptor {
@@ -18,7 +19,11 @@ public final class DownstreamInterceptor {
         return request -> {
             try (DownstreamCall call = diagnostics.downstreamCall(DOWNSTREAM_NAME)) {
                 try {
-                    return sender.send(request);
+                    JsonNode result = sender.send(request);
+                    if (result != null && result.path("isError").asBoolean(false)) {
+                        call.fail("Tool error");
+                    }
+                    return result;
                 } catch (RuntimeException e) {
                     call.fail(e);
                     throw e;
