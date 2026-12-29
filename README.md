@@ -2,7 +2,7 @@
 
 JarHound is a Java agent that finds and fixes vulnerable Maven dependencies. It is built on MCP.
 
-Status: the workspace server, the advisory server, the raw client and the host work today. The host calls the read-only tools of the workspace server over stdio, of the advisory server over HTTP, and can also connect to GitHub's own MCP server over Docker.
+Status: the workspace server, the advisory server, the raw client and the host work today. The host calls the read-only tools of the workspace server over stdio, of the advisory server over HTTP, and can also connect to GitHub's own MCP server over Docker. It asks the user before running a tool from `approval-tools`.
 
 ## Modules
 
@@ -170,7 +170,7 @@ export GEMINI_API_KEY=your-key
 java -jar host/target/host.jar "What does orders-service depend on?"
 ```
 
-Get a free Gemini key from Google AI Studio (https://aistudio.google.com/apikey). The host opens the MCP servers from its configuration at the same time and offers the LLM only the tools listed as read-only. By default it starts the workspace server on the `samples` folder (or `JARHOUND_WORKSPACE`) with `list_services` and `list_dependencies`, and connects to the advisory server at `JARHOUND_ADVISORY_URL` (default `http://127.0.0.1:8090/mcp`) with `query_vulnerabilities`, `list_versions` and `find_safe_version`. If the advisory server is not running, one line says how to start it and the host works without it. Each tool call prints one short line on stderr.
+Get a free Gemini key from Google AI Studio (https://aistudio.google.com/apikey). The host opens the MCP servers from its configuration at the same time and offers the LLM the tools listed as `read-only-tools` and `approval-tools`; a tool in neither list is never offered or run, and a server's own tool annotations change nothing. Read-only tools run at once. A tool in `approval-tools` is asked first, one call at a time, in the LLM's order. By default it starts the workspace server on the `samples` folder (or `JARHOUND_WORKSPACE`) with the config folder `config/workspace` (`edits=off`), and connects to the advisory server at `JARHOUND_ADVISORY_URL` (default `http://127.0.0.1:8090/mcp`) with `query_vulnerabilities`, `list_versions` and `find_safe_version`. The workspace server gets `list_services` and `list_dependencies` as read-only tools and `apply_upgrade` and `check_build` as approval tools. If the advisory server is not running, one line says how to start it and the host works without it. Each tool call prints one short line on stderr.
 
 Without a question it reads one question per line until `exit` or end of input, and keeps the conversation between questions:
 
@@ -190,11 +190,50 @@ JARHOUND_LLM_MODEL=llama3.2 \
 java -jar host/target/host.jar
 ```
 
-The configuration lives in `host/src/main/resources/application.yaml` under `jarhound.llm` (`base-url`, `api-key`, `model`, `timeout` in milliseconds). Environment variables such as `JARHOUND_LLM_BASE_URL` or system properties override it. The rest of the configuration is under `jarhound`: `servers` (each with either `command` or `url`, `read-only-tools`, an optional `env` list and `always-loaded`), `tool-timeout`, `max-rounds` (20 by default, enough to check about ten packages one by one), `max-tokens-per-question`, `tool-search` (`auto`, `on` or `off`) and `context-budget` (128000 by default). A `read-only-tools` entry is an exact tool name or a pattern where `*` stands for any characters, such as `get_*` or `*_read`; an entry starting with `!` excludes a tool that another entry matched. Server names must match `[a-z0-9-]{1,20}`. The `github` profile is a second YAML document in the same file, so it only adds the GitHub server when the profile is active. If the default model is overloaded, pick another one, for example:
+The configuration lives in `host/src/main/resources/application.yaml` under `jarhound.llm` (`base-url`, `api-key`, `model`, `timeout` in milliseconds). Environment variables such as `JARHOUND_LLM_BASE_URL` or system properties override it. The rest of the configuration is under `jarhound`: `servers` (each with either `command` or `url`, `read-only-tools`, `approval-tools`, `tool-timeouts`, an optional `env` list and `always-loaded`), `tool-timeout`, `max-rounds` (20 by default, enough to check about ten packages one by one), `max-tokens-per-question`, `tool-search` (`auto`, `on` or `off`) and `context-budget` (128000 by default). A `read-only-tools` or `approval-tools` entry is an exact tool name or a pattern where `*` stands for any characters, such as `get_*` or `*_read`; an entry starting with `!` excludes a tool that another entry matched. A tool in `approval-tools` always asks first, even when a `read-only-tools` pattern also matches it. `tool-timeout` is the time one round of a tool call may take, in milliseconds; `tool-timeouts` sets it for one tool, such as `check_build: 660000`. The time the user takes to answer does not count against it. Server names must match `[a-z0-9-]{1,20}`. The `github` profile is a second YAML document in the same file, so it only adds the GitHub server when the profile is active. If the default model is overloaded, pick another one, for example:
 
 ```sh
 JARHOUND_LLM_MODEL=gemini-3.5-flash-lite java -jar host/target/host.jar "What does orders-service depend on?"
 ```
+
+## Approval and questions
+
+The user sees two different kinds of question.
+
+Before the host runs a tool from `approval-tools`, it shows the server, the tool and the exact arguments as JSON, and asks:
+
+```
+workspace wants to run apply_upgrade with arguments:
+{
+  "service": "orders-service",
+  "package": "org.apache.logging.log4j:log4j-core",
+  "options": [ "2.25.4", "3.0.0" ]
+}
+Allow this? [y/N]
+```
+
+Only `y` or `yes` allows the call; anything else, a blank line or the end of input refuses it. Arguments longer than 2,000 characters are refused without showing them. Control characters and characters that could mislead, such as right-to-left marks, are shown as escapes.
+
+A server can also ask a question in the middle of a tool call, as a form. The host shows which server asks and its message, then each field with its title, description, type, limits, format, default and whether it is required. Choices are numbered. `/decline` and `/cancel` work at every field, and the end of input cancels. A field the host cannot show, such as a nested object or an unsupported format, is declined with a line.
+
+```
+workspace asks: Which version of org.apache.logging.log4j:log4j-core should I upgrade to from 2.14.1?
+workspace: Version (required) - one choice (1-2)
+workspace:   1) 2.25.4 (from 2.14.1)
+workspace:   2) 3.0.0 (from 2.14.1), new major version
+```
+
+After the fields, the host shows every answer and asks `Send this to <server>? [y] send, [e] change, /decline, /cancel`. Only `y` or `yes` sends the answer. `e` asks the fields again with the earlier answers as defaults. A form without fields, used only to ask for approval, shows this question alone.
+
+To switch edits on for the default workspace server, change `edits=off` to `edits=on` in `config/workspace/workspace.properties`. The host passes that config folder to the workspace server, so `apply_upgrade` is offered and always asks for approval first. Keep the config folder outside the workspace folder: a cloned project cannot switch edits on by itself.
+
+While a long tool runs, such as `check_build`, the server can report progress at most once a second:
+
+```
+workspace: check_build: orders-service: compiler:compile
+```
+
+The diagnostics line for each question includes `user-wait-ms`, `approvals`, `approvals-denied` and `elicitations`; it never holds arguments or answers. Each round of a tool call is recorded as its own downstream call.
 
 ## Prompts, resources and help
 
@@ -333,7 +372,7 @@ If a web filter on your network replaces TLS certificates, put the filter's root
 
 A server process gets only a short list of harmless environment variables (`PATH`, `HOME`, `USER`, `LANG`, `LC_*`, `TMPDIR`, `JAVA_HOME`, `MAVEN_*`, `DOCKER_*` and proxy settings) plus the names in its own `env` list. Only `github` lists `GITHUB_PERSONAL_ACCESS_TOKEN`, so the token does not reach the workspace server or the advisory server. The container is removed when the host closes the server, even if the Docker command was killed.
 
-Only tools matching `get_*`, `list_*`, `search_*` and the four read-only tools `issue_read`, `pull_request_read`, `custom_properties_read` and `repository_ruleset_read` are offered, 52 tools in all. `get_secret_scanning_alert` and `list_secret_scanning_alerts` are left out: they return found secrets in plain text, which would be sent to the LLM provider. The container gets `GITHUB_EXCLUDE_TOOLS` so GitHub's server leaves them out too, and `!` entries in `read-only-tools` make the host exclude them even if the server still lists them. `mark_all_notifications_read` is left out on purpose because `*_read` would match it and it changes notifications. Tools that change something, such as `issue_write` and `add_issue_comment`, are not offered yet; approval for them comes later.
+Only tools matching `get_*`, `list_*`, `search_*`, the four read-only tools `issue_read`, `pull_request_read`, `custom_properties_read` and `repository_ruleset_read`, and the two approval tools `issue_write` and `add_issue_comment` are offered, 54 tools in all. The two approval tools ask the user before they run. `get_secret_scanning_alert` and `list_secret_scanning_alerts` are left out: they return found secrets in plain text, which would be sent to the LLM provider. The container gets `GITHUB_EXCLUDE_TOOLS` so GitHub's server leaves them out too, and `!` entries in `read-only-tools` make the host exclude them even if the server still lists them. `mark_all_notifications_read` is left out on purpose because `*_read` would match it and it changes notifications.
 
 ## Run the workspace server
 

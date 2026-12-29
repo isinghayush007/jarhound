@@ -42,7 +42,7 @@ class ServerConnectionsTest {
     }
 
     private static HostConfig.Server server(List<String> command, String url, List<String> readOnlyTools) {
-        return new HostConfig.Server(command, url, readOnlyTools, List.of(), null);
+        return new HostConfig.Server(command, url, readOnlyTools, List.of(), Map.of(), List.of(), null);
     }
 
     private static Terminal terminal(ByteArrayOutputStream out, ByteArrayOutputStream err) {
@@ -343,6 +343,39 @@ class ServerConnectionsTest {
                 assertThat(connections.isNotAllowed("github__mark_all_notifications_read")).isTrue();
                 assertThat(connections.isNotAllowed("github__destroy")).isTrue();
                 assertThat(connections.isNotAllowed("github__missing")).isFalse();
+            }
+        }
+    }
+
+    @Test
+    void approvalToolsWinOverReadOnlyPatternsAndExclusions() throws Exception {
+        try (FakeHttpMcpServer server = new FakeHttpMcpServer(
+                List.of(
+                        FakeHttpMcpServer.Tool.noArgs("issue_write", "Write issue.", () -> "written"),
+                        FakeHttpMcpServer.Tool.noArgs("get_read", "Read thing.", () -> "read"),
+                        FakeHttpMcpServer.Tool.noArgs("get_write", "Write thing.", () -> "written")),
+                "GitHub instructions.")) {
+            Map<String, HostConfig.Server> servers = new LinkedHashMap<>();
+            servers.put("github", new HostConfig.Server(
+                    null,
+                    server.url(),
+                    List.of("get_*", "!get_write"),
+                    List.of("issue_write", "get_write"),
+                    Map.of(),
+                    List.of(),
+                    null));
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            ByteArrayOutputStream err = new ByteArrayOutputStream();
+
+            try (ServerConnections connections = new ServerConnections()) {
+                connections.connect(config(servers), terminal(out, err), new DiagnosticContext());
+
+                assertThat(connections.tools())
+                        .extracting(tool -> tool.qualifiedName() + ": approval=" + tool.approval())
+                        .containsExactly(
+                                "github__issue_write: approval=true",
+                                "github__get_read: approval=false",
+                                "github__get_write: approval=true");
             }
         }
     }

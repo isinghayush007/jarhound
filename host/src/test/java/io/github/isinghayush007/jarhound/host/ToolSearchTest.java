@@ -22,7 +22,7 @@ class ToolSearchTest {
             boolean alwaysLoaded,
             Map<String, Object> schema) {
         Tool definition = Tool.builder(name, schema).description(description).build();
-        return new ServerConnections.ExposedTool(server + "__" + name, server, definition, alwaysLoaded);
+        return new ServerConnections.ExposedTool(server + "__" + name, server, definition, false, alwaysLoaded);
     }
 
     private static List<String> definitionNames(OfferedTools offered) {

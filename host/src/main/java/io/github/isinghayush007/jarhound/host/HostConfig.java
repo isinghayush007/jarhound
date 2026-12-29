@@ -44,6 +44,8 @@ public record HostConfig(
             List<String> command,
             String url,
             List<String> readOnlyTools,
+            List<String> approvalTools,
+            Map<String, Long> toolTimeouts,
             List<String> env,
             Boolean alwaysLoaded) {
     }

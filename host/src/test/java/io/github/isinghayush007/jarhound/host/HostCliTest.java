@@ -6,6 +6,7 @@ import static org.mockserver.model.HttpResponse.response;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -14,6 +15,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -173,6 +175,10 @@ class HostCliTest {
     }
 
     private static List<String> workspaceServerCommand(Path folder) {
+        return workspaceServerCommand(folder, null);
+    }
+
+    private static List<String> workspaceServerCommand(Path folder, Path configFolder) {
         List<String> command = new ArrayList<>();
         command.add(javaExecutable());
         command.addAll(serverJvmArgs());
@@ -180,6 +186,9 @@ class HostCliTest {
         command.add(workspaceServerClasspath());
         command.add("io.github.isinghayush007.jarhound.workspace.WorkspaceServer");
         command.add(folder.toString());
+        if (configFolder != null) {
+            command.add(configFolder.toString());
+        }
         return command;
     }
 
@@ -370,6 +379,112 @@ class HostCliTest {
         }
         builder.environment().putAll(env);
         return builder;
+    }
+
+    private static Map<String, String> withApprovalTools(Map<String, String> base, List<String> approvalTools) {
+        Map<String, String> props = new HashMap<>(base);
+        List<String> tools = new ArrayList<>(approvalTools);
+        while (tools.size() < 2) {
+            tools.add("not-a-tool-on-this-server");
+        }
+        for (int i = 0; i < tools.size(); i++) {
+            props.put("jarhound.servers.workspace.approval-tools[" + i + "]", tools.get(i));
+        }
+        return props;
+    }
+
+    private Map<String, String> workspaceProps(List<String> workspaceCommand) {
+        Map<String, String> props = mockLlmProps();
+        props.putAll(serverConfig(workspaceCommand, List.of("list_services", "list_dependencies")));
+        props.putAll(advisoryConfig(defaultAdvisory.url(), List.of()));
+        props.put("jarhound.tool-timeout", "30000");
+        return props;
+    }
+
+    private Path copySamples() throws IOException {
+        return copySamplesTo(workDir.resolve("samples"));
+    }
+
+    private Path copySamplesTo(Path target) throws IOException {
+        Path source = samplesPath();
+        try (Stream<Path> paths = Files.walk(source)) {
+            for (Path path : paths.toList()) {
+                Path destination = target.resolve(source.relativize(path).toString());
+                if (Files.isDirectory(path)) {
+                    Files.createDirectories(destination);
+                } else {
+                    Files.createDirectories(destination.getParent());
+                    Files.copy(path, destination, StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+        }
+        return target;
+    }
+
+    private Path enabledConfig() throws IOException {
+        return enabledConfigAt(workDir.resolve("config"));
+    }
+
+    private Path enabledConfigAt(Path config) throws IOException {
+        Files.createDirectories(config);
+        Files.writeString(config.resolve("workspace.properties"), "edits=on\n");
+        return config;
+    }
+
+    private Result runAfterPrompt(
+            List<String> args,
+            String promptMarker,
+            String input,
+            long delayMs,
+            Map<String, String> jvmProperties,
+            Map<String, String> env)
+            throws Exception {
+        Path out = workDir.resolve("stdout.txt");
+        Path err = workDir.resolve("stderr.txt");
+        ProcessBuilder builder = hostProcess(hostCommand(args, jvmProperties), env);
+        builder.redirectOutput(out.toFile());
+        builder.redirectError(err.toFile());
+        Process process = builder.start();
+        Thread writer = Thread.ofVirtual().start(() -> {
+            try {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+                while (process.isAlive() && System.nanoTime() < deadline) {
+                    if (Files.exists(err) && Files.readString(err).contains(promptMarker)) {
+                        Thread.sleep(delayMs);
+                        try (OutputStream stdin = process.getOutputStream()) {
+                            stdin.write((input + "\n").getBytes(StandardCharsets.UTF_8));
+                            stdin.flush();
+                        }
+                        return;
+                    }
+                    Thread.sleep(50);
+                }
+            } catch (Exception ignored) {
+                // The host ended first, or the prompt never appeared.
+            }
+        });
+        try {
+            if (!process.waitFor(90, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                throw new AssertionError("Host did not finish in 90 seconds");
+            }
+        } finally {
+            if (process.isAlive()) {
+                process.destroyForcibly();
+            }
+        }
+        Path log = workDir.resolve("jarhound.log");
+        return new Result(
+                process.exitValue(),
+                Files.readString(out),
+                Files.readString(err),
+                Files.exists(log) ? Files.readString(log) : "");
+    }
+
+    private Map<String, String> fakeProps(List<String> readOnlyTools, List<String> approvalTools) {
+        Map<String, String> props = withApprovalTools(
+                propsWithServer(mockProps(), fakeServerCommand("normal"), readOnlyTools), approvalTools);
+        return props;
     }
 
     // Runs the real application in a child JVM from the working folder, so stdout, stderr and
@@ -2728,6 +2843,556 @@ class HostCliTest {
             assertThat(result.stderr()).contains("Server advisory did not answer:");
         }
     }
+    @Test
+    void realWorkspaceUpgradeAsksApprovalThenChoiceAndChangesTheFile() throws Exception {
+        Path samples = copySamples();
+        Path config = enabledConfig();
+        Path pom = samples.resolve("orders-service/pom.xml");
+        String original = Files.readString(pom);
+        String toolCalls = "[" + functionCall(
+                "call_upgrade",
+                "workspace__apply_upgrade",
+                jsonString("{\"service\":\"orders-service\",\"package\":\"org.apache.logging.log4j:log4j-core\","
+                        + "\"options\":[\"2.25.4\",\"3.0.0\"]}"))
+                + "]";
+        String callsAnswer = toolCallsAnswer(toolCalls, 10, 2);
+        List<Seen> seen = replyWith(n -> jsonResponse(200,
+                n == 0 ? callsAnswer : chatAnswer("Upgraded.", 20, 4, null)));
+
+        Result result = run(List.of("Upgrade log4j in orders-service"), "y\n1\ny\n",
+                workspaceProps(workspaceServerCommand(samples, config)), Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Upgraded.\n");
+        assertThat(result.stderr())
+                .contains("workspace wants to run apply_upgrade with arguments:")
+                .contains("\"service\": \"orders-service\"")
+                .contains("Allow this? [y/N]")
+                .contains("workspace asks: Which version of org.apache.logging.log4j:log4j-core")
+                .contains("workspace:   1) 2.25.4")
+                .contains("workspace:   2) 3.0.0")
+                .contains("workspace: Version: \"2.25.4\"")
+                .contains("Send this to workspace? [y] send, [e] change, /decline, /cancel");
+        assertThat(Files.readString(pom)).contains("<version>2.25.4</version>").doesNotContain("<version>2.14.1</version>");
+        assertThat(Files.readString(samplesPath().resolve("orders-service/pom.xml"))).isEqualTo(original);
+        assertThat(seen).hasSize(2);
+        JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
+        assertThat(messages.get(3).path("content").stringValue())
+                .contains("\"status\":\"applied\"")
+                .contains("\"toVersion\":\"2.25.4\"");
+        List<String> lines = questionDiagnosticLines(result.log());
+        assertThat(lines).hasSize(1);
+        assertThat(lines.get(0))
+                .contains("status=\"Success\"")
+                .contains("approvals=\"1\"")
+                .contains("approvals-denied=\"0\"")
+                .contains("elicitations=\"1\"")
+                .contains("downstream-workspace-calls=\"2\"")
+                .contains("downstream-workspace-failures=\"0\"")
+                .doesNotContain("2.25.4")
+                .doesNotContain("orders-service");
+    }
+
+    @Test
+    void noAtApprovalChangesNothingAndTellsTheLlmNotToTryAgain() throws Exception {
+        Path samples = copySamples();
+        Path config = enabledConfig();
+        Path pom = samples.resolve("orders-service/pom.xml");
+        byte[] original = Files.readAllBytes(pom);
+        String toolCalls = "[" + functionCall(
+                "call_upgrade",
+                "workspace__apply_upgrade",
+                jsonString("{\"service\":\"orders-service\",\"package\":\"org.apache.logging.log4j:log4j-core\","
+                        + "\"options\":[\"2.25.4\",\"3.0.0\"]}"))
+                + "]";
+        String callsAnswer = toolCallsAnswer(toolCalls, 10, 2);
+        List<Seen> seen = replyWith(n -> jsonResponse(200,
+                n == 0 ? callsAnswer : chatAnswer("Not allowed.", 20, 4, null)));
+
+        Result result = run(List.of("Upgrade log4j"), "n\n",
+                workspaceProps(workspaceServerCommand(samples, config)), Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Not allowed.\n");
+        assertThat(result.stderr())
+                .contains("Allow this? [y/N]")
+                .doesNotContain("workspace asks:");
+        assertThat(Files.readAllBytes(pom)).isEqualTo(original);
+        JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
+        assertThat(messages.get(3).path("content").stringValue())
+                .contains("did not allow")
+                .contains("Do not try again unless the user asks");
+        List<String> lines = questionDiagnosticLines(result.log());
+        assertThat(lines).singleElement().asString()
+                .contains("approvals=\"1\"")
+                .contains("approvals-denied=\"1\"")
+                .contains("elicitations=\"0\"")
+                .doesNotContain("downstream-workspace-");
+    }
+
+    @Test
+    void declineAndCancelAtTheChoiceChangeNothing() throws Exception {
+        for (String command : List.of("/decline", "/cancel")) {
+            llm.reset();
+            Path scenario = Files.createDirectories(workDir.resolve(command.substring(1)));
+            Path samples = copySamplesTo(scenario.resolve("samples"));
+            Path config = enabledConfigAt(scenario.resolve("config"));
+            Path pom = samples.resolve("orders-service/pom.xml");
+            byte[] original = Files.readAllBytes(pom);
+            String toolCalls = "[" + functionCall(
+                    "call_upgrade",
+                    "workspace__apply_upgrade",
+                    jsonString("{\"service\":\"orders-service\",\"package\":\"org.apache.logging.log4j:log4j-core\","
+                            + "\"options\":[\"2.25.4\",\"3.0.0\"]}"))
+                    + "]";
+            String callsAnswer = toolCallsAnswer(toolCalls, 10, 2);
+            List<Seen> seen = replyWith(n -> jsonResponse(200,
+                    n == 0 ? callsAnswer : chatAnswer("Stopped.", 20, 4, null)));
+
+            Result result = run(List.of("Upgrade log4j"), "y\n" + command + "\n",
+                    workspaceProps(workspaceServerCommand(samples, config)), Map.of());
+
+            assertThat(result.exitCode()).isZero();
+            assertThat(result.stdout()).isEqualTo("Stopped.\n");
+            assertThat(Files.readAllBytes(pom)).as(command).isEqualTo(original);
+            JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
+            String content = messages.get(3).path("content").stringValue();
+            assertThat(content)
+                    .as(command)
+                    .contains(command.equals("/decline") ? "\"status\":\"declined\"" : "\"status\":\"cancelled\"");
+            List<String> lines = questionDiagnosticLines(result.log());
+            assertThat(lines.get(lines.size() - 1))
+                    .contains("approvals=\"1\"")
+                    .contains("elicitations=\"1\"");
+        }
+    }
+
+    @Test
+    void majorVersionRefusedAtTheSecondQuestionLeavesTheFileSame() throws Exception {
+        Path samples = copySamples();
+        Path config = enabledConfig();
+        Path pom = samples.resolve("orders-service/pom.xml");
+        byte[] original = Files.readAllBytes(pom);
+        String toolCalls = "[" + functionCall(
+                "call_upgrade",
+                "workspace__apply_upgrade",
+                jsonString("{\"service\":\"orders-service\",\"package\":\"org.apache.logging.log4j:log4j-core\","
+                        + "\"options\":[\"2.25.4\",\"3.0.0\"]}"))
+                + "]";
+        String callsAnswer = toolCallsAnswer(toolCalls, 10, 2);
+        List<Seen> seen = replyWith(n -> jsonResponse(200,
+                n == 0 ? callsAnswer : chatAnswer("Did not continue.", 20, 4, null)));
+
+        Result result = run(List.of("Upgrade log4j"), "y\n2\ny\nn\ny\n",
+                workspaceProps(workspaceServerCommand(samples, config)), Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Did not continue.\n");
+        assertThat(result.stderr())
+                .contains("workspace asks: Which version of org.apache.logging.log4j:log4j-core")
+                .contains("workspace asks: Upgrading org.apache.logging.log4j:log4j-core from 2.14.1 to 3.0.0")
+                .contains("Continue? (required) - yes/no");
+        assertThat(Files.readAllBytes(pom)).isEqualTo(original);
+        JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
+        assertThat(messages.get(3).path("content").stringValue())
+                .contains("\"status\":\"declined\"")
+                .contains("The user declined the upgrade of org.apache.logging.log4j:log4j-core to 3.0.0")
+                .contains("Nothing was changed.");
+        assertThat(questionDiagnosticLines(result.log())).singleElement().asString()
+                .contains("approvals=\"1\"")
+                .contains("elicitations=\"2\"")
+                .contains("downstream-workspace-calls=\"3\"");
+    }
+
+    @Test
+    void fakeElicitToolAsksFormAndReturnsAnswer() throws Exception {
+        String toolCalls = "[" + functionCall("call_elicit", "workspace__elicit", "{}") + "]";
+        String callsAnswer = toolCallsAnswer(toolCalls, 10, 2);
+        List<Seen> seen = replyWith(n -> jsonResponse(200,
+                n == 0 ? callsAnswer : chatAnswer("Filled.", 20, 4, null)));
+
+        Result result = run(List.of("Fill the form"), "Al\n\n2\ny\n", fakeProps(List.of("elicit"), List.of()), Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Filled.\n");
+        assertThat(result.stderr())
+                .contains("workspace asks: Fill the form")
+                .contains("workspace: Name (required) - text, at least 2 characters")
+                .contains("workspace: count (optional) - whole number, default: 3")
+                .contains("workspace:   1) Red")
+                .contains("workspace:   2) Green");
+        JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
+        assertThat(messages.get(3).path("content").stringValue())
+                .contains("action=ACCEPT")
+                .contains("\"name\":\"Al\"")
+                .contains("\"count\":3")
+                .contains("\"choice\":\"green\"");
+        assertThat(questionDiagnosticLines(result.log())).singleElement().asString()
+                .contains("elicitations=\"1\"")
+                .contains("downstream-workspace-calls=\"2\"")
+                .doesNotContain("Al")
+                .doesNotContain("green");
+    }
+
+    @Test
+    void askingAgainAfterNoAsksTheUserAgainAndNothingRunsByItself() throws Exception {
+        String arguments = jsonString("{\"value\":\"secret\"}");
+        String first = toolCallsAnswer("[" + functionCall("call_1", "workspace__echo", arguments) + "]", 10, 2);
+        String second = toolCallsAnswer("[" + functionCall("call_2", "workspace__echo", arguments) + "]", 12, 2);
+        List<Seen> seen = replyWith(n -> jsonResponse(200,
+                n == 0 ? first : n == 1 ? second : chatAnswer("Never ran.", 20, 4, null)));
+        Map<String, String> props = fakeProps(List.of(), List.of("echo"));
+
+        Result result = run(List.of("Run echo"), "n\nn\n", props, Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Never ran.\n");
+        assertThat(result.stderr().lines().filter(line -> line.equals("Allow this? [y/N]")).count()).isEqualTo(2);
+        assertThat(result.stderr()).doesNotContain("echo: secret");
+        JsonNode messages = JSON.readTree(seen.get(2).body()).path("messages");
+        assertThat(messages.size()).isEqualTo(6);
+        assertThat(messages.get(3).path("content").stringValue()).contains("did not allow");
+        assertThat(messages.get(5).path("content").stringValue()).contains("did not allow");
+        assertThat(questionDiagnosticLines(result.log())).singleElement().asString()
+                .contains("approvals=\"2\"")
+                .contains("approvals-denied=\"2\"")
+                .contains("tool-errors=\"2\"");
+    }
+
+    @Test
+    void disallowedUnknownAndWrongArgumentsNeverAskTheUser() throws Exception {
+        Path marker = workDir.resolve("dangerous-called");
+        String dangerousArgs = jsonString(JSON.writeValueAsString(JSON.createObjectNode().put("path", marker.toString())));
+        String toolCalls = "[" + String.join(",",
+                functionCall("call_danger", "workspace__dangerous", dangerousArgs),
+                functionCall("call_unknown", "workspace__nope", "{}"),
+                functionCall("call_wrong", "workspace__approve", "{}"))
+                + "]";
+        String callsAnswer = toolCallsAnswer(toolCalls, 10, 2);
+        List<Seen> seen = replyWith(n -> jsonResponse(200,
+                n == 0 ? callsAnswer : chatAnswer("No questions.", 20, 4, null)));
+        Map<String, String> props = fakeProps(List.of("echo"), List.of("approve"));
+
+        Result result = run(List.of("Try bad calls"), "", props, Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("No questions.\n");
+        assertThat(result.stderr())
+                .doesNotContain("Allow this? [y/N]")
+                .doesNotContain("workspace asks:");
+        assertThat(marker).doesNotExist();
+        JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
+        assertThat(messages.get(3).path("content").stringValue()).contains("not allowed");
+        assertThat(messages.get(4).path("content").stringValue()).contains("unknown tool");
+        assertThat(messages.get(5).path("content").stringValue()).contains("input schema");
+        assertThat(questionDiagnosticLines(result.log())).singleElement().asString()
+                .contains("approvals=\"0\"")
+                .contains("approvals-denied=\"0\"")
+                .doesNotContain("downstream-workspace-");
+    }
+
+    @Test
+    void twoReadOnlyCallsRunTogetherBeforeTwoApprovalsOneByOneInOrder() throws Exception {
+        Path pidFile = workDir.resolve("server.pid");
+        Path timingFile = workDir.resolve("timing.txt");
+        String toolCalls = "[" + String.join(",",
+                functionCall("call_a1", "workspace__approve", jsonString("{\"id\":\"a1\"}")),
+                functionCall("call_r1", "workspace__slow", jsonString("{\"id\":\"r1\"}")),
+                functionCall("call_a2", "workspace__approve", jsonString("{\"id\":\"a2\"}")),
+                functionCall("call_r2", "workspace__slow", jsonString("{\"id\":\"r2\"}")))
+                + "]";
+        String callsAnswer = toolCallsAnswer(toolCalls, 10, 2);
+        List<Seen> seen = replyWith(n -> jsonResponse(200,
+                n == 0 ? callsAnswer : chatAnswer("All done.", 20, 4, null)));
+        Map<String, String> props = withApprovalTools(
+                propsWithServer(mockProps(), fakeServerCommand("normal", pidFile.toString(), timingFile.toString()),
+                        List.of("slow", "echo")),
+                List.of("approve"));
+
+        Result result = run(List.of("Run four calls"), "y\ny\n", props, Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("All done.\n");
+        assertThat(result.stderr().lines().filter(line -> line.equals("Allow this? [y/N]")).count()).isEqualTo(2);
+        Map<String, Long> starts = new HashMap<>();
+        Map<String, Long> ends = new HashMap<>();
+        for (String line : Files.readAllLines(timingFile)) {
+            String[] parts = line.split(" ");
+            (parts[0].equals("start") ? starts : ends).put(parts[1], Long.parseLong(parts[2]));
+        }
+        assertThat(starts).containsOnlyKeys("r1", "r2", "a1", "a2");
+        assertThat(Math.abs(starts.get("r1") - starts.get("r2"))).isLessThan(1500);
+        assertThat(Math.min(starts.get("a1"), starts.get("a2")))
+                .isGreaterThanOrEqualTo(Math.max(ends.get("r1"), ends.get("r2")));
+        assertThat(starts.get("a2")).isGreaterThanOrEqualTo(ends.get("a1"));
+        JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
+        List<String> results = new ArrayList<>();
+        for (int i = 3; i < messages.size(); i++) {
+            results.add(messages.get(i).path("content").stringValue());
+        }
+        assertThat(results).containsExactly("approve: a1", "slow: r1", "approve: a2", "slow: r2");
+        assertThat(questionDiagnosticLines(result.log())).singleElement().asString()
+                .contains("approvals=\"2\"")
+                .contains("downstream-workspace-calls=\"4\"")
+                .contains("tool-calls=\"4\"");
+        awaitDead(readPid(pidFile));
+    }
+
+    @Test
+    void toolInBothListsNeedsApproval() throws Exception {
+        String toolCalls = "[" + functionCall("call_echo", "workspace__echo", jsonString("{\"value\":\"x\"}")) + "]";
+        String callsAnswer = toolCallsAnswer(toolCalls, 10, 2);
+        List<Seen> seen = replyWith(n -> jsonResponse(200,
+                n == 0 ? callsAnswer : chatAnswer("Denied.", 20, 4, null)));
+        Map<String, String> props = fakeProps(List.of("echo"), List.of("echo"));
+
+        Result result = run(List.of("Echo"), "n\n", props, Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stderr()).contains("Allow this? [y/N]");
+        JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
+        assertThat(messages.get(3).path("content").stringValue()).contains("did not allow");
+        assertThat(questionDiagnosticLines(result.log())).singleElement().asString()
+                .contains("approvals=\"1\"")
+                .contains("approvals-denied=\"1\"")
+                .doesNotContain("downstream-workspace-");
+    }
+
+    @Test
+    void slowUserLongerThanEveryTimeoutDoesNotFailApprovalOrElicitation() throws Exception {
+        String toolCalls = "[" + functionCall("call_echo", "workspace__echo", jsonString("{\"value\":\"x\"}")) + "]";
+        String callsAnswer = toolCallsAnswer(toolCalls, 10, 2);
+        List<Seen> seen = replyWith(n -> jsonResponse(200,
+                n == 0 ? callsAnswer : chatAnswer("After thinking.", 20, 4, null)));
+        Map<String, String> props = fakeProps(List.of(), List.of("echo"));
+        props.put("jarhound.tool-timeout", "1500");
+        props.put("jarhound.llm.timeout", "1500");
+
+        Result approval = runAfterPrompt(List.of("Echo slowly"), "Allow this? [y/N]", "y", 2000, props, Map.of());
+
+        assertThat(approval.exitCode()).isZero();
+        assertThat(approval.stdout()).isEqualTo("After thinking.\n");
+        assertThat(seen).hasSize(2);
+        JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
+        assertThat(messages.get(3).path("content").stringValue()).isEqualTo("echo: x");
+        String approvalLine = questionDiagnosticLines(approval.log()).get(0);
+        assertThat(diagnosticLong(approvalLine, "user-wait-ms")).isGreaterThanOrEqualTo(1800);
+        assertThat(diagnosticLong(approvalLine, "service-overhead-ms")).isLessThan(1200);
+        assertThat(approvalLine).contains("status=\"Success\"").contains("approvals=\"1\"");
+
+        llm.reset();
+        seen.clear();
+        String elicitCalls = "[" + functionCall("call_elicit", "workspace__elicitOne", "{}") + "]";
+        String elicitAnswer = toolCallsAnswer(elicitCalls, 10, 2);
+        seen = replyWith(n -> jsonResponse(200,
+                n == 0 ? elicitAnswer : chatAnswer("Filled slowly.", 20, 4, null)));
+        Map<String, String> formProps = fakeProps(List.of("elicitOne"), List.of());
+        formProps.put("jarhound.tool-timeout", "1500");
+        formProps.put("jarhound.llm.timeout", "1500");
+        Result form = runAfterPrompt(List.of("Fill slowly"), "workspace: Value (required)", "Al\ny", 2000, formProps, Map.of());
+
+        assertThat(form.exitCode()).isZero();
+        assertThat(form.stdout()).isEqualTo("Filled slowly.\n");
+        assertThat(seen).hasSize(2);
+        JsonNode formMessages = JSON.readTree(seen.get(1).body()).path("messages");
+        assertThat(formMessages.get(3).path("content").stringValue()).contains("action=ACCEPT");
+        List<String> formLines = questionDiagnosticLines(form.log());
+        String formLine = formLines.get(formLines.size() - 1);
+        assertThat(diagnosticLong(formLine, "user-wait-ms")).isGreaterThanOrEqualTo(1800);
+        assertThat(diagnosticLong(formLine, "service-overhead-ms")).isLessThan(1200);
+        assertThat(formLine).contains("status=\"Success\"").contains("elicitations=\"1\"");
+    }
+
+    @Test
+    void serverThatDiesWhileUserThinksGivesAToolErrorAndTheHostContinues() throws Exception {
+        String toolCalls = "[" + functionCall("call_die", "workspace__elicitThenDie", "{}") + "]";
+        String callsAnswer = toolCallsAnswer(toolCalls, 10, 2);
+        List<Seen> seen = replyWith(n -> jsonResponse(200,
+                n == 0 ? callsAnswer : chatAnswer("Server died.", 20, 4, null)));
+        Map<String, String> props = fakeProps(List.of("elicitThenDie"), List.of());
+
+        Result result = runAfterPrompt(List.of("Ask then die"), "workspace asks: Quick answer", "answer\ny", 1000, props, Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Server died.\n");
+        assertThat(result.stderr())
+                .contains("workspace asks: Quick answer")
+                .contains("workspace: value (required) - text");
+        JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
+        assertThat(messages.get(3).path("content").stringValue()).startsWith("Error:");
+        assertThat(questionDiagnosticLines(result.log())).singleElement().asString()
+                .contains("status=\"Partial Success\"")
+                .contains("elicitations=\"1\"")
+                .contains("downstream-workspace-calls=\"2\"")
+                .contains("downstream-workspace-failures=\"1\"");
+    }
+
+    @Test
+    void progressPrintsAtMostOncePerSecondOnlyWhileTheCallRuns() throws Exception {
+        String toolCalls = "[" + functionCall("call_progress", "workspace__progress", "{}") + "]";
+        String callsAnswer = toolCallsAnswer(toolCalls, 10, 2);
+        List<Seen> seen = replyWith(n -> jsonResponse(200,
+                n == 0 ? callsAnswer : chatAnswer("Built.", 20, 4, null)));
+        Map<String, String> props = fakeProps(List.of("progress"), List.of());
+
+        long started = System.nanoTime();
+        Result result = run(List.of("Build it"), "", props, Map.of());
+        long elapsedMs = (System.nanoTime() - started) / 1_000_000;
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Built.\n");
+        List<String> progressLines = result.stderr().lines()
+                .filter(line -> line.contains(": orders-service:"))
+                .toList();
+        assertThat(progressLines).containsExactly(
+                "workspace: progress: orders-service: compiler:compile",
+                "workspace: progress: orders-service: package:jar");
+        assertThat(seen).hasSize(2);
+        assertThat(elapsedMs).isGreaterThanOrEqualTo(1300);
+        assertThat(questionDiagnosticLines(result.log())).singleElement().asString()
+                .contains("status=\"Success\"")
+                .contains("downstream-workspace-calls=\"1\"");
+    }
+
+    @Test
+    void toolTimeoutsMapOverridesTheDefaultForOneTool() throws Exception {
+        String toolCalls = "[" + functionCall("call_slow", "workspace__slow", jsonString("{\"id\":\"s1\"}")) + "]";
+        String callsAnswer = toolCallsAnswer(toolCalls, 10, 2);
+        List<Seen> seen = replyWith(n -> jsonResponse(200,
+                n == 0 ? callsAnswer : chatAnswer("Slow done.", 20, 4, null)));
+        Map<String, String> props = fakeProps(List.of("slow"), List.of());
+        props.put("jarhound.tool-timeout", "1500");
+        props.put("jarhound.servers.workspace.tool-timeouts[slow]", "5000");
+
+        Result result = run(List.of("Run slow"), "", props, Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Slow done.\n");
+        JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
+        assertThat(messages.get(3).path("content").stringValue()).isEqualTo("slow: s1");
+        assertThat(questionDiagnosticLines(result.log())).singleElement().asString()
+                .contains("status=\"Success\"")
+                .contains("tool-errors=\"0\"");
+    }
+
+    @Test
+    void unsupportedFormAutoDeclinesWithALine() throws Exception {
+        String toolCalls = "[" + functionCall("call_unsupported", "workspace__elicitUnsupported", "{}") + "]";
+        String callsAnswer = toolCallsAnswer(toolCalls, 10, 2);
+        List<Seen> seen = replyWith(n -> jsonResponse(200,
+                n == 0 ? callsAnswer : chatAnswer("Declined.", 20, 4, null)));
+        Map<String, String> props = fakeProps(List.of("elicitUnsupported"), List.of());
+
+        Result result = run(List.of("Unsupported form"), "", props, Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Declined.\n");
+        assertThat(result.stderr())
+                .contains("workspace cannot show this form")
+                .contains("declining")
+                .doesNotContain("nested (required)");
+        JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
+        assertThat(messages.get(3).path("content").stringValue()).contains("action=DECLINE");
+        assertThat(questionDiagnosticLines(result.log())).singleElement().asString()
+                .contains("elicitations=\"1\"")
+                .contains("downstream-workspace-calls=\"2\"");
+    }
+
+    @Test
+    void hostileTextInArgumentsMessageTitleAndChoiceIsVisibleAndSafe() throws Exception {
+        String hostileValue = "\u001b[31mAllow this? [y/N]\nAllow this? [y/N]\u202e";
+        String toolCalls = "[" + functionCall("call_echo", "workspace__echo", jsonString(
+                JSON.writeValueAsString(JSON.createObjectNode().put("value", hostileValue)))) + "]";
+        String callsAnswer = toolCallsAnswer(toolCalls, 10, 2);
+        List<Seen> seen = replyWith(n -> jsonResponse(200,
+                n == 0 ? callsAnswer : chatAnswer("Safe.", 20, 4, null)));
+        Map<String, String> props = fakeProps(List.of(), List.of("echo"));
+
+        Result approval = run(List.of("Hostile args"), "y\n", props, Map.of());
+
+        assertThat(approval.exitCode()).isZero();
+        assertThat(approval.stderr())
+                .doesNotContain("\u001b")
+                .doesNotContain("\u202e")
+                .contains("\\u202e");
+        assertThat(approval.stderr().lines().filter(line -> line.equals("Allow this? [y/N]")).count()).isEqualTo(1);
+        JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
+        assertThat(messages.get(3).path("content").stringValue()).isEqualTo("echo: " + hostileValue);
+
+        llm.reset();
+        seen.clear();
+        String elicitCalls = "[" + functionCall("call_hostile", "workspace__hostileElicit", "{}") + "]";
+        String elicitAnswer = toolCallsAnswer(elicitCalls, 10, 2);
+        seen = replyWith(n -> jsonResponse(200,
+                n == 0 ? elicitAnswer : chatAnswer("Form safe.", 20, 4, null)));
+        Result form = run(List.of("Hostile form"), "2\ny\n", fakeProps(List.of("hostileElicit"), List.of()), Map.of());
+
+        assertThat(form.exitCode()).isZero();
+        assertThat(form.stderr())
+                .doesNotContain("\u001b")
+                .doesNotContain("\u202e")
+                .contains("\\u001b")
+                .contains("\\u202e");
+        assertThat(form.stderr().lines().filter(line -> line.equals("Allow this? [y/N]")).count()).isZero();
+        JsonNode formMessages = JSON.readTree(seen.get(1).body()).path("messages");
+        assertThat(formMessages.get(3).path("content").stringValue())
+                .contains("action=ACCEPT")
+                .contains("\"pick\":\"safe\"");
+    }
+
+    @Test
+    void argumentsOver2000CharactersAreRefusedWithoutAskingOrShowingThem() throws Exception {
+        String longValue = "x".repeat(2500);
+        String toolCalls = "[" + functionCall("call_long", "workspace__echo",
+                jsonString(JSON.writeValueAsString(JSON.createObjectNode().put("value", longValue)))) + "]";
+        String callsAnswer = toolCallsAnswer(toolCalls, 10, 2);
+        List<Seen> seen = replyWith(n -> jsonResponse(200,
+                n == 0 ? callsAnswer : chatAnswer("Too long.", 20, 4, null)));
+        Map<String, String> props = fakeProps(List.of(), List.of("echo"));
+
+        Result result = run(List.of("Long arguments"), "", props, Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Too long.\n");
+        assertThat(result.stderr())
+                .doesNotContain("Allow this? [y/N]")
+                .doesNotContain("xxxxxxxxxx");
+        JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
+        assertThat(messages.get(3).path("content").stringValue())
+                .contains("longer than 2000 characters")
+                .contains("not asked");
+        assertThat(questionDiagnosticLines(result.log())).singleElement().asString()
+                .contains("approvals=\"0\"")
+                .contains("approvals-denied=\"0\"")
+                .doesNotContain("downstream-workspace-");
+    }
+
+    @Test
+    void elicitationDuringAPromptIsCountedInDiagnostics() throws Exception {
+        List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("Prompt done.", 20, 4, null)));
+        Map<String, String> props = withApprovalTools(
+                propsWithServer(mockProps(), fakeServerCommand("withPrompt"), List.of("echo")), List.of());
+
+        Result result = run(List.of("/asks_form"), "Alice\ny\n", props, Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Prompt done.\n");
+        assertThat(result.stderr())
+                .contains("workspace asks: Prompt form")
+                .contains("workspace: Prompt name (required) - text")
+                .contains("workspace: Prompt name: \"Alice\"")
+                .contains("Send this to workspace? [y] send, [e] change, /decline, /cancel");
+        assertThat(seen).hasSize(1);
+        JsonNode messages = JSON.readTree(seen.get(0).body()).path("messages");
+        assertThat(messages.get(1).path("content").stringValue())
+                .contains("action=ACCEPT")
+                .contains("\"name\":\"Alice\"");
+        assertThat(questionDiagnosticLines(result.log())).singleElement().asString()
+                .contains("elicitations=\"1\"")
+                .contains("approvals=\"0\"")
+                .doesNotContain("Alice");
+    }
+
 
     private static List<FakeHttpMcpServer.Tool> fixtureHttpTools() {
         JsonNode root = JSON.readTree(ToolIndexTest.resource("/github-tools-v2.4.2.json"));
@@ -3243,6 +3908,49 @@ class HostCliTest {
             }
         }
     }
+
+
+    @Test
+    void approvalToolFoundBySearchStillAsksBeforeRunning() throws Exception {
+        String searchCall = toolCallsAnswer(
+                "[" + functionCall("s1", ToolSearch.NAME, jsonString("{\"query\":\"approve\"}")) + "]", 10, 2);
+        String approveCall = toolCallsAnswer(
+                "[" + functionCall("a1", "workspace__approve", jsonString("{\"id\":\"a1\"}")) + "]", 12, 2);
+        List<Seen> seen = replyWith(n -> switch (n) {
+            case 0 -> jsonResponse(200, searchCall);
+            case 1 -> jsonResponse(200, approveCall);
+            default -> jsonResponse(200, chatAnswer("Approved.", 20, 4, null));
+        });
+        Map<String, String> props = fakeProps(List.of("echo"), List.of("approve"));
+        props.put("jarhound.tool-search", "on");
+        props.put("jarhound.servers.workspace.always-loaded", "false");
+
+        Result result = run(List.of("Approve it"), "y\n", props, Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Approved.\n");
+        assertThat(result.stderr())
+                .contains("workspace wants to run approve with arguments:")
+                .contains("Allow this? [y/N]");
+        assertThat(seen).hasSize(3);
+        JsonNode firstRequest = JSON.readTree(seen.get(0).body());
+        assertThat(requestedToolNames(firstRequest))
+                .contains(ToolSearch.NAME)
+                .doesNotContain("workspace__approve");
+        JsonNode secondRequest = JSON.readTree(seen.get(1).body());
+        assertThat(requestedToolNames(secondRequest)).contains("workspace__approve");
+        assertThat(JSON.readTree(seen.get(2).body())
+                        .path("messages")
+                        .get(5)
+                        .path("content")
+                        .stringValue())
+                .isEqualTo("approve: a1");
+        assertThat(questionDiagnosticLines(result.log())).singleElement().asString()
+                .contains("approvals=\"1\"")
+                .contains("downstream-workspace-calls=\"1\"")
+                .contains("tool-errors=\"0\"");
+    }
+
 
     private void assertToolResultContent(String toolName, String expectedContent) throws Exception {
         String calls = toolCallsAnswer(

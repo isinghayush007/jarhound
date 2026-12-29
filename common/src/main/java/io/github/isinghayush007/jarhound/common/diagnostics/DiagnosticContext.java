@@ -9,6 +9,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -37,6 +38,7 @@ public final class DiagnosticContext {
     private final ConcurrentLinkedQueue<DownstreamCall> calls = new ConcurrentLinkedQueue<>();
     private final AtomicReference<Status> status = new AtomicReference<>(Status.SUCCESS);
     private final AtomicReference<String> error = new AtomicReference<>();
+    private final ConcurrentLinkedQueue<long[]> waits = new ConcurrentLinkedQueue<>();
 
     public DiagnosticContext() {
         this(Clock.systemUTC());
@@ -50,6 +52,24 @@ public final class DiagnosticContext {
     public void add(String key, Object value) {
         if (key != null && value != null) {
             values.put(key, String.valueOf(value));
+        }
+    }
+
+
+    public void increment(String key) {
+        if (key != null) {
+            values.merge(key, "1", (current, one) -> Long.toString(Long.parseLong(current) + 1));
+        }
+    }
+
+    /** Measures the time the work waits for the user, which is kept out of downstream and overhead time. */
+    public <T> T userWait(Supplier<T> work) {
+        long[] interval = {clock.millis(), Long.MAX_VALUE};
+        waits.add(interval);
+        try {
+            return work.get();
+        } finally {
+            interval[1] = clock.millis();
         }
     }
 
@@ -91,6 +111,7 @@ public final class DiagnosticContext {
 
         long totalLatency = Math.max(0, now - startMillis);
         long downstreamLatency = downstreamLatency(now);
+        long userWait = waitLatency(now);
         Status current = status.get();
         if (current == Status.SUCCESS
                 && calls.stream().anyMatch(call -> call.error() != null)) {
@@ -102,7 +123,9 @@ public final class DiagnosticContext {
         }
         snapshot.put("total-latency-ms", Long.toString(totalLatency));
         snapshot.put("downstream-latency-ms", Long.toString(downstreamLatency));
-        snapshot.put("service-overhead-ms", Long.toString(Math.max(0, totalLatency - downstreamLatency)));
+        snapshot.put("user-wait-ms", Long.toString(userWait));
+        snapshot.put(
+                "service-overhead-ms", Long.toString(Math.max(0, totalLatency - downstreamLatency - userWait)));
         return snapshot;
     }
 
@@ -132,16 +155,26 @@ public final class DiagnosticContext {
 
     // Wall-clock time covered by downstream calls, counting overlaps once and running calls up to now.
     private long downstreamLatency(long now) {
-        List<long[]> intervals = calls.stream()
+        return unionMillis(calls.stream()
                 .map(call -> new long[] {call.startMillis(), call.endMillis(now)})
+                .toList());
+    }
+
+    private long waitLatency(long now) {
+        return unionMillis(waits.stream()
+                .map(wait -> new long[] {wait[0], Math.min(wait[1], now)})
+                .toList());
+    }
+
+    private static long unionMillis(List<long[]> intervals) {
+        List<long[]> sorted = intervals.stream()
                 .sorted((a, b) -> Long.compare(a[0], b[0]))
                 .toList();
-
         long total = 0;
         long start = 0;
         long end = 0;
         boolean open = false;
-        for (long[] interval : intervals) {
+        for (long[] interval : sorted) {
             long nextStart = interval[0];
             long nextEnd = Math.max(nextStart, interval[1]);
             if (!open) {
