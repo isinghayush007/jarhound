@@ -44,7 +44,7 @@ final class Terminal {
     private final PrintStream err;
     private final boolean systemStreams;
     private final ReentrantLock interactionLock = new ReentrantLock();
-    private final ReentrantLock inputLock = new ReentrantLock();
+    private final ReentrantLock inputLock = new ReentrantLock(true);
     private final Condition inputChanged = inputLock.newCondition();
     private final StringBuilder pendingInput = new StringBuilder();
     private final Object printLock = new Object();
@@ -128,6 +128,8 @@ final class Terminal {
         session.setLocalFlag(Attributes.LocalFlag.ICANON, false);
         session.setLocalFlag(Attributes.LocalFlag.ECHO, false);
         session.setLocalFlag(Attributes.LocalFlag.IEXTEN, false);
+        session.setControlChar(Attributes.ControlChar.VMIN, 0);
+        session.setControlChar(Attributes.ControlChar.VTIME, 1);
         terminal.setAttributes(session);
         inputWatcher = Thread.ofPlatform()
                 .daemon(true)
@@ -168,6 +170,10 @@ final class Terminal {
                 if (closed) {
                     return;
                 }
+                if (questionOpen) {
+                    // A question is being shown or sits between its lines: early keys are never answers.
+                    continue;
+                }
                 if (character == 3) {
                     Thread worker = workingThread.get();
                     if (worker != null) {
@@ -192,7 +198,7 @@ final class Terminal {
     }
 
     private boolean watchingInput() {
-        return workingThread.get() != null && !questionOpen;
+        return questionOpen || workingThread.get() != null;
     }
 
     private void signalInputChanged() {
@@ -201,6 +207,28 @@ final class Terminal {
             inputChanged.signalAll();
         } finally {
             inputLock.unlock();
+        }
+    }
+
+    private Optional<String> readAnswerWithEmptyInput() {
+        inputLock.lock();
+        try {
+            pendingInput.setLength(0);
+            discardTerminalInput();
+            return Optional.of(answerReader.readLine(""));
+        } finally {
+            inputLock.unlock();
+        }
+    }
+
+    // Discards keys typed before a question becomes answerable, so they can never answer it.
+    private void discardTerminalInput() {
+        try {
+            while (jline.reader().read(10L) >= 0) {
+                // Kept out of the question on purpose.
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // The terminal closed while draining; the question read will report it.
         }
     }
 
@@ -293,7 +321,13 @@ final class Terminal {
     void beginQuestion() {
         interactionLock.lock();
         questionOpen = true;
-        signalInputChanged();
+        inputLock.lock();
+        try {
+            pendingInput.setLength(0);
+            inputChanged.signalAll();
+        } finally {
+            inputLock.unlock();
+        }
     }
 
     void endQuestion() {
@@ -332,7 +366,7 @@ final class Terminal {
     private Optional<String> readAnswerLine() {
         Future<Optional<String>> future = answerExecutor.submit(() -> {
             try {
-                return readLineWithInputLock(answerReader, () -> Optional.of(answerReader.readLine("")));
+                return readAnswerWithEmptyInput();
             } catch (UserInterruptException e) {
                 Thread.interrupted();
                 return Optional.of("/cancel");
@@ -396,23 +430,28 @@ final class Terminal {
     }
 
     void close() {
-        Thread watcher;
-        inputLock.lock();
-        try {
-            closed = true;
-            inputChanged.signalAll();
-            watcher = inputWatcher;
-            inputWatcher = null;
-        } finally {
-            inputLock.unlock();
-        }
+        closed = true;
+        Thread watcher = inputWatcher;
+        inputWatcher = null;
         if (watcher != null) {
             watcher.interrupt();
-            try {
-                watcher.join(200);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+        }
+        ExecutorService executor = answerExecutor;
+        answerExecutor = null;
+        if (executor != null) {
+            executor.shutdownNow();
+        }
+        try {
+            if (inputLock.tryLock(500, TimeUnit.MILLISECONDS)) {
+                try {
+                    pendingInput.setLength(0);
+                    inputChanged.signalAll();
+                } finally {
+                    inputLock.unlock();
+                }
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
         synchronized (printLock) {
             org.jline.terminal.Terminal terminal = jline;
@@ -435,10 +474,12 @@ final class Terminal {
                 }
             }
         }
-        ExecutorService executor = answerExecutor;
-        answerExecutor = null;
-        if (executor != null) {
-            executor.shutdownNow();
+        if (watcher != null) {
+            try {
+                watcher.join(200);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
