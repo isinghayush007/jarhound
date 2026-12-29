@@ -7,14 +7,19 @@ import static org.mockserver.model.HttpResponse.response;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -23,6 +28,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -246,6 +252,7 @@ class HostCliTest {
         props.put("jarhound.llm.model", "test-model");
         props.put("jarhound.llm.timeout", "5000");
         props.put("jarhound.tool-timeout", "5000");
+        props.put("jarhound.run-code", "off");
         return props;
     }
 
@@ -293,6 +300,121 @@ class HostCliTest {
         Map<String, String> props = new HashMap<>(base);
         props.putAll(serverConfig(command, readOnlyTools));
         return props;
+    }
+
+    private static Map<String, String> withRunCode(Map<String, String> base, String mode) {
+        Map<String, String> props = new HashMap<>(base);
+        props.put("jarhound.run-code", mode);
+        return props;
+    }
+
+    private static String runCodeCall(String id, String code) {
+        String arguments = JSON.writeValueAsString(JSON.createObjectNode().put("code", code));
+        return functionCall(id, "run_code", jsonString(arguments));
+    }
+
+    private static List<String> toolNames(JsonNode request) {
+        List<String> names = new ArrayList<>();
+        request.path("tools")
+                .forEach(tool -> names.add(tool.path("function").path("name").stringValue()));
+        return names;
+    }
+
+    private static Map<String, String> propsWithAdvisoryUrl(
+            Map<String, String> base, String url, List<String> readOnlyTools) {
+        Map<String, String> props = new HashMap<>(base);
+        props.putAll(advisoryConfig(url, readOnlyTools));
+        return props;
+    }
+
+    private static void requireDocker() {
+        if (!RunCode.dockerAvailable(5000)) {
+            if (System.getenv("CI") != null || System.getenv("GITHUB_ACTIONS") != null) {
+                throw new AssertionError("Docker sandbox tests must run in CI");
+            }
+            Assumptions.assumeTrue(false, "Docker or jarhound-sandbox image is missing");
+        }
+    }
+
+    private static Path advisoryServerJar() {
+        return Path.of(System.getProperty("user.dir"), "..", "advisory-server", "target", "advisory-server.jar")
+                .toAbsolutePath()
+                .normalize();
+    }
+
+    private static String advisoryFixture(String name) throws IOException {
+        return Files.readString(Path.of(
+                System.getProperty("user.dir"),
+                "..",
+                "advisory-server",
+                "src",
+                "test",
+                "resources",
+                "fixtures",
+                name));
+    }
+
+    private static int freePort() throws IOException {
+        try (ServerSocket socket = new ServerSocket(0)) {
+            return socket.getLocalPort();
+        }
+    }
+
+    // Starts the real advisory server jar against the given OSV and deps.dev base URL.
+    private Process startAdvisoryServer(int port, String sourcesUrl, Path log) throws Exception {
+        ProcessBuilder builder = new ProcessBuilder(
+                javaExecutable(), "-jar", advisoryServerJar().toString());
+        builder.environment().put("SERVER_PORT", Integer.toString(port));
+        builder.environment().put("JARHOUND_ADVISORY_OSV_URL", sourcesUrl);
+        builder.environment().put("JARHOUND_ADVISORY_DEPS_DEV_URL", sourcesUrl);
+        builder.redirectErrorStream(true);
+        builder.redirectOutput(log.toFile());
+        Process process = builder.start();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (System.nanoTime() < deadline) {
+            if (!process.isAlive()) {
+                throw new AssertionError("Advisory server exited: " + Files.readString(log));
+            }
+            try (Socket socket = new Socket()) {
+                socket.connect(new InetSocketAddress("127.0.0.1", port), 200);
+                return process;
+            } catch (IOException e) {
+                Thread.sleep(100);
+            }
+        }
+        stopProcess(process);
+        throw new AssertionError("Advisory server did not start: " + Files.readString(log));
+    }
+
+    private static void stopProcess(Process process) throws InterruptedException {
+        if (process == null || !process.isAlive()) {
+            return;
+        }
+        process.destroy();
+        if (!process.waitFor(5, TimeUnit.SECONDS)) {
+            process.destroyForcibly();
+            process.waitFor(5, TimeUnit.SECONDS);
+        }
+    }
+
+    private static Set<String> sandboxContainers(String prefix) {
+        Set<String> names = new LinkedHashSet<>();
+        try {
+            Process process = new ProcessBuilder("docker", "ps", "-a", "--format", "{{.Names}}")
+                    .redirectErrorStream(true)
+                    .start();
+            process.getOutputStream().close();
+            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            if (!process.waitFor(10, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+            }
+            output.lines().map(String::strip).filter(name -> name.startsWith(prefix)).forEach(names::add);
+        } catch (IOException e) {
+            // Docker vanished; the test setup check already ran.
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return names;
     }
 
     private static String toolCallsAnswer(String toolCallsJson, long promptTokens, long completionTokens) {
@@ -2683,5 +2805,432 @@ class HostCliTest {
                     .contains("workspace repo://services");
             assertThat(result.stderr()).contains("Server advisory did not answer:");
         }
+    }
+
+    @Test
+    void runCodeOffersSignaturesAndCallsTheServerTool() throws Exception {
+        String program = "print(workspace.echo(value=\"hi\"))";
+        String callsAnswer = toolCallsAnswer("[" + runCodeCall("call_code", program) + "]", 10, 2);
+        List<Seen> seen = replyWith(n -> jsonResponse(200, n == 0 ? callsAnswer : chatAnswer("Done.", 20, 4, null)));
+        Map<String, String> props = propsWithServer(
+                withRunCode(mockProps(), "on"), fakeServerCommand("normal"), List.of("echo"));
+
+        Result result = run(List.of("Run a program"), "", props, Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Done.\n");
+        assertThat(result.stderr())
+                .contains("run_code:")
+                .contains(program)
+                .containsPattern("run_code: 1 call in \\d+\\.\\d s")
+                .doesNotContain("workspace: echo");
+        assertThat(seen).hasSize(2);
+        JsonNode firstRequest = JSON.readTree(seen.get(0).body());
+        assertThat(toolNames(firstRequest)).containsExactly("workspace__echo", "run_code");
+        JsonNode runCodeDefinition = firstRequest.path("tools").get(1).path("function");
+        assertThat(runCodeDefinition.path("description").stringValue())
+                .contains("workspace.echo(value: str) -> str")
+                .contains("Example:")
+                .contains("workspace.list_dependencies")
+                .doesNotContain("workspace.dangerous")
+                .doesNotContain("workspace.fail");
+        JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
+        assertThat(messages.get(3).path("tool_call_id").stringValue()).isEqualTo("call_code");
+        assertThat(messages.get(3).path("content").stringValue()).isEqualTo("echo: hi\n");
+        List<String> lines = questionDiagnosticLines(result.log());
+        assertThat(lines).hasSize(1);
+        assertThat(lines.get(0))
+                .contains("status=\"Success\"")
+                .contains("tool-calls=\"1\"")
+                .contains("tool-errors=\"0\"")
+                .contains("code-runs=\"1\"")
+                .contains("code-errors=\"0\"")
+                .contains("code-calls=\"1\"")
+                .contains("downstream-workspace-calls=\"1\"")
+                .doesNotContain("echo: hi")
+                .doesNotContain("print(workspace");
+    }
+
+    @Test
+    void log4shellOverAllSamplesInOneProgramWithRealServers() throws Exception {
+        requireDocker();
+        String osvFixture = advisoryFixture("log4j-core-2.14.1-osv.json");
+        llm.when(request().withPath("/v1/query")).respond((ExpectationResponseCallback) req -> {
+            String body = req.getBodyAsString();
+            if (body.contains("org.apache.logging.log4j:log4j-core") && body.contains("2.14.1")) {
+                return jsonResponse(200, osvFixture);
+            }
+            return jsonResponse(200, "{\"vulns\":[]}");
+        });
+        llm.when(request().withMethod("GET"))
+                .respond((ExpectationResponseCallback) req -> jsonResponse(200, "{}"));
+        String program = """
+                services = []
+                for service in workspace.list_services()["services"]:
+                    deps = workspace.list_dependencies(service=service["name"])["dependencies"]
+                    for dep in deps:
+                        if dep["package"] == "org.apache.logging.log4j:log4j-core":
+                            report = advisory.query_vulnerabilities(
+                                package=dep["package"], version=dep["version"])
+                            if any("CVE-2021-44228" in item["aliases"]
+                                   for item in report["vulnerabilities"]):
+                                services.append(service["name"])
+                print(",".join(sorted(services)))
+                """.stripTrailing();
+        String callsAnswer = toolCallsAnswer("[" + runCodeCall("call_log4shell", program) + "]", 10, 2);
+        List<Seen> seen = replyWith(n -> jsonResponse(
+                200, n == 0 ? callsAnswer : chatAnswer("orders-service, notifications-service", 50, 5, null)));
+        int port = freePort();
+        Process advisory = startAdvisoryServer(
+                port, "http://127.0.0.1:" + llmPort, workDir.resolve("advisory.log"));
+        try {
+            Map<String, String> props = propsWithAdvisoryUrl(
+                    withRunCode(mockProps(), "auto"),
+                    "http://127.0.0.1:" + port + "/mcp",
+                    List.of("query_vulnerabilities", "list_versions", "find_safe_version"));
+
+            Result result = run(
+                    List.of("Which services in the workspace are affected by Log4Shell (CVE-2021-44228)? "
+                            + "List their names as a comma-separated list."),
+                    "",
+                    props,
+                    Map.of());
+
+            assertThat(result.exitCode()).isZero();
+            assertThat(result.stdout()).isEqualTo("orders-service, notifications-service\n");
+            assertThat(result.stderr())
+                    .contains("run_code:")
+                    .contains("for service in workspace.list_services()")
+                    .containsPattern("run_code: 9 calls in \\d+\\.\\d s")
+                    .doesNotContain("workspace: list_services")
+                    .doesNotContain("advisory: query_vulnerabilities");
+            assertThat(seen).hasSize(2);
+            JsonNode firstRequest = JSON.readTree(seen.get(0).body());
+            assertThat(toolNames(firstRequest))
+                    .containsExactly(
+                            "workspace__list_services",
+                            "workspace__list_dependencies",
+                            "advisory__query_vulnerabilities",
+                            "advisory__find_safe_version",
+                            "advisory__list_versions",
+                            "run_code");
+            JsonNode toolMessage = JSON.readTree(seen.get(1).body())
+                    .path("messages")
+                    .get(3);
+            assertThat(toolMessage.path("content").stringValue())
+                    .isEqualTo("notifications-service,orders-service\n");
+            List<String> lines = questionDiagnosticLines(result.log());
+            assertThat(lines).hasSize(1);
+            assertThat(lines.get(0))
+                    .contains("status=\"Success\"")
+                    .contains("llm-requests=\"2\"")
+                    .contains("tool-calls=\"1\"")
+                    .contains("tool-errors=\"0\"")
+                    .contains("code-runs=\"1\"")
+                    .contains("code-errors=\"0\"")
+                    .contains("code-calls=\"9\"")
+                    .contains("downstream-workspace-calls=\"7\"")
+                    .contains("downstream-workspace-failures=\"0\"")
+                    .contains("downstream-advisory-calls=\"2\"")
+                    .contains("downstream-advisory-failures=\"0\"")
+                    .doesNotContain("for service in")
+                    .doesNotContain("notifications-service")
+                    .doesNotContain("CVE-2021-44228");
+        } finally {
+            stopProcess(advisory);
+        }
+    }
+
+    @Test
+    void runCodeRefusalsCanBeCaughtInPythonAndTheProgramGoesOn() throws Exception {
+        requireDocker();
+        try (FakeHttpMcpServer advisory = new FakeHttpMcpServer(
+                List.of(FakeHttpMcpServer.Tool.withArguments(
+                        "query_vulnerabilities",
+                        "Check a package version.",
+                        List.of("package", "version"),
+                        arguments -> "vulnerable")),
+                "Advisory instructions.")) {
+            String program = """
+                    caught = []
+                    try:
+                        workspace.echo()
+                    except ToolError as e:
+                        caught.append("wrong-arguments")
+                    try:
+                        workspace.dangerous(path="x")
+                    except (ToolError, AttributeError) as e:
+                        caught.append("needs-approval")
+                    try:
+                        workspace.nope()
+                    except (ToolError, AttributeError) as e:
+                        caught.append("unknown-tool")
+                    try:
+                        advisory.echo(value="x")
+                    except (ToolError, AttributeError) as e:
+                        caught.append("other-server")
+                    print(",".join(caught))
+                    """.stripTrailing();
+            String callsAnswer = toolCallsAnswer("[" + runCodeCall("call_refused", program) + "]", 10, 2);
+            List<Seen> seen = replyWith(n -> jsonResponse(
+                    200, n == 0 ? callsAnswer : chatAnswer("Caught.", 20, 4, null)));
+            Map<String, String> props = propsWithAdvisory(
+                    withRunCode(propsWithServer(mockProps(), fakeServerCommand("normal"), List.of("echo")), "on"),
+                    advisory,
+                    List.of("query_vulnerabilities"));
+
+            Result result = run(List.of("Try refused calls"), "", props, Map.of());
+
+            assertThat(result.exitCode()).isZero();
+            assertThat(result.stdout()).isEqualTo("Caught.\n");
+            JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
+            assertThat(messages.get(3).path("content").stringValue())
+                    .isEqualTo("wrong-arguments,needs-approval,unknown-tool,other-server\n");
+            List<String> lines = questionDiagnosticLines(result.log());
+            assertThat(lines).hasSize(1);
+            assertThat(lines.get(0))
+                    .contains("status=\"Success\"")
+                    .contains("code-runs=\"1\"")
+                    .contains("code-errors=\"0\"")
+                    .contains("code-calls=\"1\"")
+                    .contains("tool-errors=\"0\"")
+                    .doesNotContain("downstream-workspace-")
+                    .doesNotContain("downstream-advisory-");
+        }
+    }
+
+    @Test
+    void runCodeHandlesSlowAndHugeToolResultsAndKeepsHandlerTimeOutOfProgramLimit() throws Exception {
+        requireDocker();
+        String program = """
+                slow = workspace.slow(id="x")
+                big = workspace.huge()
+                print(slow, len(big))
+                """.stripTrailing();
+        String callsAnswer = toolCallsAnswer("[" + runCodeCall("call_big", program) + "]", 10, 2);
+        List<Seen> seen = replyWith(n -> jsonResponse(
+                200, n == 0 ? callsAnswer : chatAnswer("Done.", 20, 4, null)));
+        Map<String, String> props = propsWithServer(
+                withRunCode(mockProps(), "on"),
+                fakeServerCommand("normal"),
+                List.of("slow", "huge"));
+
+        Result result = run(List.of("Run slow and huge calls"), "", props, Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Done.\n");
+        assertThat(result.stderr()).containsPattern("run_code: 2 calls in \\d+\\.\\d s");
+        JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
+        assertThat(messages.get(3).path("content").stringValue()).isEqualTo("slow: x 3000000\n");
+        List<String> lines = questionDiagnosticLines(result.log());
+        assertThat(lines).hasSize(1);
+        assertThat(lines.get(0))
+                .contains("status=\"Success\"")
+                .contains("code-runs=\"1\"")
+                .contains("code-errors=\"0\"")
+                .contains("code-calls=\"2\"")
+                .contains("downstream-workspace-calls=\"2\"")
+                .contains("downstream-workspace-failures=\"0\"");
+    }
+
+    @Test
+    void runCodeToolFailureBecomesPythonExceptionAndUncaughtProgramErrorHasLine() throws Exception {
+        requireDocker();
+        String caughtProgram = """
+                try:
+                    workspace.fail()
+                except ToolError as error:
+                    print("caught:", error)
+                """.stripTrailing();
+        String failingProgram = "x = 1\nprint(\"before\")\nraise ValueError(\"boom\")";
+        List<Seen> seen = replyWith(n -> switch (n) {
+            case 0 -> jsonResponse(200, toolCallsAnswer("[" + runCodeCall("call_caught", caughtProgram) + "]", 10, 2));
+            case 1 -> jsonResponse(200, toolCallsAnswer("[" + runCodeCall("call_fail_program", failingProgram) + "]", 10, 2));
+            default -> jsonResponse(200, chatAnswer("Recovered.", 20, 4, null));
+        });
+        Map<String, String> props = propsWithServer(
+                withRunCode(mockProps(), "on"), fakeServerCommand("normal"), List.of("fail"));
+
+        Result result = run(List.of("Run failing calls"), "", props, Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Recovered.\n");
+        assertThat(seen).hasSize(3);
+        assertThat(JSON.readTree(seen.get(1).body()).path("messages").get(3).path("content").stringValue())
+                .isEqualTo("caught: server failure text\n");
+        JsonNode finalMessages = JSON.readTree(seen.get(2).body()).path("messages");
+        assertThat(finalMessages.get(5).path("content").stringValue())
+                .isEqualTo("before\nError: ValueError: boom (line 3)");
+        List<String> lines = questionDiagnosticLines(result.log());
+        assertThat(lines).hasSize(1);
+        assertThat(lines.get(0))
+                .contains("status=\"Partial Success\"")
+                .contains("code-runs=\"2\"")
+                .contains("code-errors=\"1\"")
+                .contains("code-calls=\"1\"")
+                .contains("tool-calls=\"2\"")
+                .contains("tool-errors=\"1\"")
+                .contains("downstream-workspace-calls=\"1\"")
+                .contains("downstream-workspace-failures=\"1\"");
+    }
+
+    @Test
+    void runCodeProgramThatPrintsNothingReturnsNoOutput() throws Exception {
+        requireDocker();
+        String callsAnswer = toolCallsAnswer("[" + runCodeCall("call_empty", "x = 1") + "]", 10, 2);
+        List<Seen> seen = replyWith(n -> jsonResponse(
+                200, n == 0 ? callsAnswer : chatAnswer("Done.", 20, 4, null)));
+        Map<String, String> props = withRunCode(mockProps(), "on");
+
+        Result result = run(List.of("Run empty program"), "", props, Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(JSON.readTree(seen.get(1).body()).path("messages").get(3).path("content").stringValue())
+                .isEqualTo("(no output)");
+        assertThat(questionDiagnosticLines(result.log()).get(0))
+                .contains("code-runs=\"1\"")
+                .contains("code-errors=\"0\"")
+                .contains("code-calls=\"0\"");
+    }
+
+    @Test
+    void fourthRunCodeAfterThreeFailedProgramsIsRefused() throws Exception {
+        requireDocker();
+        String failing = "x = 1\nprint(\"before\")\nraise ValueError(\"boom\")";
+        List<Seen> seen = replyWith(n -> jsonResponse(
+                200,
+                n < 4
+                        ? toolCallsAnswer("[" + runCodeCall("call_" + n, failing) + "]", 10, 2)
+                        : chatAnswer("Use direct calls.", 20, 4, null)));
+        Map<String, String> props = withRunCode(mockProps(), "on");
+
+        Result result = run(List.of("Fail four times"), "", props, Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Use direct calls.\n");
+        assertThat(seen).hasSize(5);
+        JsonNode finalMessages = JSON.readTree(seen.get(4).body()).path("messages");
+        assertThat(finalMessages).hasSize(10);
+        assertThat(finalMessages.get(3).path("content").stringValue())
+                .contains("before")
+                .contains("ValueError: boom")
+                .contains("(line 3)");
+        assertThat(finalMessages.get(9).path("content").stringValue())
+                .contains("direct tool calls");
+        long summaries = result.stderr()
+                .lines()
+                .filter(line -> line.startsWith("run_code: ") && line.contains(" in "))
+                .count();
+        assertThat(summaries).isEqualTo(3);
+        List<String> lines = questionDiagnosticLines(result.log());
+        assertThat(lines).hasSize(1);
+        assertThat(lines.get(0))
+                .contains("code-runs=\"3\"")
+                .contains("code-errors=\"3\"")
+                .contains("code-calls=\"0\"")
+                .contains("tool-calls=\"4\"");
+    }
+
+    @Test
+    void hostStoppedWhileProgramRunsLeavesNoContainer() throws Exception {
+        requireDocker();
+        String program = "import time\ntime.sleep(30)";
+        String callsAnswer = toolCallsAnswer("[" + runCodeCall("call_sleep", program) + "]", 10, 2);
+        replyWith(n -> jsonResponse(200, callsAnswer));
+        Map<String, String> props = withRunCode(mockProps(), "on");
+        Path in = workDir.resolve("stdin.txt");
+        Path out = workDir.resolve("stdout.txt");
+        Path err = workDir.resolve("stderr.txt");
+        Files.writeString(in, "");
+        ProcessBuilder builder = hostProcess(hostCommand(List.of("Run a sleeping program"), props), Map.of());
+        builder.redirectInput(in.toFile());
+        builder.redirectOutput(out.toFile());
+        builder.redirectError(err.toFile());
+        Process process = builder.start();
+        try {
+            String prefix = "jarhound-sandbox-" + process.pid() + "-";
+            String container = null;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            while (System.nanoTime() < deadline && process.isAlive()) {
+                Set<String> current = sandboxContainers(prefix);
+                if (!current.isEmpty()) {
+                    container = current.iterator().next();
+                    break;
+                }
+                Thread.sleep(100);
+            }
+            assertThat(container)
+                    .as("running sandbox container; stderr: %s", Files.exists(err) ? Files.readString(err) : "")
+                    .isNotNull();
+            process.destroy();
+            assertThat(process.waitFor(10, TimeUnit.SECONDS)).isTrue();
+            long gone = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (System.nanoTime() < gone && !sandboxContainers(prefix).isEmpty()) {
+                Thread.sleep(100);
+            }
+            assertThat(sandboxContainers(prefix)).as("sandbox containers left behind").isEmpty();
+        } finally {
+            if (process.isAlive()) {
+                process.destroyForcibly();
+                process.waitFor(5, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @Test
+    void autoWithoutDockerOffersNoRunCodeAndNothingAboutItInThePrompt() throws Exception {
+        Path emptyPath = Files.createDirectories(workDir.resolve("empty-path"));
+        List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("Still here.", 5, 2, null)));
+        Map<String, String> props = withRunCode(mockProps(), "auto");
+
+        Result result = run(List.of("Hello"), "", props, Map.of("PATH", emptyPath.toString()));
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Still here.\n");
+        assertThat(result.stderr()).isEmpty();
+        assertThat(seen).hasSize(1);
+        String body = seen.get(0).body();
+        assertThat(body).doesNotContain("run_code");
+        assertThat(toolNames(JSON.readTree(body))).doesNotContain("run_code");
+    }
+
+    @Test
+    void autoWithoutTheImageOffersNoRunCodeAndNothingAboutItInThePrompt() throws Exception {
+        Path bin = Files.createDirectories(workDir.resolve("fake-bin"));
+        Path docker = bin.resolve("docker");
+        Files.writeString(docker, "#!/bin/sh\nexit 1\n");
+        assertThat(docker.toFile().setExecutable(true)).isTrue();
+        List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("Still here.", 5, 2, null)));
+        Map<String, String> props = withRunCode(mockProps(), "auto");
+
+        Result result = run(List.of("Hello"), "", props, Map.of("PATH", bin.toString()));
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Still here.\n");
+        assertThat(result.stderr()).isEmpty();
+        assertThat(seen).hasSize(1);
+        String body = seen.get(0).body();
+        assertThat(body).doesNotContain("run_code");
+        assertThat(toolNames(JSON.readTree(body))).doesNotContain("run_code");
+    }
+
+    @Test
+    void autoDockerCheckNeverWaitsMoreThanTheLimit() throws Exception {
+        Path bin = Files.createDirectories(workDir.resolve("slow-bin"));
+        Path docker = bin.resolve("docker");
+        Files.writeString(docker, "#!/bin/sh\nexec /bin/sleep 30\n");
+        assertThat(docker.toFile().setExecutable(true)).isTrue();
+        List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("Still here.", 5, 2, null)));
+        Map<String, String> props = withRunCode(mockProps(), "auto");
+
+        long started = System.nanoTime();
+        Result result = run(List.of("Hello"), "", props, Map.of("PATH", bin.toString()));
+        long elapsedMs = (System.nanoTime() - started) / 1_000_000L;
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Still here.\n");
+        assertThat(seen).hasSize(1);
+        assertThat(toolNames(JSON.readTree(seen.get(0).body()))).doesNotContain("run_code");
+        assertThat(elapsedMs).as("host startup with a hanging Docker check").isLessThan(8000);
     }
 }

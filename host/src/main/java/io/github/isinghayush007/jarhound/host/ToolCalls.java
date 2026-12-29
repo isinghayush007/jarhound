@@ -41,10 +41,17 @@ final class ToolCalls {
     record ToolResult(String id, String content, boolean error) {
     }
 
+    record Outcome(Object value, String directText, String error) {
+        boolean failed() {
+            return error != null;
+        }
+    }
+
     private final ServerConnections servers;
     private final Terminal terminal;
     private final Map<String, ServerConnections.ExposedTool> tools = new LinkedHashMap<>();
-    private final ArrayNode definitions;
+    private final Map<String, HostTool> hostTools = new LinkedHashMap<>();
+    private ArrayNode definitions;
 
     ToolCalls(ServerConnections servers, Terminal terminal) {
         this.servers = servers;
@@ -55,6 +62,17 @@ final class ToolCalls {
 
     ArrayNode definitions() {
         return definitions;
+    }
+
+    void addHostTool(HostTool hostTool) {
+        hostTools.put(hostTool.definition().name(), hostTool);
+        definitions = buildDefinitions();
+    }
+
+    List<Signatures.Function> readOnlyFunctions() {
+        return tools.values().stream()
+                .map(tool -> new Signatures.Function(tool.server(), tool.definition()))
+                .toList();
     }
 
     /** Reads the tool calls from the LLM's assistant message, keeping their order and raw arguments. */
@@ -109,12 +127,12 @@ final class ToolCalls {
     }
 
     private ToolResult execute(ToolCall call, DiagnosticContext diagnostics) {
-        ServerConnections.ExposedTool tool = tools.get(call.name());
-        if (tool == null) {
-            String message = servers.isNotAllowed(call.name())
-                    ? "Error: tool \"" + call.name() + "\" is not allowed."
-                    : "Error: unknown tool \"" + call.name() + "\".";
-            return toolResult(call.id(), message, true);
+        HostTool hostTool = hostTools.get(call.name());
+        if (hostTool != null) {
+            return executeHostTool(call, hostTool, diagnostics);
+        }
+        if (!tools.containsKey(call.name())) {
+            return toolResult(call.id(), invoke(call.name(), Map.of(), diagnostics).directText(), true);
         }
         Map<String, Object> arguments;
         try {
@@ -122,23 +140,62 @@ final class ToolCalls {
         } catch (IllegalArgumentException e) {
             return toolResult(call.id(), "Error: " + e.getMessage(), true);
         }
-        String validationError = validate(tool.definition(), arguments);
+        Outcome outcome = invoke(call.name(), arguments, diagnostics);
+        return toolResult(call.id(), outcome.directText(), outcome.failed());
+    }
+
+    private ToolResult executeHostTool(ToolCall call, HostTool hostTool, DiagnosticContext diagnostics) {
+        Map<String, Object> arguments;
+        try {
+            arguments = parseArguments(call.arguments());
+        } catch (IllegalArgumentException e) {
+            return toolResult(call.id(), "Error: " + e.getMessage(), true);
+        }
+        String validationError = validate(hostTool.definition(), arguments);
         if (validationError != null) {
             return toolResult(call.id(), "Error: " + validationError, true);
+        }
+        try {
+            HostTool.Result result = hostTool.call().apply(arguments, diagnostics);
+            return toolResult(call.id(), result.content(), result.error());
+        } catch (RuntimeException e) {
+            return toolResult(call.id(), "Error: " + failureReason(e), true);
+        }
+    }
+
+    // Known, allowed, schema-checked and recorded tool call shared by direct calls and sandbox programs.
+    Outcome invoke(String qualifiedName, Map<String, Object> arguments, DiagnosticContext diagnostics) {
+        ServerConnections.ExposedTool tool = tools.get(qualifiedName);
+        if (tool == null) {
+            String message = servers.isNotAllowed(qualifiedName)
+                    ? "tool \"" + qualifiedName + "\" is not allowed."
+                    : "unknown tool \"" + qualifiedName + "\".";
+            return new Outcome(null, "Error: " + message, message);
+        }
+        String validationError = validate(tool.definition(), arguments);
+        if (validationError != null) {
+            return new Outcome(null, "Error: " + validationError, validationError);
         }
         try {
             CallToolResult result =
                     servers.callTool(tool.server(), tool.definition().name(), arguments, diagnostics);
             if (Boolean.TRUE.equals(result.isError())) {
                 String text = contentText(result);
-                return toolResult(call.id(), text.isEmpty() ? "Error: tool returned an error." : text, true);
+                if (text.isEmpty()) {
+                    return new Outcome(null, "Error: tool returned an error.", "tool returned an error.");
+                }
+                return new Outcome(null, text, text);
             }
-            return toolResult(call.id(), successText(result), false);
+            Object value = result.structuredContent() != null
+                    ? result.structuredContent()
+                    : contentText(result);
+            return new Outcome(value, successText(result), null);
         } catch (Exception e) {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
-            return toolResult(call.id(), "Error: " + failureReason(e), true);
+            String reason = failureReason(e);
+            return new Outcome(null, "Error: " + reason, reason);
         }
     }
 
@@ -241,6 +298,9 @@ final class ToolCalls {
     }
 
     private void printCall(ToolCall call) {
+        if (RunCode.NAME.equals(call.name())) {
+            return;
+        }
         int separator = call.name().indexOf("__");
         String displayName = separator >= 0
                 ? call.name().substring(0, separator) + ": " + call.name().substring(separator + 2)
@@ -256,20 +316,22 @@ final class ToolCalls {
 
     private ArrayNode buildDefinitions() {
         ArrayNode built = JSON.createArrayNode();
-        for (ServerConnections.ExposedTool exposed : tools.values()) {
-            Tool tool = exposed.definition();
-            ObjectNode wrapper = JSON.createObjectNode();
-            wrapper.put("type", "function");
-            ObjectNode function = wrapper.putObject("function");
-            function.put("name", exposed.qualifiedName());
-            if (tool.description() != null && !tool.description().isBlank()) {
-                function.put("description", tool.description());
-            }
-            Map<String, Object> schema =
-                    tool.inputSchema() == null ? Map.of("type", "object", "properties", Map.of()) : tool.inputSchema();
-            function.set("parameters", JSON.valueToTree(schema));
-            built.add(wrapper);
-        }
+        tools.values().forEach(exposed -> addDefinition(built, exposed.qualifiedName(), exposed.definition()));
+        hostTools.values().forEach(hostTool -> addDefinition(built, hostTool.definition().name(), hostTool.definition()));
         return built;
+    }
+
+    private static void addDefinition(ArrayNode built, String name, Tool tool) {
+        ObjectNode wrapper = JSON.createObjectNode();
+        wrapper.put("type", "function");
+        ObjectNode function = wrapper.putObject("function");
+        function.put("name", name);
+        if (tool.description() != null && !tool.description().isBlank()) {
+            function.put("description", tool.description());
+        }
+        Map<String, Object> schema =
+                tool.inputSchema() == null ? Map.of("type", "object", "properties", Map.of()) : tool.inputSchema();
+        function.set("parameters", JSON.valueToTree(schema));
+        built.add(wrapper);
     }
 }

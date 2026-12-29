@@ -7,6 +7,12 @@ set -u
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT" || exit 1
 
+BUILD_SANDBOX_IMAGE=0
+if [ $# -gt 0 ] && [ "$1" = "--code" ]; then
+  BUILD_SANDBOX_IMAGE=1
+  shift
+fi
+
 HOST_JAR="$ROOT/host/target/host.jar"
 ADVISORY_JAR="$ROOT/advisory-server/target/advisory-server.jar"
 WORKSPACE_JAR="$ROOT/workspace-server/target/workspace-server.jar"
@@ -56,6 +62,20 @@ if [ ! -f "$HOST_JAR" ] || [ ! -f "$ADVISORY_JAR" ] || [ ! -f "$WORKSPACE_JAR" ]
   if ! mvn --batch-mode --no-transfer-progress -q -DskipTests package >&2; then
     echo "Could not build the JarHound jars." >&2
     exit 1
+  fi
+fi
+
+if [ "$BUILD_SANDBOX_IMAGE" = 1 ]; then
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "Docker is needed to build the sandbox image for --code." >&2
+    exit 1
+  fi
+  if ! docker image inspect jarhound-sandbox >/dev/null 2>&1; then
+    echo "Building the jarhound-sandbox image..." >&2
+    if ! docker build -t jarhound-sandbox sandbox >&2; then
+      echo "Could not build the jarhound-sandbox image." >&2
+      exit 1
+    fi
   fi
 fi
 

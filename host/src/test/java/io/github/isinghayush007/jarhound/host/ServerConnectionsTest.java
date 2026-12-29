@@ -18,7 +18,7 @@ class ServerConnectionsTest {
 
     private static HostConfig config(Map<String, HostConfig.Server> servers) {
         return new HostConfig(
-                new HostConfig.Llm("http://localhost:1", "", "model", 1000), servers, 10000, 10, 200000);
+                new HostConfig.Llm("http://localhost:1", "", "model", 1000), servers, 10000, 10, 200000, "auto");
     }
 
     private static Terminal terminal(ByteArrayOutputStream out, ByteArrayOutputStream err) {
@@ -85,7 +85,7 @@ class ServerConnectionsTest {
             servers.put("silent", new HostConfig.Server(null, silent.url(), List.of("echo")));
             servers.put("fast", new HostConfig.Server(null, fast.url(), List.of("echo")));
             HostConfig config = new HostConfig(
-                    new HostConfig.Llm("http://localhost:1", "", "model", 1000), servers, 120_000, 10, 200000);
+                    new HostConfig.Llm("http://localhost:1", "", "model", 1000), servers, 120_000, 10, 200000, "auto");
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             ByteArrayOutputStream err = new ByteArrayOutputStream();
             DiagnosticContext diagnostics = new DiagnosticContext();

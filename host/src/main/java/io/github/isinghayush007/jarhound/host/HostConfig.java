@@ -14,7 +14,8 @@ public record HostConfig(
         Map<String, Server> servers,
         long toolTimeout,
         int maxRounds,
-        long maxTokensPerQuestion) {
+        long maxTokensPerQuestion,
+        String runCode) {
 
     public record Llm(String baseUrl, String apiKey, String model, long timeout) {
 
