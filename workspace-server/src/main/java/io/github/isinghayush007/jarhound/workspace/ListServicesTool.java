@@ -59,7 +59,7 @@ final class ListServicesTool {
                         .openWorldHint(false)
                         .build())
                 .build();
-        return new WorkspaceTool(definition, (arguments, diagnostics) -> call(scanner));
+        return new WorkspaceTool(definition, (context, request, diagnostics) -> call(scanner));
     }
 
     private static CallToolResult call(WorkspaceScanner scanner) {

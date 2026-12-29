@@ -1,6 +1,7 @@
 package io.github.isinghayush007.jarhound.workspace;
 
 import java.io.IOException;
+import java.io.StringReader;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -12,6 +13,7 @@ import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 import org.xml.sax.ErrorHandler;
+import org.xml.sax.InputSource;
 import org.xml.sax.SAXException;
 import org.xml.sax.SAXParseException;
 
@@ -49,6 +51,19 @@ final class PomReader {
                 throw new PomException("pom.xml is missing " + String.join(", ", missing));
             }
             return new Coordinates(groupId, artifactId, version);
+        } catch (SAXException e) {
+            throw new PomException("Invalid pom.xml: " + message(e));
+        } catch (IOException e) {
+            throw new PomException("Could not read pom.xml: " + message(e));
+        } catch (ParserConfigurationException e) {
+            throw new PomException("Could not configure the XML parser: " + message(e));
+        }
+    }
+
+    /** Parses a pom.xml from its text with the same secure parser settings as {@link #read(Path)}. */
+    static Document parseText(String xml) throws PomException {
+        try {
+            return newDocumentBuilder().parse(new InputSource(new StringReader(xml)));
         } catch (SAXException e) {
             throw new PomException("Invalid pom.xml: " + message(e));
         } catch (IOException e) {

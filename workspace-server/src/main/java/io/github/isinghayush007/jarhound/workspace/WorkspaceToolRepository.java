@@ -46,19 +46,20 @@ final class WorkspaceToolRepository implements McpSyncToolRepository {
             throw McpException.invalidParams("Unknown cursor: " + cursor);
         }
         List<Tool> definitions = tools.values().stream()
+                .filter(tool -> tool.enabled().getAsBoolean())
                 .map(WorkspaceTool::definition)
                 .toList();
         return new ToolsPage(definitions, null, TOOL_LIST_TTL_MS, CacheScope.PRIVATE);
     }
 
     /**
-     * Returns the tool wrapped so that every call is recorded in the diagnostics. An unknown name is
-     * logged here, because the SDK answers it without calling any tool.
+     * Returns the tool wrapped so that every call is recorded in the diagnostics. An unknown or
+     * disabled name is logged here, because the SDK answers it without calling any tool.
      */
     @Override
     public McpSyncTool find(McpRequestContext context, String name) {
         WorkspaceTool tool = tools.get(name);
-        if (tool == null) {
+        if (tool == null || !tool.enabled().getAsBoolean()) {
             requests.recordFailure(
                     McpSchema.METHOD_TOOLS_CALL,
                     "tool",
@@ -66,23 +67,23 @@ final class WorkspaceToolRepository implements McpSyncToolRepository {
                     McpException.invalidParams("Unknown tool: " + name));
             return null;
         }
-        McpSyncTool.Handler handler = (requestContext, request) -> callWithDiagnostics(tool, request);
+        McpSyncTool.Handler handler = (requestContext, request) -> callWithDiagnostics(tool, requestContext, request);
         return McpSyncTool.of(tool.definition(), handler);
     }
 
     /** Runs a tool handler with its own diagnostic context and logs one line whatever the outcome. */
-    private McpSyncResponse<CallToolOutcome> callWithDiagnostics(WorkspaceTool tool, CallToolRequest request) {
+    private McpSyncResponse<CallToolOutcome> callWithDiagnostics(
+            WorkspaceTool tool, McpRequestContext context, CallToolRequest request) {
         return requests.record(
                 McpSchema.METHOD_TOOLS_CALL, "tool", tool.definition().name(), diagnostics -> {
-                    Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
-                    CallToolResult result = tool.handler().call(arguments, diagnostics);
-                    recordOutcome(diagnostics, result);
-                    return McpSyncResponse.result(result);
+                    CallToolOutcome outcome = tool.handler().call(context, request, diagnostics);
+                    recordOutcome(diagnostics, outcome);
+                    return McpSyncResponse.result(outcome);
                 });
     }
 
-    private static void recordOutcome(DiagnosticContext diagnostics, CallToolResult result) {
-        if (Boolean.TRUE.equals(result.isError())) {
+    private static void recordOutcome(DiagnosticContext diagnostics, CallToolOutcome outcome) {
+        if (outcome instanceof CallToolResult result && Boolean.TRUE.equals(result.isError())) {
             diagnostics.fail(new RuntimeException(errorMessage(result)));
         }
     }
