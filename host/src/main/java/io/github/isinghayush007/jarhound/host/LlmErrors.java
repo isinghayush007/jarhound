@@ -1,5 +1,6 @@
 package io.github.isinghayush007.jarhound.host;
 
+import io.modelcontextprotocol.modern.McpException;
 import java.io.EOFException;
 import java.io.IOException;
 import java.net.ConnectException;
@@ -111,6 +112,19 @@ final class LlmErrors {
             return "connection closed";
         }
         return "connection failed";
+    }
+
+    // Short reason for a failed MCP connection or tool call: the server's own message, a
+    // transport reason, or the root cause's message when the answer itself was not usable.
+    static String describeMcpFailure(Throwable failure) {
+        if (failure instanceof McpException mcp && mcp.getMessage() != null && !mcp.getMessage().isBlank()) {
+            return oneLine(mcp.getMessage());
+        }
+        String transport = describeTransportFailure(failure);
+        if (!"connection failed".equals(transport)) {
+            return transport;
+        }
+        return oneLine(redactedRootCause(failure, null));
     }
 
     private static boolean isClosedMessage(String message) {

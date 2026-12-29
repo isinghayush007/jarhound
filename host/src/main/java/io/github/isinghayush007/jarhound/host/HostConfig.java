@@ -38,6 +38,6 @@ public record HostConfig(
         }
     }
 
-    public record Server(List<String> command, List<String> readOnlyTools) {
+    public record Server(List<String> command, String url, List<String> readOnlyTools) {
     }
 }

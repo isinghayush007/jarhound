@@ -2,7 +2,7 @@
 
 JarHound is a Java agent that finds and fixes vulnerable Maven dependencies. It is built on MCP.
 
-Status: the workspace server, the raw client and the host work today. The host calls the workspace server's read-only tools.
+Status: the workspace server, the advisory server, the raw client and the host work today. The host calls the read-only tools of the workspace server over stdio and of the advisory server over HTTP.
 
 ## Modules
 
@@ -10,7 +10,8 @@ Status: the workspace server, the raw client and the host work today. The host c
 - `workspace-server`: an MCP server over stdio. It lists the Maven projects under a folder, reads their dependencies, exposes them as resources, and offers a prompt that starts an upgrade plan.
 - `advisory-server`: an MCP server over Streamable HTTP at `/mcp`, built with Spring Boot, Spring AI and the modern MCP protocol. It looks up known vulnerabilities and versions for Maven packages in OSV.dev and deps.dev.
 - `raw-client`: an MCP 2026-07-28 client written by hand, with no SDK, used as a smoke test and to show the real messages. It runs `server/discover`, `tools/list` and an optional `--call`, and can trace every message.
-- `host`: the program you run. It reads config, asks an LLM in the OpenAI chat format, keeps the conversation, and writes one diagnostic line per question to `jarhound.log`.
+- `host`: the program you run. It reads config, asks an LLM in the OpenAI chat format, keeps the conversation, calls the MCP servers, and writes one diagnostic line per question to `jarhound.log`.
+- `jarhound`: the script that starts everything. It finds Java 21 or later, builds missing jars, starts the advisory server when nothing answers on its address, and stops it at the end.
 - `sandbox`: a Docker container that runs Python code written by the LLM and talks to the host in lines of JSON over stdin and stdout. The LLM calls our MCP tools as Python functions through it.
 - `evals`: the evaluation questions, a replay server for OSV.dev and deps.dev, the runner and the report (Python, standard library only). See [Evaluation](#evaluation).
 
@@ -90,7 +91,7 @@ export GEMINI_API_KEY=your-key
 java -jar host/target/host.jar "What does orders-service depend on?"
 ```
 
-Get a free Gemini key from Google AI Studio (https://aistudio.google.com/apikey). The host starts the MCP servers from its configuration and offers the LLM only the tools listed as read-only. By default it starts the workspace server on the `samples` folder (or `JARHOUND_WORKSPACE`) and offers `list_services` and `list_dependencies`; the LLM cannot call any other tool. Each tool call prints one short line on stderr.
+Get a free Gemini key from Google AI Studio (https://aistudio.google.com/apikey). The host opens the MCP servers from its configuration at the same time and offers the LLM only the tools listed as read-only. By default it starts the workspace server on the `samples` folder (or `JARHOUND_WORKSPACE`) with `list_services` and `list_dependencies`, and connects to the advisory server at `JARHOUND_ADVISORY_URL` (default `http://127.0.0.1:8090/mcp`) with `query_vulnerabilities`, `list_versions` and `find_safe_version`. If the advisory server is not running, one line says how to start it and the host works without it. Each tool call prints one short line on stderr.
 
 Without a question it reads one question per line until `exit` or end of input, and keeps the conversation between questions:
 
@@ -110,7 +111,7 @@ JARHOUND_LLM_MODEL=llama3.2 \
 java -jar host/target/host.jar
 ```
 
-The configuration lives in `host/src/main/resources/application.yaml` under `jarhound.llm` (`base-url`, `api-key`, `model`, `timeout` in milliseconds). Environment variables such as `JARHOUND_LLM_BASE_URL` or system properties override it. The rest of the configuration is under `jarhound`: `servers` (each with `command` and `read-only-tools`), `tool-timeout`, `max-rounds` and `max-tokens-per-question`. If the default model is overloaded, pick another one, for example:
+The configuration lives in `host/src/main/resources/application.yaml` under `jarhound.llm` (`base-url`, `api-key`, `model`, `timeout` in milliseconds). Environment variables such as `JARHOUND_LLM_BASE_URL` or system properties override it. The rest of the configuration is under `jarhound`: `servers` (each with either `command` or `url`, and `read-only-tools`), `tool-timeout`, `max-rounds` (20 by default, enough to check about ten packages one by one) and `max-tokens-per-question`. Server names must match `[a-z0-9-]{1,20}`. If the default model is overloaded, pick another one, for example:
 
 ```sh
 JARHOUND_LLM_MODEL=gemini-3.5-flash-lite java -jar host/target/host.jar "What does orders-service depend on?"
@@ -118,7 +119,21 @@ JARHOUND_LLM_MODEL=gemini-3.5-flash-lite java -jar host/target/host.jar "What do
 
 ## Try it
 
-Build the jars, then run the smoke test (the raw client calls the workspace server on `samples/`):
+With `GEMINI_API_KEY` exported (see [Ask a question](#ask-a-question)), run the script from any folder:
+
+```sh
+./jarhound "What does orders-service depend on?"
+```
+
+Or without a question, to ask several questions in one session:
+
+```sh
+./jarhound
+```
+
+The script finds Java 21 or later (`JAVA_HOME`, then `/usr/libexec/java_home -v 21` on a Mac, then `java` on the PATH), builds the jars with Maven when one is missing, and starts the advisory server when nothing answers on its address. The advisory server's output goes to `advisory.log`. It waits up to 20 seconds for the advisory server, stops it at the end and after Ctrl-C, and never stops one that was already running. It passes the host's exit code on.
+
+The smoke test uses the raw client, which calls the workspace server on `samples/`:
 
 ```sh
 mvn --batch-mode --no-transfer-progress verify
@@ -297,8 +312,8 @@ rate-limited attempts kept apart. Medians cover runs that wrote a diagnostics li
   value on the line, counts as not solved.
 - Two of the ten questions accept `unknown`, so an agent that always answers `ANSWER: unknown`
   solves 2 of 10; read the table with that baseline in mind.
-- The host cannot use the advisory server yet. Questions whose `needs` includes `advisory` only
-  work once the host can, and then only from the recorded answers in `evals/recorded/`.
+- Questions whose `needs` includes `advisory` use the advisory server, which the evaluation starts
+  against the recorded answers in `evals/recorded/`.
 
 ## Evaluation results
 

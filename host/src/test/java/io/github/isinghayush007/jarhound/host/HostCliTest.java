@@ -17,14 +17,19 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockserver.integration.ClientAndServer;
 import org.mockserver.mock.action.ExpectationResponseCallback;
 import org.mockserver.model.ConnectionOptions;
@@ -48,6 +53,7 @@ class HostCliTest {
 
     private static ClientAndServer llm;
     private static int llmPort;
+    private static FakeHttpMcpServer defaultAdvisory;
 
     @TempDir
     private Path workDir;
@@ -56,11 +62,13 @@ class HostCliTest {
     static void startMockLlm() {
         llm = ClientAndServer.startClientAndServer(0);
         llmPort = llm.getPort();
+        defaultAdvisory = new FakeHttpMcpServer(List.of(), null);
     }
 
     @AfterAll
     static void stopMockLlm() {
         llm.stop();
+        defaultAdvisory.close();
     }
 
     @BeforeEach
@@ -196,6 +204,20 @@ class HostCliTest {
         return props;
     }
 
+    private static Map<String, String> advisoryConfig(String url, List<String> readOnlyTools) {
+        Map<String, String> props = new HashMap<>();
+        props.put("jarhound.servers.advisory.url", url);
+        // The default YAML has three read-only tools; overwrite them all so no default name leaks in.
+        List<String> tools = new ArrayList<>(readOnlyTools);
+        while (tools.size() < 3) {
+            tools.add("not-a-tool-on-this-server");
+        }
+        for (int i = 0; i < tools.size(); i++) {
+            props.put("jarhound.servers.advisory.read-only-tools[" + i + "]", tools.get(i));
+        }
+        return props;
+    }
+
     private Map<String, String> mockProps() {
         Map<String, String> props = new HashMap<>();
         props.put("jarhound.llm.base-url", "http://localhost:" + llmPort);
@@ -205,6 +227,14 @@ class HostCliTest {
         props.put("jarhound.tool-timeout", "5000");
         props.putAll(serverConfig(
                 workspaceServerCommand(), List.of("list_services", "list_dependencies")));
+        props.putAll(advisoryConfig(defaultAdvisory.url(), List.of()));
+        return props;
+    }
+
+    private Map<String, String> propsWithAdvisory(
+            Map<String, String> base, FakeHttpMcpServer advisory, List<String> readOnlyTools) {
+        Map<String, String> props = new HashMap<>(base);
+        props.putAll(advisoryConfig(advisory.url(), readOnlyTools));
         return props;
     }
 
@@ -1553,5 +1583,272 @@ class HostCliTest {
                 .contains("tool-calls=\"1\"")
                 .contains("tool-errors=\"1\"")
                 .doesNotContain("downstream-workspace-");
+    }
+
+    @Test
+    void oneQuestionUsesBothServersWithParallelCallsAndBothCountsInDiagnostics() throws Exception {
+        try (FakeHttpMcpServer advisory = new FakeHttpMcpServer(
+                List.of(FakeHttpMcpServer.Tool.withArguments(
+                        "query_vulnerabilities",
+                        "Check one Maven package version for known vulnerabilities.",
+                        List.of("package", "version"),
+                        arguments -> "advisory: " + arguments.get("package") + " " + arguments.get("version")
+                                + " is vulnerable")),
+                "Use query_vulnerabilities to check Maven package versions.")) {
+            String toolCalls = "[" + String.join(",",
+                    functionCall(
+                            "call_ws",
+                            "workspace__list_dependencies",
+                            jsonString("{\"service\":\"orders-service\"}")),
+                    functionCall(
+                            "call_adv",
+                            "advisory__query_vulnerabilities",
+                            jsonString("{\"package\":\"org.apache.logging.log4j:log4j-core\",\"version\":\"2.14.1\"}")))
+                    + "]";
+            String callsAnswer = toolCallsAnswer(toolCalls, 12, 3);
+            List<Seen> seen = replyWith(n -> jsonResponse(
+                    200, n == 0 ? callsAnswer : chatAnswer("Answer from both servers.", 30, 5, null)));
+            Map<String, String> props = propsWithAdvisory(mockProps(), advisory, List.of("query_vulnerabilities"));
+
+            Result result = run(List.of("Which services are affected by Log4Shell?"), "", props, Map.of());
+
+            assertThat(result.exitCode()).isZero();
+            assertThat(result.stdout()).isEqualTo("Answer from both servers.\n");
+            assertThat(result.stderr().lines().toList())
+                    .containsExactly(
+                            "workspace: list_dependencies {\"service\":\"orders-service\"}",
+                            "advisory: query_vulnerabilities "
+                                    + "{\"package\":\"org.apache.logging.log4j:log4j-core\",\"version\":\"2.14.1\"}");
+            assertThat(seen).hasSize(2);
+
+            JsonNode firstRequest = JSON.readTree(seen.get(0).body());
+            List<String> toolNames = new ArrayList<>();
+            firstRequest.path("tools")
+                    .forEach(tool -> toolNames.add(tool.path("function").path("name").stringValue()));
+            assertThat(toolNames)
+                    .containsExactly(
+                            "workspace__list_services",
+                            "workspace__list_dependencies",
+                            "advisory__query_vulnerabilities");
+            String systemPrompt = firstRequest.path("messages").get(0).path("content").stringValue();
+            assertThat(systemPrompt)
+                    .contains("workspace: Call `list_services` first")
+                    .contains("advisory: Use query_vulnerabilities to check Maven package versions.")
+                    .contains("more than one server")
+                    .contains("combine what they return");
+
+            JsonNode secondMessages = JSON.readTree(seen.get(1).body()).path("messages");
+            assertThat(secondMessages.size()).isEqualTo(5);
+            JsonNode workspaceTool = secondMessages.get(3);
+            JsonNode advisoryTool = secondMessages.get(4);
+            assertThat(workspaceTool.path("tool_call_id").stringValue()).isEqualTo("call_ws");
+            assertThat(workspaceTool.path("content").stringValue())
+                    .contains("orders-service")
+                    .contains("log4j-core");
+            assertThat(advisoryTool.path("tool_call_id").stringValue()).isEqualTo("call_adv");
+            assertThat(advisoryTool.path("content").stringValue())
+                    .isEqualTo("advisory: org.apache.logging.log4j:log4j-core 2.14.1 is vulnerable");
+
+            List<String> startup = startupDiagnosticLines(result.log());
+            assertThat(startup).hasSize(1);
+            assertThat(startup.get(0))
+                    .contains("phase=\"startup\"")
+                    .contains("status=\"Success\"")
+                    .contains("downstream-workspace-calls=\"2\"")
+                    .contains("downstream-workspace-failures=\"0\"")
+                    .contains("downstream-advisory-calls=\"2\"")
+                    .contains("downstream-advisory-failures=\"0\"");
+            List<String> lines = questionDiagnosticLines(result.log());
+            assertThat(lines).hasSize(1);
+            assertThat(lines.get(0))
+                    .contains("status=\"Success\"")
+                    .contains("tool-calls=\"2\"")
+                    .contains("tool-errors=\"0\"")
+                    .contains("downstream-workspace-calls=\"1\"")
+                    .contains("downstream-workspace-failures=\"0\"")
+                    .contains("downstream-advisory-calls=\"1\"")
+                    .contains("downstream-advisory-failures=\"0\"");
+        }
+    }
+
+    @Test
+    void httpServerDownAtStartGetsOneLineWithHowToStartItAndHostStillAnswers() throws Exception {
+        List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("Still here.", 5, 2, null)));
+        try (FakeHttpMcpServer advisory = new FakeHttpMcpServer(
+                List.of(FakeHttpMcpServer.Tool.noArgs(
+                        "query_vulnerabilities", "Check a package version.", () -> "vulnerable")),
+                "Advisory instructions.")) {
+            advisory.stop();
+            Map<String, String> props = propsWithAdvisory(mockProps(), advisory, List.of("query_vulnerabilities"));
+
+            Result result = run(List.of("Ask anyway"), "", props, Map.of());
+
+            assertThat(result.exitCode()).isZero();
+            assertThat(result.stdout()).isEqualTo("Still here.\n");
+            assertThat(result.stderr().lines().toList())
+                    .singleElement()
+                    .asString()
+                    .startsWith("Server advisory did not answer:")
+                    .containsIgnoringCase("refused")
+                    .contains("advisory-server/target/advisory-server.jar");
+            assertThat(seen).hasSize(1);
+            JsonNode request = JSON.readTree(seen.get(0).body());
+            List<String> toolNames = new ArrayList<>();
+            request.path("tools").forEach(tool -> toolNames.add(tool.path("function").path("name").stringValue()));
+            assertThat(toolNames).containsExactly("workspace__list_services", "workspace__list_dependencies");
+            assertThat(request.path("messages").get(0).path("content").stringValue())
+                    .doesNotContain("Advisory instructions.")
+                    .doesNotContain("more than one server");
+            List<String> startup = startupDiagnosticLines(result.log());
+            assertThat(startup).hasSize(1);
+            assertThat(startup.get(0))
+                    .contains("status=\"Partial Success\"")
+                    .contains("downstream-workspace-calls=\"2\"")
+                    .contains("downstream-workspace-failures=\"0\"")
+                    .contains("downstream-advisory-calls=\"1\"")
+                    .contains("downstream-advisory-failures=\"1\"");
+            List<String> lines = questionDiagnosticLines(result.log());
+            assertThat(lines).hasSize(1);
+            assertThat(lines.get(0)).contains("status=\"Success\"");
+        }
+    }
+
+    @Test
+    void httpServerThatDiesBetweenQuestionsGivesACleanToolErrorAndWorksWhenItIsBack() throws Exception {
+        try (FakeHttpMcpServer advisory = new FakeHttpMcpServer(
+                List.of(FakeHttpMcpServer.Tool.noArgs("echo", "Advisory echo", () -> "advisory echo ok")),
+                "Advisory instructions.")) {
+            String callsAnswer = toolCallsAnswer(
+                    "[" + functionCall("call_echo", "advisory__echo", "{}") + "]", 10, 2);
+            List<Seen> seen = replyWith(n -> switch (n) {
+                case 0 -> jsonResponse(200, callsAnswer);
+                case 1 -> jsonResponse(200, chatAnswer("First answer.", 20, 3, null));
+                case 2 -> {
+                    advisory.stop();
+                    yield jsonResponse(200, callsAnswer);
+                }
+                case 3 -> jsonResponse(200, chatAnswer("Second answer.", 20, 3, null));
+                case 4 -> {
+                    advisory.start();
+                    yield jsonResponse(200, callsAnswer);
+                }
+                default -> jsonResponse(200, chatAnswer("Third answer.", 20, 3, null));
+            });
+            Map<String, String> props = propsWithAdvisory(mockProps(), advisory, List.of("echo"));
+
+            Result result = run(List.of(), "First?\nSecond?\nThird?\nexit\n", props, Map.of());
+
+            assertThat(result.exitCode()).isZero();
+            assertThat(result.stdout()).isEqualTo("First answer.\nSecond answer.\nThird answer.\n");
+            assertThat(result.stderr().lines().toList())
+                    .containsExactly("advisory: echo {}", "advisory: echo {}", "advisory: echo {}");
+            assertThat(seen).hasSize(6);
+
+            JsonNode failedMessages = JSON.readTree(seen.get(3).body()).path("messages");
+            JsonNode failedToolMessage = failedMessages.get(failedMessages.size() - 1);
+            assertThat(failedToolMessage.path("role").stringValue()).isEqualTo("tool");
+            assertThat(failedToolMessage.path("tool_call_id").stringValue()).isEqualTo("call_echo");
+            assertThat(failedToolMessage.path("content").stringValue())
+                    .startsWith("Error:")
+                    .doesNotContain("Exception")
+                    .doesNotContain("\tat ")
+                    .doesNotContain("\n");
+
+            JsonNode recoveredMessages = JSON.readTree(seen.get(5).body()).path("messages");
+            JsonNode recoveredToolMessage = recoveredMessages.get(recoveredMessages.size() - 1);
+            assertThat(recoveredToolMessage.path("content").stringValue()).isEqualTo("advisory echo ok");
+
+            List<String> lines = questionDiagnosticLines(result.log());
+            assertThat(lines).hasSize(3);
+            assertThat(lines.get(0))
+                    .contains("status=\"Success\"")
+                    .contains("downstream-advisory-calls=\"1\"")
+                    .contains("downstream-advisory-failures=\"0\"");
+            assertThat(lines.get(1))
+                    .contains("status=\"Partial Success\"")
+                    .contains("tool-errors=\"1\"")
+                    .contains("downstream-advisory-calls=\"1\"")
+                    .contains("downstream-advisory-failures=\"1\"");
+            assertThat(lines.get(2))
+                    .contains("status=\"Success\"")
+                    .contains("downstream-advisory-calls=\"1\"")
+                    .contains("downstream-advisory-failures=\"0\"");
+        }
+    }
+
+    static Stream<Arguments> badAdvisoryAnswers() {
+        return Stream.of(
+                Arguments.of(
+                        "403",
+                        (Consumer<FakeHttpMcpServer>) server -> server.answerWith(403, "text/plain", "Forbidden"),
+                        "HTTP 403",
+                        "5000"),
+                Arguments.of(
+                        "421",
+                        (Consumer<FakeHttpMcpServer>)
+                                server -> server.answerWith(421, "text/plain", "Misdirected Request"),
+                        "HTTP 421",
+                        "5000"),
+                Arguments.of(
+                        "500",
+                        (Consumer<FakeHttpMcpServer>) server -> server.answerWith(500, "text/plain", "Server error"),
+                        "HTTP 500",
+                        "5000"),
+                Arguments.of(
+                        "html",
+                        (Consumer<FakeHttpMcpServer>)
+                                server -> server.answerWith(200, "text/html", "<html><body>not MCP</body></html>"),
+                        "text/html",
+                        "5000"),
+                Arguments.of(
+                        "nothing",
+                        (Consumer<FakeHttpMcpServer>) FakeHttpMcpServer::dropEveryRequest,
+                        "closed",
+                        "5000"),
+                Arguments.of(
+                        "slow",
+                        (Consumer<FakeHttpMcpServer>) server -> server.delayEveryRequest(8000),
+                        "timeout",
+                        "4000"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("badAdvisoryAnswers")
+    void badHttpAdvisoryAnswerGetsOneLineAndTheHostWorksWithoutIt(
+            String label, Consumer<FakeHttpMcpServer> configure, String expectedReason, String toolTimeout)
+            throws Exception {
+        List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("Still here.", 5, 2, null)));
+        try (FakeHttpMcpServer advisory = new FakeHttpMcpServer(
+                List.of(FakeHttpMcpServer.Tool.noArgs(
+                        "query_vulnerabilities", "Check a package version.", () -> "vulnerable")),
+                "Advisory instructions.")) {
+            configure.accept(advisory);
+            Map<String, String> props = propsWithAdvisory(mockProps(), advisory, List.of("query_vulnerabilities"));
+            props.put("jarhound.tool-timeout", toolTimeout);
+
+            Result result = run(List.of("Ask anyway"), "", props, Map.of());
+
+            assertThat(result.exitCode()).isZero();
+            assertThat(result.stdout()).isEqualTo("Still here.\n");
+            assertThat(result.stderr().lines().toList())
+                    .singleElement()
+                    .asString()
+                    .startsWith("Server advisory did not answer:")
+                    .containsIgnoringCase(expectedReason)
+                    .doesNotContain("\t");
+            assertThat(seen).hasSize(1);
+            JsonNode request = JSON.readTree(seen.get(0).body());
+            List<String> toolNames = new ArrayList<>();
+            request.path("tools").forEach(tool -> toolNames.add(tool.path("function").path("name").stringValue()));
+            assertThat(toolNames).containsExactly("workspace__list_services", "workspace__list_dependencies");
+            List<String> startup = startupDiagnosticLines(result.log());
+            assertThat(startup).hasSize(1);
+            assertThat(startup.get(0))
+                    .contains("status=\"Partial Success\"")
+                    .contains("downstream-workspace-calls=\"2\"")
+                    .contains("downstream-workspace-failures=\"0\"")
+                    .contains("downstream-advisory-calls=\"1\"")
+                    .contains("downstream-advisory-failures=\"1\"");
+        }
     }
 }
