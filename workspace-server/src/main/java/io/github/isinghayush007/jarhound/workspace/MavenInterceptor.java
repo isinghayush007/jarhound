@@ -16,11 +16,11 @@ final class MavenInterceptor {
         return (arguments, directory) -> {
             try (DownstreamCall call = diagnostics.downstreamCall(DOWNSTREAM_NAME)) {
                 try {
-                    String error = command.run(arguments, directory);
-                    if (error != null) {
-                        call.fail(error);
+                    MavenResult result = command.run(arguments, directory);
+                    if (result.failed()) {
+                        call.fail(result.error());
                     }
-                    return error;
+                    return result;
                 } catch (RuntimeException e) {
                     call.fail(e);
                     throw e;

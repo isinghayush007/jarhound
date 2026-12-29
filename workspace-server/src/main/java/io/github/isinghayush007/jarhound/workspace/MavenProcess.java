@@ -8,10 +8,15 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 
 /** Runs Maven as a child process, drains its output, and stops it and its children after a timeout. */
@@ -21,6 +26,7 @@ final class MavenProcess implements MavenCommand {
     private static final int MAX_OUTPUT_LINES = 500;
     private static final int MAX_ERROR_LENGTH = 240;
     private static final long JOIN_TIMEOUT_MS = 2_000;
+    private static final long STOP_TIMEOUT_SECONDS = 5;
     private static final Pattern HELP_SUFFIX = Pattern.compile("\\s*->\\s*\\[Help \\d+]$");
 
     private final long timeoutMs;
@@ -31,17 +37,18 @@ final class MavenProcess implements MavenCommand {
 
     /** Starts Maven in the directory, drains its output and waits for it, stopping it at the timeout. */
     @Override
-    public String run(List<String> arguments, Path directory) {
+    public MavenResult run(List<String> arguments, Path directory) {
         Process process;
         try {
             process = new ProcessBuilder(arguments).directory(directory.toFile()).start();
         } catch (IOException e) {
-            return "Could not start Maven: " + oneLine(e.getMessage());
+            return new MavenResult("Could not start Maven: " + oneLine(e.getMessage()), List.of());
         }
 
         Deque<String> output = new ArrayDeque<>();
-        Thread stdout = Thread.ofVirtual().start(() -> drain(process.getInputStream(), output));
-        Thread stderr = Thread.ofVirtual().start(() -> drain(process.getErrorStream(), output));
+        Set<String> warnings = Collections.synchronizedSet(new LinkedHashSet<>());
+        Thread stdout = Thread.ofVirtual().start(() -> drain(process.getInputStream(), output, warnings));
+        Thread stderr = Thread.ofVirtual().start(() -> drain(process.getErrorStream(), output, warnings));
 
         boolean finished;
         try {
@@ -49,31 +56,36 @@ final class MavenProcess implements MavenCommand {
         } catch (InterruptedException e) {
             stop(process);
             Thread.currentThread().interrupt();
-            return "Maven was interrupted.";
+            return new MavenResult("Maven was interrupted.", snapshotWarnings(warnings));
         }
         if (!finished) {
             stop(process);
             join(stdout);
             join(stderr);
-            return "Maven did not finish within " + timeoutMs + " ms.";
+            return new MavenResult(
+                    "Maven did not finish within " + timeoutMs + " ms.", snapshotWarnings(warnings));
         }
 
         join(stdout);
         join(stderr);
         int exitCode = process.exitValue();
         if (exitCode != 0) {
-            return summarizeFailure(exitCode, snapshot(output));
+            return new MavenResult(summarizeFailure(exitCode, snapshot(output)), snapshotWarnings(warnings));
         }
-        return null;
+        return new MavenResult(null, snapshotWarnings(warnings));
     }
 
     /** Reads the stream to the end into a bounded tail, so Maven never blocks on a full pipe. */
-    private static void drain(InputStream stream, Deque<String> output) {
+    private static void drain(InputStream stream, Deque<String> output, Set<String> warnings) {
         try (var reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
             String line;
             while ((line = reader.readLine()) != null) {
-                // Keep only the tail: Maven can print megabytes of download progress, and the useful
-                // error line is near the end.
+                String warning = dependencyWarning(line);
+                if (warning != null) {
+                    warnings.add(warning);
+                }
+                // Keep only the tail for error messages: Maven can print megabytes of download
+                // progress, and the useful error line is near the end.
                 synchronized (output) {
                     if (output.size() == MAX_OUTPUT_LINES) {
                         output.removeFirst();
@@ -86,9 +98,28 @@ final class MavenProcess implements MavenCommand {
         }
     }
 
+    /** Returns the short warning text when Maven says a dependency's POM is missing or invalid. */
+    private static String dependencyWarning(String line) {
+        String trimmed = line.strip();
+        if (!trimmed.startsWith("[WARNING]")) {
+            return null;
+        }
+        String message = trimmed.substring("[WARNING]".length()).strip();
+        if (message.contains("The POM for ") && (message.contains(" is missing") || message.contains(" is invalid"))) {
+            return shorten(message);
+        }
+        return null;
+    }
+
     private static List<String> snapshot(Deque<String> output) {
         synchronized (output) {
             return new ArrayList<>(output);
+        }
+    }
+
+    private static List<String> snapshotWarnings(Set<String> warnings) {
+        synchronized (warnings) {
+            return List.copyOf(warnings);
         }
     }
 
@@ -100,16 +131,23 @@ final class MavenProcess implements MavenCommand {
         }
     }
 
-    /** Kills Maven and all its child processes, then waits for Maven to exit. */
+    /** Kills Maven and all its child processes and briefly waits for each to exit. */
     private static void stop(Process process) {
         ProcessHandle handle = process.toHandle();
         List<ProcessHandle> descendants = handle.descendants().toList();
         handle.destroyForcibly();
         descendants.forEach(ProcessHandle::destroyForcibly);
+        awaitExit(handle);
+        descendants.forEach(MavenProcess::awaitExit);
+    }
+
+    private static void awaitExit(ProcessHandle handle) {
         try {
-            process.waitFor(5, TimeUnit.SECONDS);
+            handle.onExit().get(STOP_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException e) {
+            // Best effort: the process was already sent SIGKILL.
         }
     }
 

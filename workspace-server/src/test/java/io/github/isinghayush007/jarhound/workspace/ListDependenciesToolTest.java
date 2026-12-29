@@ -31,7 +31,7 @@ class ListDependenciesToolTest {
             CallToolResult result = listDependencies(server.client(), "orders-service");
             assertThat(result.isError()).isNotEqualTo(Boolean.TRUE);
             Map<String, Object> content = structuredContent(result);
-            assertThat(content).containsOnlyKeys("service", "path", "dependencies");
+            assertThat(content).containsOnlyKeys("service", "path", "dependencies", "warnings");
             assertThat(content)
                     .containsEntry("service", "orders-service")
                     .containsEntry("path", "orders-service");
@@ -43,6 +43,7 @@ class ListDependenciesToolTest {
                                     "2.14.1",
                                     "compile",
                                     "org.apache.logging.log4j:log4j-core"));
+            assertThat(warnings(content)).isEmpty();
 
             List<String> diagnostics = server.awaitDiagnosticLines(1);
             assertThat(diagnostics).hasSize(1);
@@ -81,10 +82,12 @@ class ListDependenciesToolTest {
             CallToolResult byPath = listDependencies(client, "a/orders");
             assertThat(byPath.isError()).isNotEqualTo(Boolean.TRUE);
             Map<String, Object> content = structuredContent(byPath);
+            assertThat(content).containsOnlyKeys("service", "path", "dependencies", "warnings");
             assertThat(content)
                     .containsEntry("service", "orders")
                     .containsEntry("path", "a/orders");
             assertThat(dependencies(content)).isEmpty();
+            assertThat(warnings(content)).isEmpty();
 
             List<String> diagnostics = server.awaitDiagnosticLines(4);
             assertThat(diagnostics).hasSize(4);
@@ -169,6 +172,7 @@ class ListDependenciesToolTest {
             CallToolResult result = listDependencies(server.client(), "multi");
             assertThat(result.isError()).isNotEqualTo(Boolean.TRUE);
             Map<String, Object> content = structuredContent(result);
+            assertThat(content).containsOnlyKeys("service", "path", "dependencies", "warnings");
             assertThat(content).containsEntry("service", "multi").containsEntry("path", "multi");
             assertThat(dependencies(content))
                     .containsExactly(
@@ -179,6 +183,7 @@ class ListDependenciesToolTest {
                                     "2.14.1",
                                     "compile",
                                     "org.apache.logging.log4j:log4j-core"));
+            assertThat(warnings(content)).isEmpty();
             assertStdoutIsOnlyJsonRpc(server);
         }
         assertThat(snapshot(workspace)).isEqualTo(before);
@@ -206,14 +211,18 @@ class ListDependenciesToolTest {
         try (var server = McpWorkspaceServer.start(workspace)) {
             CallToolResult result = listDependencies(server.client(), "missing");
             assertThat(result.isError()).isNotEqualTo(Boolean.TRUE);
-            assertThat(dependencies(structuredContent(result)))
+            Map<String, Object> content = structuredContent(result);
+            assertThat(dependencies(content))
                     .containsExactly(dependency("com.example:does-not-exist", "9.9.9", "compile", true));
+            assertThat(warnings(content))
+                    .containsExactly("The POM for com.example:does-not-exist:jar:9.9.9 is missing, "
+                            + "no dependency information available");
             assertStdoutIsOnlyJsonRpc(server);
         }
     }
 
     @Test
-    void reportsTheSamePackageOnceWithTheDirectDependencyThatBringsItIn() throws Exception {
+    void reportsAPackageVersionOnceWithTheDirectDependencyThatBringsItIn() throws Exception {
         Path workspace = tempDir.resolve("workspace");
         writePom(
                 workspace.resolve("shared"),
@@ -239,7 +248,8 @@ class ListDependenciesToolTest {
         try (var server = McpWorkspaceServer.start(workspace)) {
             CallToolResult result = listDependencies(server.client(), "shared");
             assertThat(result.isError()).isNotEqualTo(Boolean.TRUE);
-            assertThat(dependencies(structuredContent(result)))
+            Map<String, Object> content = structuredContent(result);
+            assertThat(dependencies(content))
                     .containsExactly(
                             dependency("org.apache.logging.log4j:log4j-core", "2.14.1", "compile", true),
                             dependency("org.apache.logging.log4j:log4j-slf4j-impl", "2.14.1", "compile", true),
@@ -253,6 +263,65 @@ class ListDependenciesToolTest {
                                     "1.7.25",
                                     "compile",
                                     "org.apache.logging.log4j:log4j-slf4j-impl"));
+            assertThat(warnings(content)).isEmpty();
+            assertStdoutIsOnlyJsonRpc(server);
+        }
+    }
+
+    @Test
+    void keepsEveryVersionOfAPackageDeclaredInDifferentModules() throws Exception {
+        Path workspace = twoModuleWorkspace(
+                "twoversions",
+                dependencyXml("org.apache.logging.log4j", "log4j-core", "2.17.1"),
+                dependencyXml("org.apache.logging.log4j", "log4j-core", "2.14.1"));
+
+        try (var server = McpWorkspaceServer.start(workspace)) {
+            CallToolResult result = listDependencies(server.client(), "twoversions");
+            assertThat(result.isError()).isNotEqualTo(Boolean.TRUE);
+            Map<String, Object> content = structuredContent(result);
+            assertThat(content)
+                    .containsEntry("service", "twoversions")
+                    .containsEntry("path", "twoversions");
+            assertThat(dependencies(content))
+                    .containsExactly(
+                            dependency("org.apache.logging.log4j:log4j-core", "2.14.1", "compile", true),
+                            dependency("org.apache.logging.log4j:log4j-core", "2.17.1", "compile", true),
+                            dependencyWithVia(
+                                    "org.apache.logging.log4j:log4j-api",
+                                    "2.14.1",
+                                    "compile",
+                                    "org.apache.logging.log4j:log4j-core"),
+                            dependencyWithVia(
+                                    "org.apache.logging.log4j:log4j-api",
+                                    "2.17.1",
+                                    "compile",
+                                    "org.apache.logging.log4j:log4j-core"));
+            assertThat(warnings(content)).isEmpty();
+            assertStdoutIsOnlyJsonRpc(server);
+        }
+    }
+
+    @Test
+    void keepsADirectAndATransitiveVersionOfTheSamePackageAcrossModules() throws Exception {
+        Path workspace = twoModuleWorkspace(
+                "hidden",
+                dependencyXml("org.apache.logging.log4j", "log4j-api", "2.17.1"),
+                dependencyXml("org.apache.logging.log4j", "log4j-core", "2.14.1"));
+
+        try (var server = McpWorkspaceServer.start(workspace)) {
+            CallToolResult result = listDependencies(server.client(), "hidden");
+            assertThat(result.isError()).isNotEqualTo(Boolean.TRUE);
+            Map<String, Object> content = structuredContent(result);
+            assertThat(dependencies(content))
+                    .containsExactly(
+                            dependency("org.apache.logging.log4j:log4j-api", "2.17.1", "compile", true),
+                            dependency("org.apache.logging.log4j:log4j-core", "2.14.1", "compile", true),
+                            dependencyWithVia(
+                                    "org.apache.logging.log4j:log4j-api",
+                                    "2.14.1",
+                                    "compile",
+                                    "org.apache.logging.log4j:log4j-core"));
+            assertThat(warnings(content)).isEmpty();
             assertStdoutIsOnlyJsonRpc(server);
         }
     }
@@ -395,6 +464,7 @@ class ListDependenciesToolTest {
                     -DoutputFile=*) out="${arg#-DoutputFile=}" ;;
                   esac
                 done
+                echo "[WARNING] The POM for com.example:lost:jar:1.0 is invalid" >&2
                 yes "noise on stdout padding padding padding padding padding padding" | head -n 20000
                 yes "noise on stderr padding padding padding padding padding padding" | head -n 20000 >&2
                 cat > "$out" <<'JSON'
@@ -409,9 +479,12 @@ class ListDependenciesToolTest {
             CallToolResult result = listDependencies(server.client(), "big");
             assertThat(result.isError()).isNotEqualTo(Boolean.TRUE);
             Map<String, Object> content = structuredContent(result);
+            assertThat(content).containsOnlyKeys("service", "path", "dependencies", "warnings");
             assertThat(content).containsEntry("service", "big").containsEntry("path", "big");
             assertThat(dependencies(content))
                     .containsExactly(dependency("org.example:from-fake", "2.0.0", "compile", true));
+            assertThat(warnings(content))
+                    .containsExactly("The POM for com.example:lost:jar:1.0 is invalid");
 
             List<String> diagnostics = server.awaitDiagnosticLines(1);
             assertThat(diagnostics).hasSize(1);
@@ -448,6 +521,11 @@ class ListDependenciesToolTest {
     @SuppressWarnings("unchecked")
     private static List<Map<String, Object>> dependencies(Map<String, Object> content) {
         return (List<Map<String, Object>>) content.get("dependencies");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> warnings(Map<String, Object> content) {
+        return (List<String>) content.get("warnings");
     }
 
     private static Map<String, Object> dependency(String pkg, String version, String scope, boolean direct) {
@@ -511,6 +589,62 @@ class ListDependenciesToolTest {
         Path pom = folder.resolve("pom.xml");
         Files.writeString(pom, content);
         return pom;
+    }
+
+    /** Writes a parent pom with modules a and b, each with one dependency, and returns the workspace. */
+    private Path twoModuleWorkspace(String service, String aDependency, String bDependency) throws IOException {
+        Path workspace = tempDir.resolve("workspace");
+        Path root = workspace.resolve(service);
+        writePom(
+                root,
+                """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <project xmlns="http://maven.apache.org/POM/4.0.0">
+                  <modelVersion>4.0.0</modelVersion>
+                  <groupId>com.example</groupId>
+                  <artifactId>%s</artifactId>
+                  <version>1.0.0</version>
+                  <packaging>pom</packaging>
+                  <modules>
+                    <module>a</module>
+                    <module>b</module>
+                  </modules>
+                </project>
+                """
+                        .formatted(service));
+        writePom(root.resolve("a"), modulePom(service, "a", aDependency));
+        writePom(root.resolve("b"), modulePom(service, "b", bDependency));
+        return workspace;
+    }
+
+    private static String modulePom(String parentArtifactId, String artifactId, String dependency) {
+        return """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <project xmlns="http://maven.apache.org/POM/4.0.0">
+                  <modelVersion>4.0.0</modelVersion>
+                  <parent>
+                    <groupId>com.example</groupId>
+                    <artifactId>%s</artifactId>
+                    <version>1.0.0</version>
+                  </parent>
+                  <artifactId>%s</artifactId>
+                  <dependencies>
+                    %s
+                  </dependencies>
+                </project>
+                """
+                .formatted(parentArtifactId, artifactId, dependency);
+    }
+
+    private static String dependencyXml(String groupId, String artifactId, String version) {
+        return """
+                <dependency>
+                  <groupId>%s</groupId>
+                  <artifactId>%s</artifactId>
+                  <version>%s</version>
+                </dependency>
+                """
+                .formatted(groupId, artifactId, version);
     }
 
     private static String pom(String groupId, String artifactId, String version, String dependencies) {

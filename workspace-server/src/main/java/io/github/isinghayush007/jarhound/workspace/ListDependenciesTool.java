@@ -53,16 +53,21 @@ final class ListDependenciesTool {
                                             "scope", Map.of("type", "string"),
                                             "direct", Map.of("type", "boolean"),
                                             "via", Map.of("type", "string")),
-                                    "required", List.of("package", "version", "scope", "direct")))),
-            "required", List.of("service", "path", "dependencies"));
+                                    "required", List.of("package", "version", "scope", "direct"))),
+                    "warnings", Map.of(
+                            "type", "array",
+                            "items", Map.of("type", "string"))),
+            "required", List.of("service", "path", "dependencies", "warnings"));
 
     private static final String DESCRIPTION =
             "List the resolved Maven dependencies of one service: direct dependencies declared in the "
                     + "service's own pom.xml and the transitive ones they bring in, with version and scope. "
                     + "`service` is a name or path from `list_services`. Direct dependencies have `direct` "
                     + "true and no `via`; transitive ones have `direct` false and `via` set to the direct "
-                    + "dependency that brings them in, which is the pom.xml line to change. Runs Maven in "
-                    + "the service folder, so it may download files. Each package is listed once.";
+                    + "dependency that brings them in, which is the pom.xml line to change. Each package and "
+                    + "version pair is listed once. `warnings` names any dependency POM Maven could not read; "
+                    + "when it is not empty, the list may be incomplete. Runs Maven in the service folder, so "
+                    + "it may download files.";
 
     private ListDependenciesTool() {
     }
@@ -124,9 +129,10 @@ final class ListDependenciesTool {
                     "-DoutputType=json",
                     "-DappendOutput=true",
                     "-DoutputFile=" + outputFile);
-            String failure = MavenInterceptor.wrap(maven, diagnostics).run(command, scanner.directory(service));
-            if (failure != null) {
-                return error(failure);
+            MavenResult mavenResult =
+                    MavenInterceptor.wrap(maven, diagnostics).run(command, scanner.directory(service));
+            if (mavenResult.failed()) {
+                return error(mavenResult.error());
             }
             List<JsonNode> trees;
             try {
@@ -137,7 +143,7 @@ final class ListDependenciesTool {
             if (trees.isEmpty()) {
                 return error("Maven wrote no dependency tree for " + service.path() + ".");
             }
-            return result(service, dependencies(trees));
+            return result(service, dependencies(trees), mavenResult.warnings());
         } finally {
             try {
                 Files.deleteIfExists(outputFile);
@@ -173,35 +179,39 @@ final class ListDependenciesTool {
 
     /**
      * Merges the dependency trees of all modules into one list with direct dependencies first, then
-     * by package. Direct entries win over transitive ones, and a transitive entry names the
-     * alphabetically first direct package that brings it in, so the output is stable.
+     * by package and version. Each package and version pair appears once; a direct entry wins over a
+     * transitive one, and a transitive entry names the alphabetically first direct package that
+     * brings it in, so the output is stable.
      */
     private static List<Map<String, Object>> dependencies(List<JsonNode> trees) {
         List<JsonNode> directNodes = trees.stream()
                 .flatMap(tree -> children(tree).stream())
                 .toList();
-        Map<String, Dependency> dependencies = new TreeMap<>();
+        Map<Key, Dependency> dependencies = new TreeMap<>(
+                Comparator.comparing(Key::pkg).thenComparing(Key::version));
         for (JsonNode node : directNodes) {
-            dependencies.putIfAbsent(packageOf(node), Dependency.of(node, true, null));
+            dependencies.putIfAbsent(keyOf(node), Dependency.of(node, true, null));
         }
         directNodes.stream()
-                .sorted(Comparator.comparing(ListDependenciesTool::packageOf))
+                .sorted(Comparator.comparing(ListDependenciesTool::packageOf)
+                        .thenComparing(ListDependenciesTool::versionOf))
                 .forEach(direct -> addTransitive(direct, packageOf(direct), dependencies));
         return dependencies.values().stream()
                 .sorted(Comparator.comparing(Dependency::direct)
                         .reversed()
-                        .thenComparing(Dependency::pkg))
+                        .thenComparing(Dependency::pkg)
+                        .thenComparing(Dependency::version))
                 .map(Dependency::toMap)
                 .toList();
     }
 
     /** Adds every dependency under a direct one, keeping the first match and skipping other direct nodes. */
-    private static void addTransitive(JsonNode direct, String directPackage, Map<String, Dependency> dependencies) {
+    private static void addTransitive(JsonNode direct, String directPackage, Map<Key, Dependency> dependencies) {
         for (JsonNode child : children(direct)) {
-            String pkg = packageOf(child);
-            Dependency existing = dependencies.get(pkg);
+            Key key = keyOf(child);
+            Dependency existing = dependencies.get(key);
             if (existing == null) {
-                dependencies.put(pkg, Dependency.of(child, false, directPackage));
+                dependencies.put(key, Dependency.of(child, false, directPackage));
                 addTransitive(child, directPackage, dependencies);
             } else if (!existing.direct()) {
                 addTransitive(child, directPackage, dependencies);
@@ -214,8 +224,16 @@ final class ListDependenciesTool {
         return children != null && children.isArray() ? children.values().stream().toList() : List.of();
     }
 
+    private static Key keyOf(JsonNode node) {
+        return new Key(packageOf(node), versionOf(node));
+    }
+
     private static String packageOf(JsonNode node) {
         return node.path("groupId").asString("") + ":" + node.path("artifactId").asString("");
+    }
+
+    private static String versionOf(JsonNode node) {
+        return node.path("version").asString("");
     }
 
     private static String scopeOf(JsonNode node) {
@@ -229,11 +247,13 @@ final class ListDependenciesTool {
         return message.replaceAll("\\R+", " ").strip();
     }
 
-    private static CallToolResult result(ServiceInfo service, List<Map<String, Object>> dependencies) {
+    private static CallToolResult result(
+            ServiceInfo service, List<Map<String, Object>> dependencies, List<String> warnings) {
         Map<String, Object> content = new LinkedHashMap<>();
         content.put("service", service.name());
         content.put("path", service.path());
         content.put("dependencies", dependencies);
+        content.put("warnings", warnings);
         return CallToolResult.builder().structuredContent(content).build();
     }
 
@@ -244,11 +264,13 @@ final class ListDependenciesTool {
                 .build();
     }
 
+    private record Key(String pkg, String version) {
+    }
+
     private record Dependency(String pkg, String version, String scope, boolean direct, String via) {
 
         static Dependency of(JsonNode node, boolean direct, String via) {
-            return new Dependency(
-                    packageOf(node), node.path("version").asString(""), scopeOf(node), direct, via);
+            return new Dependency(packageOf(node), versionOf(node), scopeOf(node), direct, via);
         }
 
         Map<String, Object> toMap() {
