@@ -88,7 +88,8 @@ final class Terminal {
                 .terminal(terminal)
                 .option(LineReader.Option.DISABLE_EVENT_EXPANSION, true)
                 .option(LineReader.Option.CASE_INSENSITIVE, true)
-                .option(LineReader.Option.COMPLETE_MATCHER_TYPO, false);
+                .option(LineReader.Option.COMPLETE_MATCHER_TYPO, false)
+                .option(LineReader.Option.AUTO_MENU, false);
         if (completer != null) {
             builder.completer(completer);
             if (completer instanceof Parser parser) {

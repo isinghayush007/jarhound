@@ -29,6 +29,10 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.event.KeyValuePair;
 
 class LineCompleterTest {
+    static {
+        java.util.logging.Logger.getLogger("org.jline").setLevel(java.util.logging.Level.OFF);
+    }
+
 
     @TempDir
     static Path tempDir;
@@ -78,9 +82,7 @@ class LineCompleterTest {
     void completesListedResourcesAndTemplateVariables() {
         assertThat(values("@")).contains("@repo://services").contains("@repo://orders-service/pom.xml");
         assertThat(values("@repo://serv")).containsExactly("@repo://services");
-        assertThat(values("@repo://ord"))
-                .contains("@repo://orders-service/")
-                .contains("@repo://orders-service/pom.xml");
+        assertThat(values("@repo://ord")).containsExactly("@repo://orders-service/");
         assertThat(values("@repo://orders-service/"))
                 .containsExactlyInAnyOrder(
                         "@repo://orders-service/pom.xml", "@repo://orders-service/dependencies");
@@ -252,6 +254,7 @@ class LineCompleterTest {
                 5000,
                 20,
                 200000,
+                "off",
                 "off",
                 128000);
         ServerConnections connections = new ServerConnections();

@@ -214,8 +214,14 @@ final class LineCompleter implements Completer, Parser {
             if (hint != null && !choice.server().equals(hint)) {
                 continue;
             }
-            if (choice.resource().uri() != null) {
-                add(result, tokenPrefix + choice.resource().uri(), true, word);
+            if (choice.resource().uri() == null) {
+                continue;
+            }
+            String candidate = tokenPrefix + choice.resource().uri();
+            boolean coveredByTemplate = result.stream()
+                    .anyMatch(chosen -> !chosen.complete() && candidate.startsWith(chosen.value()));
+            if (!coveredByTemplate) {
+                add(result, candidate, true, word);
             }
         }
         return result;
