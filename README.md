@@ -7,10 +7,22 @@ Status: just started.
 ## Modules
 
 - `common`: code that at least two modules need, one package per topic. Its `diagnostics` package keeps one diagnostic context per unit of work, records downstream calls and logs one structured line at the end.
-- `workspace-server`: an MCP server over stdio. Its `list_services` tool lists the Maven projects under a folder, and its `list_dependencies` tool lists one service's direct and transitive dependencies by running Maven.
+- `workspace-server`: an MCP server over stdio. It lists the Maven projects under a folder, reads their dependencies, exposes them as resources, and offers a prompt that starts an upgrade plan.
 - `raw-client`: an MCP 2026-07-28 client written by hand, with no SDK, used as a smoke test and to show the real messages. It runs `server/discover`, `tools/list` and an optional `--call`, and can trace every message.
 
 Warning: Maven can load extensions from a project (`.mvn/`, build extensions), so point the server only at folders you trust.
+
+## What the workspace server offers
+
+| Kind | Name | What it does |
+| --- | --- | --- |
+| Tool | `list_services` | Lists the Maven services under the workspace folder. |
+| Tool | `list_dependencies` | Lists one service's direct and transitive dependencies by running Maven. |
+| Resource | `repo://services` | The services list as JSON, the same content as `list_services`. |
+| Resource template | `repo://{service}/pom.xml` | The raw `pom.xml` of one service, as XML. |
+| Resource template | `repo://{service}/dependencies` | The dependency list of one service as JSON, the same content as `list_dependencies`. |
+| Prompt | `plan_upgrades` | Starts an upgrade plan for one service, with the required `service` argument. |
+| Completion | `service` argument of `plan_upgrades` and both templates | Completes service names as the user types, ignoring case. |
 
 ## Build
 

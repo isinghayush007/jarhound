@@ -1,8 +1,8 @@
 package io.github.isinghayush007.jarhound.workspace;
 
 import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticContext;
-import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticLogger;
 import io.modelcontextprotocol.modern.McpException;
+import io.modelcontextprotocol.modern.McpSchema;
 import io.modelcontextprotocol.modern.McpSchema.CacheScope;
 import io.modelcontextprotocol.modern.McpSchema.CallToolOutcome;
 import io.modelcontextprotocol.modern.McpSchema.CallToolRequest;
@@ -26,7 +26,7 @@ final class WorkspaceToolRepository implements McpSyncToolRepository {
     static final long TOOL_LIST_TTL_MS = 300_000;
 
     private final Map<String, WorkspaceTool> tools;
-    private final DiagnosticLogger diagnosticsLogger = new DiagnosticLogger();
+    private final RequestDiagnostics requests = new RequestDiagnostics();
 
     WorkspaceToolRepository(List<WorkspaceTool> tools) {
         this.tools = tools.stream()
@@ -58,7 +58,11 @@ final class WorkspaceToolRepository implements McpSyncToolRepository {
     public McpSyncTool find(McpRequestContext context, String name) {
         WorkspaceTool tool = tools.get(name);
         if (tool == null) {
-            logUnknownTool(name);
+            requests.recordFailure(
+                    McpSchema.METHOD_TOOLS_CALL,
+                    "tool",
+                    name,
+                    McpException.invalidParams("Unknown tool: " + name));
             return null;
         }
         McpSyncTool.Handler handler = (requestContext, request) -> callWithDiagnostics(tool, request);
@@ -67,26 +71,13 @@ final class WorkspaceToolRepository implements McpSyncToolRepository {
 
     /** Runs a tool handler with its own diagnostic context and logs one line whatever the outcome. */
     private McpSyncResponse<CallToolOutcome> callWithDiagnostics(WorkspaceTool tool, CallToolRequest request) {
-        var diagnostics = new DiagnosticContext();
-        try {
-            diagnostics.add("tool", tool.definition().name());
-            Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
-            CallToolResult result = tool.handler().call(arguments, diagnostics);
-            recordOutcome(diagnostics, result);
-            return McpSyncResponse.result(result);
-        } catch (RuntimeException | Error e) {
-            diagnostics.fail(e);
-            throw e;
-        } finally {
-            diagnosticsLogger.log(diagnostics);
-        }
-    }
-
-    private void logUnknownTool(String name) {
-        var diagnostics = new DiagnosticContext();
-        diagnostics.add("tool", name);
-        diagnostics.fail(McpException.invalidParams("Unknown tool: " + name));
-        diagnosticsLogger.log(diagnostics);
+        return requests.record(
+                McpSchema.METHOD_TOOLS_CALL, "tool", tool.definition().name(), diagnostics -> {
+                    Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
+                    CallToolResult result = tool.handler().call(arguments, diagnostics);
+                    recordOutcome(diagnostics, result);
+                    return McpSyncResponse.result(result);
+                });
     }
 
     private static void recordOutcome(DiagnosticContext diagnostics, CallToolResult result) {

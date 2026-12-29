@@ -1,8 +1,11 @@
 package io.github.isinghayush007.jarhound.workspace;
 
 import io.modelcontextprotocol.json.McpJsonDefaults;
+import io.modelcontextprotocol.modern.McpSchema.CacheScope;
 import io.modelcontextprotocol.modern.McpSchema.Implementation;
 import io.modelcontextprotocol.modern.server.McpServer;
+import io.modelcontextprotocol.modern.server.feature.PromptsFeature;
+import io.modelcontextprotocol.modern.server.feature.ResourcesFeature;
 import io.modelcontextprotocol.modern.server.feature.ToolsFeature;
 import io.modelcontextprotocol.modern.server.transport.StdioMcpTransport;
 import java.io.IOException;
@@ -32,13 +35,26 @@ public final class WorkspaceServer {
         var scanner = new WorkspaceScanner(folder);
         // Tests shorten the timeout through this property to exercise a hanging Maven quickly.
         long timeoutMs = Long.getLong("jarhound.maven.timeoutMs", MavenProcess.DEFAULT_TIMEOUT_MS);
+        var dependencies = new ServiceDependencies(scanner, new MavenProcess(timeoutMs));
         var repository = new WorkspaceToolRepository(List.of(
                 ListServicesTool.create(scanner),
-                ListDependenciesTool.create(scanner, new MavenProcess(timeoutMs))));
+                ListDependenciesTool.create(scanner, dependencies)));
+        var resources = new WorkspaceResourceRepository(scanner, dependencies);
+        var prompts = new WorkspacePromptRepository(scanner);
         return McpServer.builder()
                 .serverInfo(Implementation.builder(SERVER_NAME, SERVER_VERSION).build())
                 .instructions(INSTRUCTIONS)
                 .feature(ToolsFeature.ofSync(repository))
+                .feature(ResourcesFeature.ofSync(
+                        resources,
+                        McpJsonDefaults.getMapper(),
+                        WorkspaceResourceRepository.LIST_TTL_MS,
+                        CacheScope.PRIVATE))
+                .feature(PromptsFeature.ofSync(
+                        prompts,
+                        McpJsonDefaults.getMapper(),
+                        WorkspacePromptRepository.LIST_TTL_MS,
+                        CacheScope.PRIVATE))
                 .build();
     }
 
