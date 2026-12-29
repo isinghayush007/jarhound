@@ -394,14 +394,19 @@ final class ServerConnections implements AutoCloseable {
         boolean readOnly = matches(connection.readOnlyTools(), toolName)
                 && !matches(connection.approvalTools(), toolName);
         RoundRecorder recorder = new RoundRecorder(diagnostics, serverName);
+        Tool definition = connection.tools().stream()
+                .filter(tool -> tool.name().equals(toolName))
+                .findFirst()
+                .orElse(null);
         try {
             CallToolResult result = connection.recording().withRecorder(recorder, () -> {
                 AtomicBoolean running = new AtomicBoolean(true);
                 AtomicLong lastProgress = new AtomicLong();
                 try {
-                    return connection.client()
-                            .tool(toolName)
-                            .arguments(arguments)
+                    McpSyncClient.ToolSpec spec = definition == null
+                            ? connection.client().tool(toolName)
+                            : connection.client().tool(definition);
+                    return spec.arguments(arguments)
                             .roundTimeout(Duration.ofMillis(connection.timeoutFor(toolName)))
                             .formElicitation(request -> form.ask(serverName, request, diagnostics))
                             .progress(progress -> printProgress(
