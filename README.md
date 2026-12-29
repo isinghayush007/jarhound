@@ -170,7 +170,7 @@ java -jar workspace-server/target/workspace-server.jar samples
 java -jar advisory-server/target/advisory-server.jar
 ```
 
-It listens on `127.0.0.1:8090` only, with the MCP endpoint at `http://127.0.0.1:8090/mcp`. Requests with a foreign `Origin` or `Host` header are refused.
+It listens on `127.0.0.1:8090` only, with the MCP endpoint at `http://127.0.0.1:8090/mcp`. Requests that send an `Origin` header, or a foreign `Host` header, are refused.
 
 ## raw-client
 
