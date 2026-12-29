@@ -25,6 +25,9 @@ final class AdvisoryMarkdown {
                 .append(summary.isEmpty() ? "Advisory " + escapeHeading(id) : escapeHeading(summary))
                 .append("\n\n");
         out.append("- **Advisory**: ").append(inline(id)).append("\n");
+        if (Boolean.TRUE.equals(advisory.recorded())) {
+            out.append("- **Recorded**: yes (from the local recorded demo file, not a real OSV.dev advisory)\n");
+        }
         out.append("- **Aliases**: ")
                 .append(advisory.aliases() == null || advisory.aliases().isEmpty()
                         ? "none"

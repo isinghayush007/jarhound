@@ -62,6 +62,7 @@ final class AdvisoryResourceRepository implements McpSyncResourceRepository {
     private final DepsDevClient depsDev;
     private final VulnerabilityLookup lookup;
     private final RecentQueries recent;
+    private final AdvisoryMonitor monitor;
     private final JsonMapper jsonMapper;
     private final RequestDiagnostics requests = new RequestDiagnostics();
 
@@ -70,11 +71,13 @@ final class AdvisoryResourceRepository implements McpSyncResourceRepository {
             DepsDevClient depsDev,
             VulnerabilityLookup lookup,
             RecentQueries recent,
+            AdvisoryMonitor monitor,
             JsonMapper jsonMapper) {
         this.osv = osv;
         this.depsDev = depsDev;
         this.lookup = lookup;
         this.recent = recent;
+        this.monitor = monitor;
         this.jsonMapper = jsonMapper;
     }
 
@@ -132,6 +135,11 @@ final class AdvisoryResourceRepository implements McpSyncResourceRepository {
         return true;
     }
 
+    @Override
+    public boolean supportsSubscribe() {
+        return true;
+    }
+
     /** Reads either template, rejecting malformed URIs and unknown ids with invalid params. */
     private ReadResourceResult read(String uri, DiagnosticContext diagnostics) {
         if (uri.startsWith(ADVISORY_PREFIX)) {
@@ -142,11 +150,19 @@ final class AdvisoryResourceRepository implements McpSyncResourceRepository {
             return textResult(uri, AdvisoryMarkdown.render(advisory), MARKDOWN_MIME);
         }
         if (uri.startsWith(VULNS_PREFIX)) {
-            Coordinates coordinates = parseCoordinates(uri.substring(VULNS_PREFIX.length()), uri);
-            String packageName = coordinates.group() + ":" + coordinates.artifact();
+            VulnsUri.Coordinates coordinates;
+            try {
+                coordinates = VulnsUri.parse(uri);
+            } catch (IllegalArgumentException e) {
+                throw invalidUri(uri, e.getMessage());
+            }
+            Optional<VulnerabilityLookup.VulnerabilityReport> kept = monitor.kept(uri);
+            if (kept.isPresent()) {
+                return textResult(uri, jsonMapper.writeValueAsString(kept.get()), JSON_MIME);
+            }
             VulnerabilityLookup.VulnerabilityReport report;
             try {
-                report = lookup.query(packageName, coordinates.version(), diagnostics);
+                report = lookup.query(coordinates.packageName(), coordinates.version(), diagnostics);
             } catch (SourceException e) {
                 throw new McpException(ErrorCodes.INTERNAL_ERROR, e.getMessage());
             } catch (RuntimeException e) {
@@ -178,26 +194,6 @@ final class AdvisoryResourceRepository implements McpSyncResourceRepository {
             logger.warn("Unexpected failure reading advisory", e);
             throw new McpException(ErrorCodes.INTERNAL_ERROR, "Could not read the advisory. Try again later.");
         }
-    }
-
-    /** Parses the three plain coordinates of a vulns URI, refusing percent-encoding and other spellings. */
-    private static Coordinates parseCoordinates(String rest, String uri) {
-        if (rest.indexOf('%') >= 0) {
-            throw invalidUri(uri, "do not percent-encode the coordinates; write the plain group, artifact and version "
-                    + "exactly as they are.");
-        }
-        String[] parts = rest.split("/", -1);
-        if (parts.length != 3 || parts[0].isEmpty() || parts[1].isEmpty() || parts[2].isEmpty()) {
-            throw invalidUri(uri, "use vulns://<group>/<artifact>/<version> with exactly three plain parts.");
-        }
-        try {
-            // Maven coordinates and versions keep their exact case: xerces:xercesImpl and 7.1.0-RC2 are real names.
-            ToolInput.requirePackageParts(parts[0], parts[1]);
-            ToolInput.requireVersion(parts[2]);
-        } catch (IllegalArgumentException e) {
-            throw McpException.invalidParams(e.getMessage(), Map.of("uri", uri));
-        }
-        return new Coordinates(parts[0], parts[1], parts[2]);
     }
 
     private static McpException invalidUri(String uri, String reason) {
@@ -269,8 +265,5 @@ final class AdvisoryResourceRepository implements McpSyncResourceRepository {
 
     private static CompleteResult emptyCompletion() {
         return CompleteResult.of(new Completion(List.of(), 0, false));
-    }
-
-    private record Coordinates(String group, String artifact, String version) {
     }
 }

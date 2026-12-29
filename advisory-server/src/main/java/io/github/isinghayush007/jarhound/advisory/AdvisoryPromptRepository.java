@@ -113,7 +113,9 @@ final class AdvisoryPromptRepository implements McpSyncPromptRepository {
                 : advisory.summary().replaceAll("[\\s\\p{Cntrl}]+", " ").strip();
         ResourceLink link = ResourceLink.builder("advisory://" + id, id)
                 .title(summary.isEmpty() ? "Advisory " + id : summary)
-                .description("The OSV.dev advisory record for " + id + ".")
+                .description(Boolean.TRUE.equals(advisory.recorded())
+                        ? "The recorded demo advisory for " + id + "."
+                        : "The OSV.dev advisory record for " + id + ".")
                 .mimeType("text/markdown")
                 .build();
         String text = """

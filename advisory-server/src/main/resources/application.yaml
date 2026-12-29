@@ -20,8 +20,12 @@ spring:
           list-cache-scope: PUBLIC
           discover-ttl: 3600000
           discover-cache-scope: PUBLIC
+          subscriptions: true
+          resource-subscribe: true
+          keep-alive-interval: 1000
 jarhound:
   advisory:
     osv-url: https://api.osv.dev
     deps-dev-url: https://api.deps.dev
     timeout: 10000
+    recheck-interval: 900000

@@ -48,6 +48,34 @@ class VersionRangesTest {
     }
 
     @Test
+    void affectsMatchesRangesVersionListsAndExcludesOtherPackages() {
+        List<Affected> affected = List.of(
+                affected(PACKAGE, range(introduced("1.0"), fixed("1.5"))),
+                affected(PACKAGE, range(introduced("2.0"), lastAffected("2.4"))),
+                new Affected(new PackageInfo("Maven", PACKAGE), null, List.of("3.0")),
+                affected("org.example:other", range(introduced("0"), fixed("9.0"))));
+        assertThat(VersionRanges.affects(affected, PACKAGE, "2.5")).isFalse();
+
+        assertThat(VersionRanges.affects(affected, PACKAGE, "0.9")).isFalse();
+        assertThat(VersionRanges.affects(affected, PACKAGE, "1.0")).isTrue();
+        assertThat(VersionRanges.affects(affected, PACKAGE, "1.4.9")).isTrue();
+        assertThat(VersionRanges.affects(affected, PACKAGE, "1.5")).isFalse();
+        assertThat(VersionRanges.affects(affected, PACKAGE, "2.4")).isTrue();
+        assertThat(VersionRanges.affects(affected, PACKAGE, "3.0")).isTrue();
+        assertThat(VersionRanges.affects(affected, "org.example:other", "1.0")).isTrue();
+        assertThat(VersionRanges.affects(null, PACKAGE, "1.0")).isFalse();
+    }
+
+    @Test
+    void affectsTreatsIntroducedWithoutClosingEventAsOpenEnded() {
+        List<Affected> affected = List.of(affected(PACKAGE, range(introduced("2.0"))));
+
+        assertThat(VersionRanges.affects(affected, PACKAGE, "1.9")).isFalse();
+        assertThat(VersionRanges.affects(affected, PACKAGE, "2.0")).isTrue();
+        assertThat(VersionRanges.affects(affected, PACKAGE, "9.9")).isTrue();
+    }
+
+    @Test
     void handlesUnboundedIntroducedAndMissingRanges() {
         List<Affected> affected = List.of(
                 new Affected(new PackageInfo("Maven", PACKAGE), null, null),

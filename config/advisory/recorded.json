@@ -1,0 +1,42 @@
+{
+  "vulns": [
+    {
+      "id": "JARHOUND-DEMO-0001",
+      "aliases": [],
+      "summary": "Invented demo advisory for commons-collections 3.2.2",
+      "details": "This advisory is invented for JarHound demos and tests. It is not a real vulnerability.",
+      "published": "2026-01-01T00:00:00Z",
+      "modified": "2026-01-01T00:00:00Z",
+      "database_specific": {
+        "severity": "HIGH"
+      },
+      "affected": [
+        {
+          "package": {
+            "ecosystem": "Maven",
+            "name": "commons-collections:commons-collections"
+          },
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                {
+                  "introduced": "0"
+                },
+                {
+                  "fixed": "3.2.3"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {
+          "type": "WEB",
+          "url": "https://example.invalid/jarhound-demo"
+        }
+      ]
+    }
+  ]
+}

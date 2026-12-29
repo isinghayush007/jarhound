@@ -6,6 +6,7 @@ import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticContext;
 import io.github.isinghayush007.jarhound.common.diagnostics.DownstreamCall;
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -26,13 +27,15 @@ final class OsvClient {
 
     private final SourceClient source;
     private final String baseUrl;
+    private final RecordedAdvisories recorded;
 
-    OsvClient(RestClient client, JsonMapper jsonMapper, String baseUrl, long timeoutMs) {
+    OsvClient(RestClient client, JsonMapper jsonMapper, String baseUrl, long timeoutMs, RecordedAdvisories recorded) {
         this.source = new SourceClient(client, jsonMapper, "OSV.dev", timeoutMs);
         this.baseUrl = baseUrl;
+        this.recorded = recorded;
     }
 
-    /** Returns every advisory OSV.dev reports across all result pages, or throws SourceException with a clean message. */
+    /** Returns every advisory OSV.dev reports across all result pages plus matching recorded ones. */
     List<Advisory> query(String packageName, String version, DiagnosticContext diagnostics) {
         List<Advisory> advisories = new ArrayList<>();
         String pageToken = null;
@@ -43,6 +46,7 @@ final class OsvClient {
             }
             pageToken = response.nextPageToken();
             if (pageToken == null || pageToken.isBlank()) {
+                advisories.addAll(recorded.affecting(packageName, version));
                 return advisories;
             }
         }
@@ -65,6 +69,10 @@ final class OsvClient {
 
     /** Returns one advisory record by id, or empty when OSV.dev answers 404. */
     Optional<Advisory> advisory(String id, DiagnosticContext diagnostics) {
+        Optional<Advisory> local = recorded.byId(id);
+        if (local.isPresent()) {
+            return local;
+        }
         try (DownstreamCall call = diagnostics.downstreamCall(DOWNSTREAM_NAME)) {
             SourceClient.Response response =
                     source.get(URI.create(baseUrl + "/v1/vulns/" + id), call, ACCEPTED_NOT_FOUND);
@@ -87,13 +95,58 @@ final class OsvClient {
                     + versions.size() + " need checking.");
         }
         List<Map<String, Object>> queries = versions.stream()
-                .map(version -> {
-                    Map<String, Object> query = new LinkedHashMap<>();
-                    query.put("package", packageInfo(packageName));
-                    query.put("version", version);
-                    return query;
-                })
+                .map(version -> queryBody(packageName, version))
                 .toList();
+        JsonNode results = postBatch(queries, diagnostics);
+        List<Boolean> safe = results.valueStream()
+                .map(result -> result.isObject() && result.isEmpty())
+                .toList();
+        List<Boolean> merged = new ArrayList<>(safe.size());
+        for (int index = 0; index < versions.size(); index++) {
+            boolean realSafe = safe.get(index);
+            boolean recordedSafe = recorded.affecting(packageName, versions.get(index)).stream()
+                    .allMatch(Advisory::isWithdrawn);
+            merged.add(realSafe && recordedSafe);
+        }
+        return merged;
+    }
+
+    /** Returns the advisory ids and modified times for each package version, including matching recorded ones. */
+    List<List<AdvisoryRef>> queryBatchFingerprints(
+            List<PackageQuery> queries, DiagnosticContext diagnostics) {
+        if (queries.size() > MAX_BATCH_QUERIES) {
+            throw source.failure("a batch can check up to " + MAX_BATCH_QUERIES + " versions, but "
+                    + queries.size() + " need checking.");
+        }
+        List<Map<String, Object>> body = queries.stream()
+                .map(query -> queryBody(query.packageName(), query.version()))
+                .toList();
+        JsonNode results = postBatch(body, diagnostics);
+        List<List<AdvisoryRef>> fingerprints = new ArrayList<>(queries.size());
+        for (int index = 0; index < queries.size(); index++) {
+            PackageQuery query = queries.get(index);
+            JsonNode result = results.get(index);
+            List<AdvisoryRef> refs = new ArrayList<>();
+            JsonNode vulns = result.get("vulns");
+            if (vulns != null) {
+                for (JsonNode vuln : vulns) {
+                    refs.add(new AdvisoryRef(vuln.get("id").asString(), text(vuln.get("modified"))));
+                }
+            }
+            if (result.hasNonNull("next_page_token")) {
+                String token = result.get("next_page_token").asString();
+                if (!token.isBlank()) {
+                    refs.add(new AdvisoryRef("\u0000more", token));
+                }
+            }
+            refs.addAll(recorded.refsFor(query.packageName(), query.version()));
+            refs.sort(Comparator.comparing(AdvisoryRef::id).thenComparing(AdvisoryRef::modified));
+            fingerprints.add(List.copyOf(refs));
+        }
+        return fingerprints;
+    }
+
+    private JsonNode postBatch(List<Map<String, Object>> queries, DiagnosticContext diagnostics) {
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("queries", queries);
         try (DownstreamCall call = diagnostics.downstreamCall(DOWNSTREAM_NAME)) {
@@ -105,16 +158,54 @@ final class OsvClient {
                 throw source.failure("the batch response held an error.");
             }
             JsonNode results = root.get("results");
-            if (results == null || !results.isArray() || results.size() != versions.size()) {
+            if (results == null || !results.isArray() || results.size() != queries.size()) {
                 call.fail("Unexpected response");
                 int count = results != null && results.isArray() ? results.size() : 0;
-                throw source.failure("the batch answer had " + count + " results for " + versions.size()
+                throw source.failure("the batch answer had " + count + " results for " + queries.size()
                         + " queries.");
             }
-            return results.valueStream()
-                    .map(result -> result.isObject() && result.isEmpty())
-                    .toList();
+            validateBatchResults(results, call);
+            return results;
         }
+    }
+
+    /** Checks that each batch result is an object and each listed advisory has an id, or fails the call. */
+    private void validateBatchResults(JsonNode results, DownstreamCall call) {
+        for (JsonNode result : results) {
+            if (!result.isObject()) {
+                invalidBatch(call, "the batch answer held a result that was not a JSON object.");
+            }
+            JsonNode vulns = result.get("vulns");
+            if (vulns == null) {
+                continue;
+            }
+            if (!vulns.isArray()) {
+                invalidBatch(call, "the batch answer held a vulns entry that was not a list.");
+            }
+            for (JsonNode vuln : vulns) {
+                if (!vuln.isObject() || !vuln.hasNonNull("id")
+                        || !vuln.get("id").isString()
+                        || vuln.get("id").asString().isBlank()) {
+                    invalidBatch(call, "the batch answer held an advisory without an id.");
+                }
+            }
+        }
+    }
+
+    private void invalidBatch(DownstreamCall call, String detail) {
+        call.fail("Unexpected response");
+        throw source.failure(detail);
+    }
+
+    private static Map<String, Object> queryBody(String packageName, String version) {
+        Map<String, Object> query = new LinkedHashMap<>();
+        query.put("package", packageInfo(packageName));
+        query.put("version", version);
+        return query;
+    }
+
+    private static String text(JsonNode node) {
+        return node != null && node.isString() ? node.asString() : "";
     }
 
     private static Map<String, Object> packageInfo(String packageName) {
@@ -130,6 +221,12 @@ final class OsvClient {
             @JsonProperty("next_page_token") String nextPageToken) {
     }
 
+    record PackageQuery(String packageName, String version) {
+    }
+
+    record AdvisoryRef(String id, String modified) {
+    }
+
     @JsonIgnoreProperties(ignoreUnknown = true)
     record Advisory(
             String id,
@@ -142,7 +239,17 @@ final class OsvClient {
             List<Reference> references,
             List<Severity> severity,
             @JsonProperty("database_specific") DatabaseSpecific databaseSpecific,
-            List<Affected> affected) {
+            List<Affected> affected,
+            Boolean recorded) {
+
+        Advisory withRecorded(boolean value) {
+            return new Advisory(id, aliases, summary, details, published, modified, withdrawn, references,
+                    severity, databaseSpecific, affected, value);
+        }
+
+        boolean isWithdrawn() {
+            return withdrawn != null && !withdrawn.isBlank();
+        }
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

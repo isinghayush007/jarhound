@@ -37,7 +37,7 @@ Warning: Maven can load extensions from a project (`.mvn/`, build extensions), s
 | Tool | `list_versions` | Lists the versions of one Maven package (`group:artifact`), newest first in Maven's version order, at most 50, with the highest stable and newest pre-release version. |
 | Tool | `find_safe_version` | Finds the closest stable version above a Maven package version (`group:artifact` and `version`) in the same line of builds with no known vulnerability in OSV.dev, and the newest one, or says it is already safe or has no safe version. |
 | Resource template | `advisory://{id}` | One OSV.dev advisory as Markdown text: title, id and aliases, severity, dates, the affected Maven packages with fixed versions, the quoted details and up to ten references. |
-| Resource template | `vulns://{group}/{artifact}/{version}` | The same JSON as `query_vulnerabilities` for one Maven package version. |
+| Resource template | `vulns://{group}/{artifact}/{version}` | The same JSON as `query_vulnerabilities` for one Maven package version. A client can also listen for updates to it with `subscriptions/listen`. |
 | Prompt | `explain_advisory` | Starts a plain-words explanation of one advisory, with the required `id` argument, a text instruction and a resource link to `advisory://{id}`. |
 | Completion | `version` argument of the `vulns` template | Completes from deps.dev's real version list using the `group` and `artifact` context arguments, newest first, at most 100. |
 | Completion | `id` argument of `explain_advisory` and `advisory://{id}`, and `group` and `artifact` of `vulns://{group}/{artifact}/{version}` | Completes from the packages and advisory ids this server was asked about since it started. |
@@ -233,6 +233,31 @@ java -jar advisory-server/target/advisory-server.jar
 ```
 
 It listens on `127.0.0.1:8090` only, with the MCP endpoint at `http://127.0.0.1:8090/mcp`. Requests that send an `Origin` header, or a foreign `Host` header, are refused.
+
+### Resource subscriptions and rechecking
+
+`server/discover` says `resources.subscribe: true`, so a client can open a `subscriptions/listen` stream and put one or more `vulns://{group}/{artifact}/{version}` URIs in `resourceSubscriptions`. The server keeps the URIs that clients listen to right now and rechecks only those; when one ends its stream, its URIs stop being checked.
+
+Every `900000` ms (`jarhound.advisory.recheck-interval`) the server checks all listened URIs with OSV.dev's `querybatch`, at most 1000 per request. One subscribed URI and a hundred subscribed URIs take one request per check, so four requests an hour at the default interval; 1500 URIs take two requests per check. Each version whose advisory ids or last-change times differ is loaded again through the normal lookup path, which costs one `/v1/query` request to OSV.dev and one deps.dev request for that version. A first look after a client starts listening sets the starting point without sending a notice. Failed checks are logged and tried again at the next check; they send no notice and keep the last known state.
+
+For a subscribed URI the server keeps the last answer loaded by a check. It stores the new answer before sending `notifications/resources/updated`, so a client that reads at once gets the new content. A `resources/read` of a URI that is not kept goes to OSV.dev and deps.dev as before. The `query_vulnerabilities` tool always asks the sources, so the tool and the resource can differ for at most one check. Notices are sent by one server instance to its own clients; several instances would need a shared message channel.
+
+The MCP SDK always advertises `listChanged: true` for tools, prompts and resources when `subscriptions/listen` is on, and offers no setting to turn it off. This server never sends list-changed notifications because none of its lists change while it runs.
+
+Each check writes one diagnostics line with `phase="recheck"`, the number of URIs, how many changed and its downstream calls. Each listen stream writes one line when it starts and one when it ends.
+
+### Recorded advisories for demos and tests
+
+`JARHOUND_ADVISORY_RECORDED_FILE` names a JSON file in OSV's format (`{"vulns": [...]}`). Its advisories are added to OSV.dev's real answers for the packages and versions they affect, in the tools, resources and recheck checks. A recorded advisory is marked with `"recorded": true` in the JSON and a **Recorded** line in Markdown, so nobody takes it for a real one. The server logs that recorded advisory mode is on at the start.
+
+`config/advisory/recorded.json` holds an invented example, `JARHOUND-DEMO-0001`, for `commons-collections:commons-collections` version `3.2.2`:
+
+```sh
+JARHOUND_ADVISORY_RECORDED_FILE=config/advisory/recorded.json \
+  java -jar advisory-server/target/advisory-server.jar
+```
+
+The file is watched. A change starts a check at once, so a new advisory reaches a listener that is already listening within two seconds. A half-written, empty or invalid file is logged and the last good recorded advisories stay in use; deleting the file clears them.
 
 ## Evaluation
 
