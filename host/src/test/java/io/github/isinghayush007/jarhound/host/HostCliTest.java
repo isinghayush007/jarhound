@@ -3147,6 +3147,9 @@ class HostCliTest {
         List<Seen> seen = replyWith(n -> jsonResponse(
                 200, n == 0 ? callsAnswer : chatAnswer("Direct calls now.", 20, 4, null)));
         Map<String, String> props = withRunCode(mockProps(), "on");
+        props.put(
+                "jdk.virtualThreadScheduler.parallelism",
+                System.getProperty("jdk.virtualThreadScheduler.parallelism", "2"));
 
         Result result = run(List.of("Fail in one message"), "", props, Map.of());
 

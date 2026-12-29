@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** The host tool that runs one Python program in the sandbox and answers its MCP tool calls. */
 final class RunCode {
@@ -19,6 +20,7 @@ final class RunCode {
     private final ToolCalls tools;
     private final Terminal terminal;
     private final SandboxSession session = new SandboxSession();
+    private final ReentrantLock lock = new ReentrantLock();
     private DiagnosticContext current;
     private String unavailable;
     private int runs;
@@ -55,8 +57,18 @@ final class RunCode {
         return Tool.builder(NAME, schema).description(description).build();
     }
 
-    // Runs one program at a time, counting failed programs once per question and stopping after three.
-    private synchronized HostTool.Result call(Map<String, Object> arguments, DiagnosticContext diagnostics) {
+    // Runs one program at a time; a ReentrantLock keeps waiting virtual threads from pinning carriers.
+    private HostTool.Result call(Map<String, Object> arguments, DiagnosticContext diagnostics) {
+        lock.lock();
+        try {
+            return callLocked(arguments, diagnostics);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    // Runs the program, counting failed programs once per question and stopping after three.
+    private HostTool.Result callLocked(Map<String, Object> arguments, DiagnosticContext diagnostics) {
         String code = String.valueOf(arguments.get("code"));
         if (diagnostics != current) {
             current = diagnostics;
