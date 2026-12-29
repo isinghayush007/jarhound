@@ -9,6 +9,7 @@ import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -94,6 +95,29 @@ class RestClientInterceptorTest {
         assertThat(diagnostics.snapshot())
                 .containsEntry("downstream-llm-failures", "1")
                 .containsEntry("downstream-llm-errors", "HTTP 429");
+    }
+
+    @Test
+    void treatsAnAcceptedStatusAsAnAnswer() throws Exception {
+        DiagnosticContext diagnostics = new DiagnosticContext();
+        try (DownstreamCall call = diagnostics.downstreamCall("deps-dev")) {
+            ClientHttpResponse result = new RestClientInterceptor()
+                    .intercept(
+                            request(Map.of(
+                                    RestClientInterceptor.DOWNSTREAM_CALL_ATTRIBUTE,
+                                    call,
+                                    RestClientInterceptor.ACCEPTED_STATUSES_ATTRIBUTE,
+                                    Set.of(404))),
+                            new byte[0],
+                            (req, body) -> response(404, "not found", false));
+
+            assertThat(result.getStatusCode().value()).isEqualTo(404);
+        }
+
+        assertThat(diagnostics.snapshot())
+                .containsEntry("downstream-deps-dev-calls", "1")
+                .containsEntry("downstream-deps-dev-failures", "0")
+                .doesNotContainKey("downstream-deps-dev-errors");
     }
 
     @Test

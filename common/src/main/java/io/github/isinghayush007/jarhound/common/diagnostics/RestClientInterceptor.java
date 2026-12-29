@@ -3,6 +3,7 @@ package io.github.isinghayush007.jarhound.common.diagnostics;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Set;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpRequest;
 import org.springframework.http.HttpStatusCode;
@@ -14,6 +15,7 @@ import org.springframework.http.client.ClientHttpResponse;
 public final class RestClientInterceptor implements ClientHttpRequestInterceptor {
 
     public static final String DOWNSTREAM_CALL_ATTRIBUTE = "jarhound.downstreamCall";
+    public static final String ACCEPTED_STATUSES_ATTRIBUTE = "jarhound.acceptedStatuses";
 
     @Override
     public ClientHttpResponse intercept(HttpRequest request, byte[] body, ClientHttpRequestExecution execution)
@@ -30,8 +32,9 @@ public final class RestClientInterceptor implements ClientHttpRequestInterceptor
             throw e;
         }
         try {
-            if (response.getStatusCode().value() >= 300) {
-                call.fail("HTTP " + response.getStatusCode().value());
+            int status = response.getStatusCode().value();
+            if (status >= 300 && !isAccepted(request, status)) {
+                call.fail("HTTP " + status);
             }
             byte[] responseBody;
             try (InputStream stream = response.getBody()) {
@@ -42,6 +45,11 @@ public final class RestClientInterceptor implements ClientHttpRequestInterceptor
             call.fail(e);
             throw e;
         }
+    }
+
+    private static boolean isAccepted(HttpRequest request, int status) {
+        return request.getAttributes().get(ACCEPTED_STATUSES_ATTRIBUTE) instanceof Set<?> accepted
+                && accepted.contains(status);
     }
 
     // Keeps the original status, headers and close behaviour, but reads from buffered bytes so a

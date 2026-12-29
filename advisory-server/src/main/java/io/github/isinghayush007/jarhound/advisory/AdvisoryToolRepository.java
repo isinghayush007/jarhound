@@ -1,0 +1,132 @@
+package io.github.isinghayush007.jarhound.advisory;
+
+import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticContext;
+import io.github.isinghayush007.jarhound.common.diagnostics.RequestDiagnostics;
+import io.modelcontextprotocol.modern.McpException;
+import io.modelcontextprotocol.modern.McpSchema;
+import io.modelcontextprotocol.modern.McpSchema.CallToolOutcome;
+import io.modelcontextprotocol.modern.McpSchema.CallToolResult;
+import io.modelcontextprotocol.modern.McpSchema.TextContent;
+import io.modelcontextprotocol.modern.McpSchema.Tool;
+import io.modelcontextprotocol.modern.server.McpRequestContext;
+import io.modelcontextprotocol.modern.server.McpSyncResponse;
+import io.modelcontextprotocol.modern.server.feature.McpSyncTool;
+import io.modelcontextprotocol.modern.server.feature.McpSyncToolRepository;
+import io.modelcontextprotocol.modern.server.feature.ToolsPage;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import org.springframework.beans.factory.ObjectProvider;
+
+/** Lists the advisory tools, binds each call's diagnostic context, and logs one diagnostic line per call. */
+final class AdvisoryToolRepository implements McpSyncToolRepository {
+
+    // Bound only for the synchronous duration of one tool call on its own request thread.
+    private static final ThreadLocal<DiagnosticContext> CURRENT = new ThreadLocal<>();
+
+    private final Map<String, McpSyncTool> tools;
+    private final RequestDiagnostics requests = new RequestDiagnostics();
+
+    AdvisoryToolRepository(ObjectProvider<List<McpSyncTool>> discovered) {
+        List<McpSyncTool> all = discovered.stream().flatMap(List::stream).toList();
+        this.tools = all.stream()
+                .map(this::wrap)
+                .collect(Collectors.toMap(
+                        tool -> tool.definition().name(),
+                        Function.identity(),
+                        (first, second) -> {
+                            throw new IllegalArgumentException("Duplicate tool: " + first.definition().name());
+                        },
+                        LinkedHashMap::new));
+    }
+
+    /** Returns the diagnostic context bound to the tool call running on this thread. */
+    static DiagnosticContext currentDiagnostics() {
+        DiagnosticContext current = CURRENT.get();
+        if (current == null) {
+            throw new IllegalStateException("No diagnostic context is bound to this call");
+        }
+        return current;
+    }
+
+    @Override
+    public ToolsPage list(McpRequestContext context, String cursor) {
+        if (cursor != null) {
+            throw McpException.invalidParams("Unknown cursor: " + cursor);
+        }
+        List<Tool> definitions = tools.values().stream()
+                .map(McpSyncTool::definition)
+                .toList();
+        return new ToolsPage(definitions, null, null, null);
+    }
+
+    @Override
+    public McpSyncTool find(McpRequestContext context, String name) {
+        McpSyncTool tool = tools.get(name);
+        if (tool == null) {
+            requests.recordFailure(
+                    McpSchema.METHOD_TOOLS_CALL,
+                    "tool",
+                    name,
+                    McpException.invalidParams("Unknown tool: " + name));
+            return null;
+        }
+        return tool;
+    }
+
+    private McpSyncTool wrap(McpSyncTool tool) {
+        Tool definition = AdvisoryTool.TOOL_NAME.equals(tool.definition().name())
+                ? AdvisoryTool.withInputSchema(tool.definition())
+                : tool.definition();
+        McpSyncTool.Handler handler = (context, request) -> requests.record(
+                McpSchema.METHOD_TOOLS_CALL, "tool", definition.name(), diagnostics -> {
+                    CURRENT.set(diagnostics);
+                    try {
+                        return normalizeResponse(diagnostics, tool.handler().call(context, request));
+                    } finally {
+                        CURRENT.remove();
+                    }
+                });
+        return McpSyncTool.of(definition, handler);
+    }
+
+    // Spring AI turns a thrown RuntimeException into an error result containing the message and
+    // the root cause message again; keep one clean line for the LLM.
+    private static McpSyncResponse<CallToolOutcome> normalizeResponse(
+            DiagnosticContext diagnostics, McpSyncResponse<CallToolOutcome> response) {
+        if (response instanceof McpSyncResponse.Result<?> result
+                && result.result() instanceof CallToolResult toolResult
+                && Boolean.TRUE.equals(toolResult.isError())) {
+            String message = firstLine(errorMessage(toolResult));
+            diagnostics.fail(new RuntimeException(message));
+            return McpSyncResponse.result(CallToolResult.builder()
+                    .addContent(TextContent.builder(message).build())
+                    .isError(true)
+                    .build());
+        }
+        return response;
+    }
+
+    private static String firstLine(String text) {
+        return text.lines()
+                .map(String::strip)
+                .filter(line -> !line.isEmpty())
+                .findFirst()
+                .orElse("Tool returned an error result");
+    }
+
+    private static String errorMessage(CallToolResult result) {
+        if (result.content() != null) {
+            return result.content().stream()
+                    .filter(TextContent.class::isInstance)
+                    .map(TextContent.class::cast)
+                    .map(TextContent::text)
+                    .filter(text -> text != null && !text.isBlank())
+                    .findFirst()
+                    .orElse("Tool returned an error result");
+        }
+        return "Tool returned an error result";
+    }
+}

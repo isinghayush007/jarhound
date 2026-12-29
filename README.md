@@ -8,6 +8,7 @@ Status: the workspace server, the raw client and the host chat work today. The h
 
 - `common`: code that at least two modules need, one package per topic. Its `diagnostics` package keeps one diagnostic context per unit of work, records downstream calls and logs one structured line at the end.
 - `workspace-server`: an MCP server over stdio. It lists the Maven projects under a folder, reads their dependencies, exposes them as resources, and offers a prompt that starts an upgrade plan.
+- `advisory-server`: an MCP server over Streamable HTTP at `/mcp`, built with Spring Boot, Spring AI and the modern MCP protocol. It looks up known vulnerabilities for a Maven package version in OSV.dev and deps.dev.
 - `raw-client`: an MCP 2026-07-28 client written by hand, with no SDK, used as a smoke test and to show the real messages. It runs `server/discover`, `tools/list` and an optional `--call`, and can trace every message.
 - `host`: the program you run. It reads config, asks an LLM in the OpenAI chat format, keeps the conversation, and writes one diagnostic line per question to `jarhound.log`.
 
@@ -24,6 +25,12 @@ Warning: Maven can load extensions from a project (`.mvn/`, build extensions), s
 | Resource template | `repo://{service}/dependencies` | The dependency list of one service as JSON, the same content as `list_dependencies`. |
 | Prompt | `plan_upgrades` | Starts an upgrade plan for one service, with the required `service` argument. |
 | Completion | `service` argument of `plan_upgrades` and both templates | Completes service names or paths as the user types, ignoring case. |
+
+## What the advisory server offers
+
+| Kind | Name | What it does |
+| --- | --- | --- |
+| Tool | `query_vulnerabilities` | Checks one Maven package version (`group:artifact` and `version`) against OSV.dev and deps.dev, and returns `vulnerable`, `none_known` or `unknown` with each advisory's id, aliases, severity, short summary and fixed version. |
 
 ## Build
 
@@ -156,6 +163,14 @@ npx -y @modelcontextprotocol/inspector@2.13.0 --cli --protocol-era modern \
 ```sh
 java -jar workspace-server/target/workspace-server.jar samples
 ```
+
+## Run the advisory server
+
+```sh
+java -jar advisory-server/target/advisory-server.jar
+```
+
+It listens on `127.0.0.1:8090` only, with the MCP endpoint at `http://127.0.0.1:8090/mcp`. Requests that send an `Origin` header, or a foreign `Host` header, are refused.
 
 ## raw-client
 
