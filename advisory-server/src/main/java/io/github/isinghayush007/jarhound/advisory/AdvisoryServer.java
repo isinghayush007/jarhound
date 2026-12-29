@@ -38,8 +38,9 @@ public class AdvisoryServer {
     OsvClient osvClient(
             JsonMapper jsonMapper,
             @Value("${jarhound.advisory.osv-url}") String url,
+            @Value("${jarhound.advisory.osv-batch-url}") String batchUrl,
             @Value("${jarhound.advisory.timeout}") long timeoutMs) {
-        return new OsvClient(restClient(timeoutMs), jsonMapper, url, timeoutMs);
+        return new OsvClient(restClient(timeoutMs), jsonMapper, url, batchUrl, timeoutMs);
     }
 
     @Bean

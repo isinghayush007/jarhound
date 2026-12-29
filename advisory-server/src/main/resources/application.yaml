@@ -12,7 +12,7 @@ spring:
         type: SYNC
         name: jarhound-advisory-server
         version: 0.1.0-SNAPSHOT
-        instructions: Use `query_vulnerabilities` to check a Maven package version for known vulnerabilities.
+        instructions: Use `list_versions` to list a Maven package's versions, `query_vulnerabilities` to check one package version for known vulnerabilities, and `find_safe_version` to find the closest safe stable version above one.
         modern:
           mcp-endpoint: /mcp
           list-ttl: 300000
@@ -20,5 +20,6 @@ spring:
 jarhound:
   advisory:
     osv-url: https://api.osv.dev/v1/query
+    osv-batch-url: https://api.osv.dev/v1/querybatch
     deps-dev-url: https://api.deps.dev/v3/systems/maven/packages
     timeout: 10000
