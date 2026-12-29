@@ -43,6 +43,11 @@ final class WorkspaceScanner {
         return new ScanResult(List.copyOf(services), List.copyOf(problems));
     }
 
+    /** Works out the folder of a service found by a previous scan, relative to the workspace root. */
+    Path directory(ServiceInfo service) {
+        return root.resolve(service.path()).normalize();
+    }
+
     private void walk(Path directory, Path relative, List<ServiceInfo> services, List<Problem> problems) {
         Path pom = directory.resolve(POM);
         String pomPath = displayPath(relative.resolve(POM));

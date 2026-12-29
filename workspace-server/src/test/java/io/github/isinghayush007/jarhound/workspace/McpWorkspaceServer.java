@@ -15,6 +15,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /** Runs the real workspace server as a child process and talks to it with the SDK's stdio client. */
@@ -29,17 +30,31 @@ final class McpWorkspaceServer implements AutoCloseable {
     private final Thread stderrPump;
 
     static McpWorkspaceServer start(Path folder) throws IOException {
-        return new McpWorkspaceServer(folder);
+        return new McpWorkspaceServer(folder, Map.of(), List.of());
     }
 
-    private McpWorkspaceServer(Path folder) throws IOException {
-        this.process = new ProcessBuilder(
-                        javaExecutable(),
-                        "-cp",
-                        testClasspath(),
-                        WorkspaceServer.class.getName(),
-                        folder.toString())
-                .start();
+    static McpWorkspaceServer start(Path folder, Map<String, String> environment) throws IOException {
+        return new McpWorkspaceServer(folder, environment, List.of());
+    }
+
+    static McpWorkspaceServer start(Path folder, Map<String, String> environment, List<String> jvmOptions)
+            throws IOException {
+        return new McpWorkspaceServer(folder, environment, jvmOptions);
+    }
+
+    private McpWorkspaceServer(Path folder, Map<String, String> environment, List<String> jvmOptions)
+            throws IOException {
+        List<String> command = new ArrayList<>();
+        command.add(javaExecutable());
+        command.addAll(jvmOptions);
+        command.addAll(List.of(
+                "-cp",
+                testClasspath(),
+                WorkspaceServer.class.getName(),
+                folder.toString()));
+        ProcessBuilder builder = new ProcessBuilder(command);
+        builder.environment().putAll(environment);
+        this.process = builder.start();
 
         var toClient = new PipedOutputStream();
         var fromServer = new PipedInputStream(toClient, 1 << 16);

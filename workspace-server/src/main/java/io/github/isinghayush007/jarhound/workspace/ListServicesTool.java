@@ -1,26 +1,16 @@
 package io.github.isinghayush007.jarhound.workspace;
 
-import io.modelcontextprotocol.modern.McpException;
-import io.modelcontextprotocol.modern.McpSchema.CacheScope;
-import io.modelcontextprotocol.modern.McpSchema.CallToolOutcome;
 import io.modelcontextprotocol.modern.McpSchema.CallToolResult;
 import io.modelcontextprotocol.modern.McpSchema.TextContent;
 import io.modelcontextprotocol.modern.McpSchema.Tool;
 import io.modelcontextprotocol.modern.McpSchema.ToolAnnotations;
-import io.modelcontextprotocol.modern.server.McpRequestContext;
-import io.modelcontextprotocol.modern.server.McpSyncResponse;
-import io.modelcontextprotocol.modern.server.feature.McpSyncTool;
-import io.modelcontextprotocol.modern.server.feature.McpSyncToolRepository;
-import io.modelcontextprotocol.modern.server.feature.ToolsPage;
 import java.io.IOException;
-import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
-final class ListServicesToolRepository implements McpSyncToolRepository {
+final class ListServicesTool {
 
     static final String TOOL_NAME = "list_services";
-    static final long TOOL_LIST_TTL_MS = 300_000;
 
     private static final Map<String, Object> INPUT_SCHEMA =
             Map.of("type", "object", "additionalProperties", false);
@@ -55,52 +45,31 @@ final class ListServicesToolRepository implements McpSyncToolRepository {
                     + "the services sorted by path, plus any problems such as a pom.xml that cannot be "
                     + "parsed. Takes no arguments.";
 
-    private final WorkspaceScanner scanner;
-    private final McpSyncTool tool;
-
-    ListServicesToolRepository(Path folder) {
-        this.scanner = new WorkspaceScanner(folder);
-        this.tool = McpSyncTool.of(
-                Tool.builder(TOOL_NAME, INPUT_SCHEMA)
-                        .description(DESCRIPTION)
-                        .outputSchema(OUTPUT_SCHEMA)
-                        .annotations(ToolAnnotations.builder()
-                                .readOnlyHint(true)
-                                .destructiveHint(false)
-                                .idempotentHint(true)
-                                .openWorldHint(false)
-                                .build())
-                        .build(),
-                (context, request) -> call());
+    private ListServicesTool() {
     }
 
-    @Override
-    public ToolsPage list(McpRequestContext context, String cursor) {
-        if (cursor != null) {
-            throw McpException.invalidParams("Unknown cursor: " + cursor);
-        }
-        return new ToolsPage(List.of(tool.definition()), null, TOOL_LIST_TTL_MS, CacheScope.PRIVATE);
+    static WorkspaceTool create(WorkspaceScanner scanner) {
+        Tool definition = Tool.builder(TOOL_NAME, INPUT_SCHEMA)
+                .description(DESCRIPTION)
+                .outputSchema(OUTPUT_SCHEMA)
+                .annotations(ToolAnnotations.builder()
+                        .readOnlyHint(true)
+                        .destructiveHint(false)
+                        .idempotentHint(true)
+                        .openWorldHint(false)
+                        .build())
+                .build();
+        return new WorkspaceTool(definition, (arguments, diagnostics) -> call(scanner));
     }
 
-    @Override
-    public McpSyncTool find(McpRequestContext context, String name) {
-        return TOOL_NAME.equals(name) ? tool : null;
-    }
-
-    private McpSyncResponse<CallToolOutcome> call() {
+    private static CallToolResult call(WorkspaceScanner scanner) {
         try {
-            return McpSyncResponse.result(CallToolResult.builder()
-                    .structuredContent(scanner.scan())
-                    .build());
+            return CallToolResult.builder().structuredContent(scanner.scan()).build();
         } catch (IOException e) {
-            return error("Could not read the workspace folder: " + e.getMessage());
+            return CallToolResult.builder()
+                    .addContent(TextContent.builder("Could not read the workspace folder: " + e.getMessage()).build())
+                    .isError(true)
+                    .build();
         }
-    }
-
-    private static McpSyncResponse<CallToolOutcome> error(String message) {
-        return McpSyncResponse.result(CallToolResult.builder()
-                .addContent(TextContent.builder(message).build())
-                .isError(true)
-                .build());
     }
 }

@@ -46,7 +46,9 @@ class WorkspaceServerTest {
                     .containsEntry("version", "0.1.0-SNAPSHOT");
 
             ListToolsResult page = client.tools().list();
-            assertThat(page.tools()).hasSize(1);
+            assertThat(page.tools())
+                    .extracting(Tool::name)
+                    .containsExactly("list_services", "list_dependencies");
             Tool tool = page.tools().get(0);
             assertThat(tool.name()).isEqualTo("list_services");
             assertThat(tool.description()).isNotBlank();
@@ -57,6 +59,17 @@ class WorkspaceServerTest {
             assertThat(tool.annotations().readOnlyHint()).isTrue();
             assertThat(page.ttlMs()).isEqualTo(300_000L);
             assertThat(page.cacheScope()).isNotNull();
+
+            Tool dependenciesTool = page.tools().get(1);
+            assertThat(dependenciesTool.name()).isEqualTo("list_dependencies");
+            assertThat(dependenciesTool.description()).isNotBlank();
+            assertThat(dependenciesTool.inputSchema())
+                    .containsEntry("type", "object")
+                    .containsEntry("additionalProperties", false)
+                    .containsEntry("required", List.of("service"));
+            assertThat(dependenciesTool.outputSchema()).containsEntry("type", "object");
+            assertThat(dependenciesTool.annotations().readOnlyHint()).isTrue();
+            assertThat(dependenciesTool.annotations().openWorldHint()).isTrue();
         }
     }
 
