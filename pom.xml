@@ -13,7 +13,7 @@
   <description>Java agent that finds and fixes vulnerable Maven dependencies, built on MCP.</description>
 
   <modules>
-    <module>diagnostics</module>
+    <module>common</module>
   </modules>
 
   <properties>

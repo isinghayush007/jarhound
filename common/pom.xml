@@ -10,10 +10,10 @@
     <version>0.1.0-SNAPSHOT</version>
   </parent>
 
-  <artifactId>diagnostics</artifactId>
+  <artifactId>jarhound-common</artifactId>
 
-  <name>JarHound Diagnostics</name>
-  <description>Per-unit-of-work diagnostic context and structured logging.</description>
+  <name>JarHound Common</name>
+  <description>Code shared by the JarHound modules, such as diagnostics.</description>
 
   <dependencies>
     <dependency>

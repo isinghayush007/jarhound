@@ -6,7 +6,7 @@ Status: just started.
 
 ## Modules
 
-- `diagnostics`: one diagnostic context per unit of work. It records downstream calls and logs one structured line at the end.
+- `common`: code that every module can use. Its `diagnostics` package keeps one diagnostic context per unit of work, records downstream calls and logs one structured line at the end.
 
 ## Build
 

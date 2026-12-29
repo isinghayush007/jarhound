@@ -1,4 +1,4 @@
-package io.github.isinghayush007.jarhound.diagnostics;
+package io.github.isinghayush007.jarhound.common.diagnostics;
 
 import java.util.regex.Pattern;
 
