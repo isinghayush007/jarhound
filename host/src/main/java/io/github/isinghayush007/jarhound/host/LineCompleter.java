@@ -158,7 +158,9 @@ final class LineCompleter implements Completer, Parser {
                 diagnostics);
         List<Chosen> result = new ArrayList<>();
         for (String value : completionValues(completion)) {
-            add(result, value, true, parsed.word());
+            if (!value.contains("\"")) {
+                add(result, value, true, parsed.word());
+            }
         }
         return result;
     }

@@ -157,6 +157,14 @@ class LineCompleterTest {
     }
 
     @Test
+    void promptArgumentValuesWithDoubleQuotesAreNotOffered() throws Exception {
+        try (FakeEnvironment fake = fakeEnvironment()) {
+            fake.server().answerCompletionsWith(List.of("say \"hi\"", "plain"));
+            assertThat(values(fake.completer(), "/multi_prompt ")).containsExactly("plain");
+        }
+    }
+
+    @Test
     void slowServerGivesNoSuggestionsWithinOneSecondAndLogsOneLine() throws Exception {
         try (FakeEnvironment fake = fakeEnvironment()) {
             values(fake.completer(), "/multi_prompt ");
