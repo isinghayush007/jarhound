@@ -301,6 +301,10 @@ A question counts as solved when the last `ANSWER` line matches one of its accep
 after trimming, lower case and removing quotes, markdown marks and a final full stop. The text
 around the answer line is not judged, and a missing `ANSWER` line counts as not solved.
 
+The four `audit-...` questions are the hard ones: they need the known vulnerabilities of 32 to 48
+package versions. Their answers were worked out from the tools' own results by a script, without
+an LLM, and hold for the recorded OSV.dev and deps.dev answers in `evals/recorded/`.
+
 A run stopped by a rate limit or an overloaded model is not counted as a wrong answer: it is
 kept apart, retried, and counted in its own column. A crash, timeout or other host error is
 recorded as an error and counts as not solved. A run whose answer has no diagnostics line is
@@ -358,7 +362,7 @@ rate-limited attempts kept apart. Medians cover runs that wrote a diagnostics li
 
 ### What the numbers do not say
 
-- The samples are six tiny services with ten questions, not a benchmark of real projects.
+- The samples are six tiny services with fourteen questions, not a benchmark of real projects.
 - A row is one model on one date. It says nothing about another model, a later date, or a new
   advisory published after the answers were recorded.
 - Tokens are what the provider reported as input plus output tokens; there is no cost estimate
@@ -368,8 +372,8 @@ rate-limited attempts kept apart. Medians cover runs that wrote a diagnostics li
   without a diagnostics line are not in the token and time medians.
 - Only the last `ANSWER` line is judged. A right answer written only in prose, or with an extra
   value on the line, counts as not solved.
-- Two of the ten questions accept `unknown`, so an agent that always answers `ANSWER: unknown`
-  solves 2 of 10; read the table with that baseline in mind.
+- Two of the fourteen questions accept `unknown`, so an agent that always answers `ANSWER: unknown`
+  solves 2 of 14; read the table with that baseline in mind.
 - Questions whose `needs` includes `advisory` use the advisory server, which the evaluation starts
   against the recorded answers in `evals/recorded/`.
 
