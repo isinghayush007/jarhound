@@ -221,7 +221,7 @@ class SignaturesTest {
                                 "status", object("type", "string", "enum", List.of("hot", "cold")),
                                 "kind", object("enum", List.of(1, 2)),
                                 "flag", object("enum", List.of(true, false)))))))
-                .isEqualTo("s.enums() -> {\"flag\": bool, \"kind\": int, \"status\": str}");
+                .isEqualTo("s.enums() -> {\"flag\": any, \"kind\": any, \"status\": str}");
 
         assertThat(line(function(
                         "s", "matrix", null,
@@ -248,12 +248,15 @@ class SignaturesTest {
                                 "a", object("type", "string"),
                                 "b", object("type", "integer")))),
                 "type", "object",
-                "properties", object("config", object("$ref", "#/$defs/Config")));
+                "properties", object(
+                        "config", object("$ref", "#/$defs/Config"),
+                        "z", object("type", "string")),
+                "required", List.of("z"));
         Tool refTool = Tool.builder("optional_ref", refRoot)
                 .description("First sentence. Second sentence.")
                 .build();
         assertThat(line(new Signatures.Function("s", refTool)))
-                .isEqualTo("s.optional_ref(config: {\"a\": str, \"b\": int} = None) -> str - First sentence.");
+                .isEqualTo("s.optional_ref(z: str, config: {\"a\": str, \"b\": int} = None) -> str - First sentence.");
 
         assertThat(line(function(
                         "s", "bad_names", "Has awkward parameters.",
@@ -265,8 +268,8 @@ class SignaturesTest {
                                         "list-things", object("type", "array", "items", object("type", "string"))),
                                 "from", "list-things"),
                         null)))
-                .isEqualTo("s.bad_names(list: bool = None, **{\"class\": int = None, \"from\": str, "
-                        + "\"list-things\": [str]}) -> str - Has awkward parameters.");
+                .isEqualTo("s.bad_names(**{\"from\": str}, **{\"list-things\": [str]}, "
+                        + "**{\"class\": int = None}, list: bool = None) -> str - Has awkward parameters.");
 
         assertThat(line(function(
                         "s", "deep", null,
@@ -287,26 +290,36 @@ class SignaturesTest {
         functions.add(function("from", "list", "Fourth.", object("type", "object"), null));
         functions.add(function("ToolError", "print", "Fifth.", object("type", "object"), null));
         functions.add(function("123", "_x", "Sixth.", object("type", "object"), null));
+        functions.add(function("map", "list", "Seventh.", object("type", "object"), null));
 
         Signatures.Result result = Signatures.of(functions);
 
-        assertThat(result.runnerTools()).containsOnlyKeys("from_", "ToolError_", "server_123");
+        assertThat(result.runnerTools()).containsOnlyKeys("from_", "ToolError_", "t_123", "map");
         assertThat(result.runnerTools().get("from_"))
-                .containsExactly("list_things", "list_things_2", "class_", "list_");
-        assertThat(result.runnerTools().get("ToolError_")).containsExactly("print_");
-        assertThat(result.runnerTools().get("server_123")).containsExactly("x");
+                .containsExactly("list_things", "list_things_2", "class_", "list");
+        assertThat(result.runnerTools().get("ToolError_")).containsExactly("print");
+        assertThat(result.runnerTools().get("t_123")).containsExactly("t__x");
+        assertThat(result.runnerTools().get("map")).containsExactly("list");
         assertThat(result.text())
                 .contains("from_.list_things() -> str - First.")
                 .contains("from_.list_things_2() -> str - Second.")
                 .contains("from_.class_() -> str - Third.")
-                .contains("from_.list_() -> str - Fourth.")
-                .contains("ToolError_.print_() -> str - Fifth.")
-                .contains("server_123.x() -> str - Sixth.");
+                .contains("from_.list() -> str - Fourth.")
+                .contains("ToolError_.print() -> str - Fifth.")
+                .contains("t_123.t__x() -> str - Sixth.")
+                .contains("map.list() -> str - Seventh.");
         assertThat(result.original("from_", "list_things"))
                 .isEqualTo(functions.get(0));
         assertThat(result.original("from_", "list_things_2"))
                 .isEqualTo(functions.get(1));
+        assertThat(result.original("ToolError_", "print")).isEqualTo(functions.get(4));
         assertThat(result.original("missing", "tool")).isNull();
+
+        Signatures.Result awkward = Signatures.of(List.of(
+                function("café", "a\"b", "A.", object("type", "object"), null),
+                function("café", "None", "B.", object("type", "object"), null),
+                function("café", "self", "C.", object("type", "object"), null)));
+        assertThat(awkward.runnerTools()).containsEntry("caf_", List.of("a_b", "None_", "self"));
     }
 
     @Test

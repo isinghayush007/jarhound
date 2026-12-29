@@ -1,6 +1,5 @@
 """Runs one untrusted Python program for the JarHound sandbox."""
 
-import builtins
 import json
 import keyword
 import os
@@ -176,7 +175,6 @@ def _valid_name(name):
         and name.isidentifier()
         and not name.startswith("_")
         and not keyword.iskeyword(name)
-        and not hasattr(builtins, name)
     )
 
 

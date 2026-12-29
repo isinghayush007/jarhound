@@ -301,14 +301,17 @@ class RunnerTest(SandboxTestCase):
         tools = {
             "print": ["evil"],
             "list": ["evil"],
+            "class": ["evil"],
             "ToolError": ["evil"],
             "workspace": ["list_services", "list", "print", "bad-name", "123", "_x"],
         }
         code = (
-            "print(callable(print), list([1, 2]))\n"
-            "print(workspace.list_services())\n"
-            "print([n for n in ('list', 'print', 'bad-name', '123', '_x', 'evil') if hasattr(workspace, n)])\n"
-            "print(ToolError.__name__)\n"
+            "import builtins\n"
+            "builtins.print(workspace.list_services())\n"
+            "builtins.print(workspace.list(), workspace.print())\n"
+            "builtins.print(print.evil(), list.evil())\n"
+            "builtins.print([n for n in ('bad-name', '123', '_x', 'class') if hasattr(workspace, n)])\n"
+            "builtins.print(ToolError.__name__)\n"
         )
 
         def respond(message, calls):
@@ -318,7 +321,8 @@ class RunnerTest(SandboxTestCase):
         self.assertIsNone(done["error"])
         self.assertEqual(
             done["output"],
-            "True [1, 2]\n{'services': ['ok']}\n[]\nToolError\n",
+            "{'services': ['ok']}\n{'services': ['ok']} {'services': ['ok']}\n"
+            "{'services': ['ok']} {'services': ['ok']}\n[]\nToolError\n",
         )
 
 

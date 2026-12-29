@@ -7,33 +7,33 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.CodeSource;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Runs one untrusted Python program in the locked sandbox container and talks to it in lines of
- * JSON over stdin and stdout, answering its tool calls through a handler.
+ * Runs one untrusted Python program in the locked sandbox container over JSON lines on stdin and
+ * stdout, answering its tool calls through a handler.
  */
 final class SandboxSession {
 
     static final long DEFAULT_PROGRAM_LIMIT_MS = 60_000;
     static final long DEFAULT_TOTAL_LIMIT_MS = 180_000;
     static final int DEFAULT_CALL_LIMIT = 300;
-
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final int MAX_LINE_BYTES = 4 * 1024 * 1024;
+    private static final int OUTPUT_LIMIT = 20_000;
+    private static final int MAX_HANDLERS = 8;
     private static final long CLEANUP_WAIT_MS = 2_000;
 
     @FunctionalInterface
@@ -41,26 +41,16 @@ final class SandboxSession {
         Object call(String server, String tool, Map<String, Object> arguments) throws Exception;
     }
 
-    sealed interface Ending permits Finished, Failed, Stopped {
+    enum Status {
+        FINISHED, FAILED, STOPPED
     }
 
-    record Finished() implements Ending {
-    }
-
-    record Failed(String type, String message, Integer line) implements Ending {
-    }
-
-    record Stopped(String reason) implements Ending {
-    }
-
-    record Result(String output, Ending ending, int calls, long elapsedMs) {
+    record Result(String output, Status status, String reason, int calls, long elapsedMs) {
     }
 
     private final long programLimitMs;
     private final long totalLimitMs;
     private final int callLimit;
-    private final long programLimitNanos;
-    private final long totalLimitNanos;
 
     SandboxSession() {
         this(DEFAULT_PROGRAM_LIMIT_MS, DEFAULT_TOTAL_LIMIT_MS, DEFAULT_CALL_LIMIT);
@@ -70,285 +60,214 @@ final class SandboxSession {
         this.programLimitMs = programLimitMs;
         this.totalLimitMs = totalLimitMs;
         this.callLimit = callLimit;
-        this.programLimitNanos = TimeUnit.MILLISECONDS.toNanos(programLimitMs);
-        this.totalLimitNanos = TimeUnit.MILLISECONDS.toNanos(totalLimitMs);
     }
 
     // Starts the container, runs the protocol loop and always removes every process, stream and thread.
     Result run(String code, List<Signatures.Function> functions, Handler handler) {
         long totalStart = System.nanoTime();
         Signatures.Result signatures = Signatures.of(functions == null ? List.of() : functions);
-        String containerName = "jarhound-sandbox-" + UUID.randomUUID();
-        Path runScript = findRunScript();
+        String name = "jarhound-sandbox-" + ProcessHandle.current().pid() + "-" + UUID.randomUUID();
+        Thread hook = new Thread(() -> docker("rm", "-f", name), "sandbox-shutdown");
+        Runtime.getRuntime().addShutdownHook(hook);
         Process process = null;
-        Thread stderrPump = null;
+        Run run = null;
+        Thread pump = null;
         Thread reader = null;
-        Thread shutdownHook = null;
-        ActiveRun active = null;
+        AtomicReference<String> stderr = new AtomicReference<>("");
         try {
-            shutdownHook = new Thread(() -> dockerQuietly("rm", "-f", containerName), "sandbox-shutdown");
-            Runtime.getRuntime().addShutdownHook(shutdownHook);
-            try {
-                process = new ProcessBuilder("/bin/sh", runScript.toString(), containerName)
-                        .start();
-            } catch (IOException e) {
-                throw new IllegalStateException(
-                        "Could not start Docker sandbox: " + Terminal.withoutControl(e.getMessage()), e);
-            }
-            StderrBuffer stderr = new StderrBuffer(process.getErrorStream());
-            stderrPump = Thread.ofVirtual().name("sandbox-stderr-" + containerName).start(stderr::pump);
-            active = new ActiveRun(process, handler, signatures, totalStart);
-            ActiveRun current = active;
-            BoundedLineReader stdout = new BoundedLineReader(process.getInputStream());
-            reader = Thread.ofVirtual()
-                    .name("sandbox-protocol-" + containerName)
-                    .start(() -> current.readLoop(stdout));
-            String runLine = runLine(code, signatures.runnerTools());
-            synchronized (active.lock) {
-                active.programStartNanos = System.nanoTime();
-            }
-            active.writeLine(runLine);
-            waitForEnding(active, process, stderr, stderrPump, containerName);
+            try { process = new ProcessBuilder("/bin/sh", findRunScript().toString(), name).start(); }
+            catch (IOException e) { throw new IllegalStateException("Could not start Docker sandbox: " + simpleMessage(e), e); }
+            Process p = process;
+            pump = Thread.ofVirtual().name("sandbox-stderr-" + name).start(() -> stderr.set(drain(p.getErrorStream())));
+            run = new Run(name, p, handler, signatures, totalStart);
+            Run r = run;
+            BoundedLineReader stdout = new BoundedLineReader(p.getInputStream());
+            reader = Thread.ofVirtual().name("sandbox-protocol-" + name).start(() -> r.readLoop(stdout));
+            run.programStart = System.nanoTime();
+            run.writeLine(runLine(code, signatures.runnerTools()));
+            waitForEnd(run, process, pump, stderr);
         } finally {
-            cleanup(active, process, stderrPump, reader, containerName, shutdownHook);
+            cleanup(run, process, reader, pump, name, hook);
         }
-        return active.result(totalStart);
+        return run.result(totalStart);
     }
 
-    // Waits until the program sends done, hits a limit, or ends without done, enforcing the limits while it sleeps.
-    private void waitForEnding(
-            ActiveRun active, Process process, StderrBuffer stderr, Thread stderrPump, String containerName) {
+    // Waits until the program sends done, hits a limit, or ends without done, checking limits while it sleeps.
+    private void waitForEnd(Run run, Process process, Thread pump, AtomicReference<String> stderr) {
         boolean noDone;
-        synchronized (active.lock) {
-            while (active.ending == null && !active.eofSeen) {
-                String reason = active.limitReason(System.nanoTime());
+        synchronized (run.lock) {
+            while (run.status == null && !run.eof) {
+                String reason = run.limitReason(System.nanoTime());
                 if (reason != null) {
-                    active.ending = new Stopped(reason);
-                    active.lock.notifyAll();
+                    run.stop(Status.STOPPED, reason);
                     break;
                 }
-                try {
-                    active.lock.wait(50);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    active.ending = new Stopped("interrupted");
-                    break;
-                }
+                try { run.lock.wait(50); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); run.stop(Status.STOPPED, "interrupted"); break; }
             }
-            noDone = active.ending == null && active.eofSeen;
+            noDone = run.status == null;
         }
-        if (active.ending instanceof Stopped) {
-            dockerQuietly("kill", "--signal=KILL", containerName);
-        } else if (noDone) {
-            Ending failure = runWithoutDone(active, process, stderr, stderrPump, containerName);
-            synchronized (active.lock) {
-                if (active.ending == null) {
-                    active.ending = failure;
-                }
-                active.lock.notifyAll();
+        if (!noDone) return;
+        endProcess(process, run.name, false);
+        join(pump, 500);
+        String text = stderr.get();
+        synchronized (run.lock) {
+            if (!run.received && !text.isBlank()) {
+                throw new IllegalStateException("Could not start sandbox container with Docker: " + text);
             }
+            int code = process.isAlive() ? -1 : process.exitValue();
+            run.stop(Status.FAILED, "program exited with code " + code + " without sending done");
         }
     }
 
-    // Turns a closed stdout into a failed result, or a clear Docker error when the container never started.
-    private Ending runWithoutDone(
-            ActiveRun active, Process process, StderrBuffer stderr, Thread stderrPump, String containerName) {
-        boolean exited = waitFor(process, CLEANUP_WAIT_MS);
-        if (!exited) {
-            dockerQuietly("rm", "-f", containerName);
-            exited = waitFor(process, CLEANUP_WAIT_MS);
+    // Waits for the process to end by itself (unless stopNow), otherwise removes the container and kills it.
+    private static void endProcess(Process process, String containerName, boolean stopNow) {
+        if (process == null) return;
+        try { process.getOutputStream().close(); } catch (IOException ignored) { /* already closed */ }
+        if (process.isAlive() && (stopNow || !waitFor(process, CLEANUP_WAIT_MS))) {
+            docker("rm", "-f", containerName);
+            process.destroyForcibly();
+            waitFor(process, CLEANUP_WAIT_MS);
         }
-        if (!exited) {
-            ServerProcess.stopTree(process);
-            exited = waitFor(process, 500);
-        }
-        join(stderrPump, 500);
-        int exitCode = exited ? process.exitValue() : -1;
-        String errorText = stderr.text();
-        boolean anyLine;
-        synchronized (active.lock) {
-            anyLine = active.receivedAnyLine;
-        }
-        if (!anyLine && !errorText.isBlank() && isDockerStartupFailure(exitCode, errorText)) {
-            throw new IllegalStateException("Could not start sandbox container with Docker: " + errorText);
-        }
-        return new Failed(
-                "ProcessExit", "program exited with code " + exitCode + " without sending done", null);
     }
 
-    // Stops the local process and container if still alive, then joins the reader, stderr pump and handlers.
-    private void cleanup(
-            ActiveRun active,
-            Process process,
-            Thread stderrPump,
-            Thread reader,
-            String containerName,
-            Thread shutdownHook) {
+    // Ends the container process, joins its threads, stops handlers and removes the shutdown hook.
+    private static void cleanup(Run run, Process process, Thread reader, Thread pump, String name, Thread hook) {
+        endProcess(process, name, run != null && run.status == Status.STOPPED);
         if (process != null) {
-            try {
-                process.getOutputStream().close();
-            } catch (IOException ignored) {
-                // The process already closed its input.
-            }
-            if (process.isAlive() && !waitFor(process, CLEANUP_WAIT_MS)) {
-                dockerQuietly("kill", "--signal=KILL", containerName);
-                if (!waitFor(process, CLEANUP_WAIT_MS)) {
-                    dockerQuietly("rm", "-f", containerName);
-                    if (!waitFor(process, CLEANUP_WAIT_MS)) {
-                        ServerProcess.stopTree(process);
-                    }
-                }
-            }
-            try {
-                process.getInputStream().close();
-            } catch (IOException ignored) {
-                // Already closed.
-            }
-            try {
-                process.getErrorStream().close();
-            } catch (IOException ignored) {
-                // Already closed.
-            }
+            try { process.getInputStream().close(); process.getErrorStream().close(); } catch (IOException ignored) { /* already closed */ }
         }
         join(reader, 1_000);
-        join(stderrPump, 1_000);
-        if (active != null) {
-            active.handlerPool.shutdownNow();
-            try {
-                active.handlerPool.awaitTermination(1_000, TimeUnit.MILLISECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
+        join(pump, 1_000);
+        if (run != null) {
+            run.handlers.shutdownNow();
+            try { run.handlers.awaitTermination(1_000, TimeUnit.MILLISECONDS); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         }
-        if (shutdownHook != null) {
-            try {
-                Runtime.getRuntime().removeShutdownHook(shutdownHook);
-            } catch (IllegalStateException ignored) {
-                // The JVM is already shutting down and the hook is running or about to run.
-            }
-        }
+        try { Runtime.getRuntime().removeShutdownHook(hook); } catch (IllegalStateException ignored) { /* shutting down */ }
     }
 
-    private static boolean isDockerStartupFailure(int exitCode, String errorText) {
-        String lower = errorText.toLowerCase(Locale.ROOT);
-        if (lower.contains("cannot connect to the docker daemon")
-                || lower.contains("failed to connect to the docker api")
-                || lower.contains("is the docker daemon running")
-                || lower.contains("docker: not found")
-                || lower.contains("exec: docker: not found")
-                || lower.contains("unable to find image")
-                || lower.contains("error response from daemon")
-                || lower.contains("permission denied while trying to connect to the docker daemon socket")
-                || lower.contains("docker daemon")) {
-            return true;
+    private static String pythonError(JsonNode error) {
+        String type = clean(error.get("type")), message = clean(error.get("message"));
+        if (type.length() > 80) type = type.substring(0, 77) + "...";
+        if (message.length() > 200) message = message.substring(0, 197) + "...";
+        if (type.isEmpty()) type = "Error";
+        if (message.isEmpty()) message = type;
+        JsonNode line = error.get("line");
+        return type + ": " + message + (line != null && line.isIntegralNumber() && line.canConvertToInt()
+                ? " (line " + line.intValue() + ")" : "");
+    }
+
+    private static String clean(JsonNode node) {
+        return node != null && node.isString()
+                ? node.stringValue().replaceAll("[\\p{C}\\p{Z}\\s]+", " ").strip()
+                : "";
+    }
+
+    // Keeps the runner's own truncation note intact, and caps forged output at the runner's 20,000 characters.
+    private static String limitOutput(String output) {
+        int note = output.lastIndexOf("\n[output truncated: ");
+        if (output.codePointCount(0, output.length()) <= OUTPUT_LIMIT
+                || (note >= 0 && output.endsWith(" more characters]")
+                        && output.codePointCount(0, note) <= OUTPUT_LIMIT)) {
+            return output;
         }
-        return (exitCode == 125 || exitCode == 126 || exitCode == 127) && !errorText.isBlank();
+        int end = output.offsetByCodePoints(0, OUTPUT_LIMIT);
+        return output.substring(0, end) + "\n[output truncated: "
+                + output.codePointCount(end, output.length()) + " more characters]";
+    }
+
+    // Reads the first 2,000 bytes of stderr and drains the rest so Docker never blocks on a full pipe.
+    private static String drain(InputStream input) {
+        try {
+            byte[] head = input.readNBytes(2000);
+            String text = new String(head, StandardCharsets.UTF_8).replaceAll("[\\p{C}\\p{Z}\\s]+", " ").strip();
+            input.transferTo(OutputStream.nullOutputStream());
+            return text;
+        } catch (IOException e) {
+            return "";
+        }
     }
 
     private static String runLine(String code, Map<String, List<String>> runnerTools) {
-        ObjectNode message = JSON.createObjectNode();
-        message.put("type", "run");
-        message.put("code", code == null ? "" : code);
-        message.set("tools", JSON.valueToTree(runnerTools));
-        return JSON.writeValueAsString(message);
+        return JSON.writeValueAsString(JSON.createObjectNode().put("type", "run").put("code", code == null ? "" : code)
+                .set("tools", JSON.valueToTree(runnerTools)));
     }
 
-    // Finds sandbox/run.sh from the working folder or by walking up from where the classes or jar live.
+    // Finds sandbox/run.sh in the working folder or up from where the classes or jar live.
     private static Path findRunScript() {
-        List<Path> candidates = new ArrayList<>();
-        candidates.add(Path.of("sandbox", "run.sh"));
-        candidates.add(Path.of("..", "sandbox", "run.sh"));
+        Path direct = Path.of("sandbox", "run.sh");
+        if (Files.isRegularFile(direct)) return direct.toAbsolutePath().normalize();
         try {
-            CodeSource source = SandboxSession.class.getProtectionDomain().getCodeSource();
-            if (source != null && source.getLocation() != null) {
-                Path location = Path.of(source.getLocation().toURI());
-                for (Path dir = location; dir != null; dir = dir.getParent()) {
-                    candidates.add(dir.resolve("sandbox").resolve("run.sh"));
-                }
+            Path location = Path.of(SandboxSession.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            for (Path dir = location; dir != null; dir = dir.getParent()) {
+                Path candidate = dir.resolve("sandbox/run.sh");
+                if (Files.isRegularFile(candidate)) return candidate.toAbsolutePath().normalize();
             }
         } catch (Exception ignored) {
-            // Fall back to the working-folder candidates.
-        }
-        for (Path candidate : candidates) {
-            if (Files.isRegularFile(candidate)) {
-                return candidate.toAbsolutePath().normalize();
-            }
+            // Fall through to the clear error below.
         }
         throw new IllegalStateException("Could not find sandbox/run.sh; run JarHound from its repository");
     }
 
-    // Runs one docker kill or remove command for our own container and ignores all failures.
-    private static void dockerQuietly(String... args) {
-        List<String> command = new ArrayList<>();
-        command.add("docker");
+    private static void docker(String... args) {
+        List<String> command = new ArrayList<>(List.of("docker"));
         command.addAll(List.of(args));
         try {
-            Process process = new ProcessBuilder(command)
-                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                    .redirectError(ProcessBuilder.Redirect.DISCARD)
-                    .start();
-            try {
-                process.getOutputStream().close();
-            } catch (IOException ignored) {
-                // The process already exited.
-            }
-            if (!process.waitFor(5, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-            }
+            Process process = new ProcessBuilder(command).redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            process.getOutputStream().close();
+            if (!process.waitFor(5, TimeUnit.SECONDS)) process.destroyForcibly();
         } catch (IOException ignored) {
-            // Docker is missing or stopped; the local process cleanup still continues.
+            // Docker is missing or stopped; process cleanup still continues.
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
     }
 
     private static boolean waitFor(Process process, long millis) {
-        try {
-            return process.waitFor(millis, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return false;
-        }
+        try { return process.waitFor(millis, TimeUnit.MILLISECONDS); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
     }
 
     private static void join(Thread thread, long millis) {
-        if (thread == null) {
-            return;
-        }
-        try {
-            thread.join(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        try { if (thread != null) thread.join(millis); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
     }
 
-    private final class ActiveRun {
-        final Process process;
+    private static String simpleMessage(Throwable failure) {
+        String message = failure.getMessage();
+        return message == null || message.isBlank() ? failure.getClass().getSimpleName() : message;
+    }
+
+    private final class Run {
+        final String name;
         final OutputStream stdin;
         final Handler handler;
         final Signatures.Result signatures;
-        final long totalStartNanos;
+        final long startNanos;
         final Object lock = new Object();
         final Object writeLock = new Object();
-        final ExecutorService handlerPool = Executors.newVirtualThreadPerTaskExecutor();
+        final ExecutorService handlers =
+                Executors.newFixedThreadPool(MAX_HANDLERS, Thread.ofVirtual().factory());
+        volatile Status status;
+        String reason = "", output = "";
+        int calls, nextCallId = 1, activeHandlers;
+        long activeSince, activeTotal, programStart = -1;
+        boolean eof, received;
 
-        Ending ending;
-        String output = "";
-        int calls;
-        int nextCallId = 1;
-        int activeHandlers;
-        long handlerActiveSinceNanos;
-        long handlerActiveTotalNanos;
-        long programStartNanos = -1;
-        boolean eofSeen;
-        boolean receivedAnyLine;
-
-        ActiveRun(Process process, Handler handler, Signatures.Result signatures, long totalStartNanos) {
-            this.process = process;
+        Run(String name, Process process, Handler handler, Signatures.Result signatures, long startNanos) {
+            this.name = name;
             this.stdin = process.getOutputStream();
             this.handler = handler;
             this.signatures = signatures;
-            this.totalStartNanos = totalStartNanos;
+            this.startNanos = startNanos;
+        }
+
+        void stop(Status newStatus, String newReason) {
+            status = newStatus;
+            reason = newReason;
+            lock.notifyAll();
         }
 
         // Reads protocol lines in bounded chunks and marks EOF so the waiting thread can decide the failure.
@@ -356,166 +275,96 @@ final class SandboxSession {
             try {
                 while (true) {
                     BoundedLineReader.Line line;
-                    try {
-                        line = reader.readLine();
-                    } catch (IOException e) {
-                        line = null;
-                    }
-                    if (line == null) {
-                        break;
-                    }
-                    if (line.oversized()) {
-                        continue;
-                    }
+                    try { line = reader.readLine(); } catch (IOException e) { break; }
+                    if (line == null) break;
+                    if (line.oversized()) continue;
                     synchronized (lock) {
-                        if (ending != null) {
-                            break;
-                        }
-                        receivedAnyLine = true;
+                        if (status != null) return;
+                        received = true;
                     }
                     handleLine(line.bytes());
                     synchronized (lock) {
-                        if (ending != null) {
-                            break;
-                        }
+                        if (status != null) return;
                     }
                 }
             } finally {
                 synchronized (lock) {
-                    if (ending == null) {
-                        eofSeen = true;
-                    }
+                    if (status == null) eof = true;
                     lock.notifyAll();
                 }
             }
         }
 
         private void handleLine(byte[] bytes) {
-            String text = new String(bytes, StandardCharsets.UTF_8);
             JsonNode node;
-            try {
-                node = JSON.readTree(text);
-            } catch (RuntimeException e) {
-                return;
-            }
-            if (node == null || !node.isObject()) {
-                return;
-            }
+            try { node = JSON.readTree(bytes); } catch (RuntimeException e) { return; }
+            if (node == null || !node.isObject()) return;
             JsonNode type = node.get("type");
-            if (type == null || !type.isString()) {
-                return;
-            }
-            if ("call".equals(type.stringValue())) {
-                handleCall(node);
-            } else if ("done".equals(type.stringValue())) {
-                handleDone(node);
-            }
+            if (type == null || !type.isString()) return;
+            if ("call".equals(type.stringValue())) handleCall(node);
+            else if ("done".equals(type.stringValue())) handleDone(node);
         }
 
         // Accepts only well-formed calls with the next expected id, counts them, and runs the handler off-thread.
         private void handleCall(JsonNode node) {
-            JsonNode idNode = node.get("id");
-            JsonNode serverNode = node.get("server");
-            JsonNode toolNode = node.get("tool");
-            JsonNode argumentsNode = node.get("arguments");
-            if (idNode == null
-                    || !idNode.isIntegralNumber()
-                    || !idNode.canConvertToInt()
-                    || serverNode == null
-                    || !serverNode.isString()
-                    || toolNode == null
-                    || !toolNode.isString()
-                    || argumentsNode == null
-                    || !argumentsNode.isObject()) {
-                return;
-            }
-            int id = idNode.intValue();
+            JsonNode id = node.get("id"), server = node.get("server"), tool = node.get("tool"), args = node.get("arguments");
+            if (id == null || !id.isIntegralNumber() || !id.canConvertToInt() || server == null || !server.isString()
+                    || tool == null || !tool.isString() || args == null || !args.isObject()) return;
             Map<String, Object> arguments;
-            try {
-                arguments = JSON.treeToValue(argumentsNode, new TypeReference<Map<String, Object>>() {});
-            } catch (RuntimeException e) {
-                return;
-            }
-            if (arguments == null) {
-                return;
-            }
+            try { arguments = JSON.treeToValue(args, new TypeReference<Map<String, Object>>() {}); }
+            catch (RuntimeException e) { return; }
+            int callId = id.intValue();
             synchronized (lock) {
-                if (ending != null || id != nextCallId) {
-                    return;
-                }
+                if (status != null || callId != nextCallId) return;
                 nextCallId++;
                 if (calls >= callLimit) {
-                    ending = new Stopped("call limit of " + callLimit);
-                    lock.notifyAll();
+                    stop(Status.STOPPED, "call limit of " + callLimit);
                     return;
                 }
                 calls++;
-                activeHandlers++;
-                if (activeHandlers == 1) {
-                    handlerActiveSinceNanos = System.nanoTime();
-                }
+                if (activeHandlers++ == 0) activeSince = System.nanoTime();
             }
-            String runnerServer = serverNode.stringValue();
-            String runnerTool = toolNode.stringValue();
-            Signatures.Function function = signatures.original(runnerServer, runnerTool);
-            String server = function == null ? runnerServer : function.server();
-            String tool = function == null ? runnerTool : function.tool().name();
-            try {
-                handlerPool.submit(() -> answerCall(id, server, tool, arguments));
-            } catch (RejectedExecutionException e) {
-                finishHandler();
-            }
+            Signatures.Function function = signatures.original(server.stringValue(), tool.stringValue());
+            String serverName = function == null ? server.stringValue() : function.server();
+            String toolName = function == null || function.tool() == null ? tool.stringValue() : function.tool().name();
+            try { handlers.submit(() -> answerCall(callId, serverName, toolName, arguments)); }
+            catch (RejectedExecutionException e) { finishHandler(); }
         }
 
         // Accepts the first valid done line and records its output and Python error, if any.
         private void handleDone(JsonNode node) {
-            JsonNode outputNode = node.get("output");
-            if (outputNode == null || !outputNode.isString()) {
-                return;
-            }
-            JsonNode errorNode = node.get("error");
-            Ending parsed;
-            if (errorNode == null || errorNode.isNull()) {
-                parsed = new Finished();
-            } else if (errorNode.isObject()) {
-                String type = stringField(errorNode.get("type"), "Error");
-                String message = stringField(errorNode.get("message"), type);
-                Integer line = null;
-                JsonNode lineNode = errorNode.get("line");
-                if (lineNode != null && lineNode.isIntegralNumber() && lineNode.canConvertToInt()) {
-                    line = lineNode.intValue();
-                }
-                parsed = new Failed(type, message, line);
-            } else {
-                return;
-            }
+            JsonNode outputNode = node.get("output"), errorNode = node.get("error");
+            if (outputNode == null || !outputNode.isString()) return;
+            Status nextStatus;
+            String nextReason;
+            if (errorNode == null || errorNode.isNull()) { nextStatus = Status.FINISHED; nextReason = ""; }
+            else if (errorNode.isObject()) { nextStatus = Status.FAILED; nextReason = pythonError(errorNode); }
+            else return;
             synchronized (lock) {
-                if (ending != null) {
-                    return;
-                }
-                ending = parsed;
-                output = outputNode.stringValue();
-                lock.notifyAll();
+                if (status != null) return;
+                stop(nextStatus, nextReason);
+                output = limitOutput(outputNode.stringValue());
             }
         }
 
-        private String stringField(JsonNode node, String fallback) {
-            return node != null && node.isString() ? node.stringValue() : fallback;
-        }
-
-        // Calls the handler, turns exceptions and serialization failures into Python ToolError answers, then replies.
+        // Calls the handler, turns failures into Python ToolError answers, checks the line limit, then replies.
         private void answerCall(int id, String server, String tool, Map<String, Object> arguments) {
             try {
                 String line;
                 try {
+                    ObjectNode message = JSON.createObjectNode().put("type", "result").put("id", id);
                     Object value = handler.call(server, tool, arguments);
-                    try {
-                        line = resultLine(id, value);
-                    } catch (RuntimeException e) {
-                        line = errorLine(id, "could not serialize tool result: " + errorMessage(e));
-                    }
-                } catch (Exception e) {
-                    line = errorLine(id, errorMessage(e));
+                    if (value == null) message.putNull("value");
+                    else message.set("value", JSON.valueToTree(value));
+                    line = JSON.writeValueAsString(message);
+                } catch (Throwable failure) {
+                    line = errorLine(id, simpleMessage(failure));
+                    if (failure instanceof VirtualMachineError fatal) { writeLine(line); throw fatal; }
+                }
+                if (line.length() >= MAX_LINE_BYTES
+                        || (line.length() >= MAX_LINE_BYTES / 3
+                                && line.getBytes(StandardCharsets.UTF_8).length >= MAX_LINE_BYTES)) {
+                    line = errorLine(id, "tool result is too large");
                 }
                 writeLine(line);
             } finally {
@@ -525,183 +374,82 @@ final class SandboxSession {
 
         private void finishHandler() {
             synchronized (lock) {
-                activeHandlers--;
-                if (activeHandlers == 0) {
-                    handlerActiveTotalNanos += System.nanoTime() - handlerActiveSinceNanos;
+                if (--activeHandlers == 0) {
+                    activeTotal += System.nanoTime() - activeSince;
                     lock.notifyAll();
                 }
             }
         }
 
-        private String resultLine(int id, Object value) {
-            ObjectNode message = JSON.createObjectNode();
-            message.put("type", "result");
-            message.put("id", id);
-            if (value == null) {
-                message.putNull("value");
-            } else {
-                message.set("value", JSON.valueToTree(value));
-            }
-            return JSON.writeValueAsString(message);
-        }
-
         private String errorLine(int id, String message) {
-            ObjectNode answer = JSON.createObjectNode();
-            answer.put("type", "error");
-            answer.put("id", id);
-            answer.put("message", message == null ? "" : message);
-            return JSON.writeValueAsString(answer);
-        }
-
-        private String errorMessage(Throwable failure) {
-            String message = failure.getMessage();
-            return message == null || message.isBlank() ? failure.getClass().getSimpleName() : message;
+            return JSON.writeValueAsString(JSON.createObjectNode()
+                    .put("type", "error").put("id", id).put("message", message == null ? "" : message));
         }
 
         void writeLine(String line) {
             byte[] bytes = (line + "\n").getBytes(StandardCharsets.UTF_8);
             synchronized (writeLock) {
-                try {
-                    stdin.write(bytes);
-                    stdin.flush();
-                } catch (IOException ignored) {
-                    // The process ended; the reader's EOF decides the outcome.
-                }
+                try { stdin.write(bytes); stdin.flush(); }
+                catch (IOException ignored) { /* the process ended; EOF decides the outcome */ }
             }
         }
 
-        // Returns the limit that has been reached, if any; time spent inside our handlers does not count for the program.
+        // Returns the limit reached, if any; time inside our handlers does not count for the program clock.
         private String limitReason(long now) {
-            if (programStartNanos >= 0) {
-                long handlerNanos = handlerActiveTotalNanos
-                        + (activeHandlers > 0 ? now - handlerActiveSinceNanos : 0);
-                long programElapsed = now - programStartNanos - handlerNanos;
-                if (programElapsed >= programLimitNanos) {
+            if (programStart >= 0) {
+                long handlerNanos = activeTotal + (activeHandlers > 0 ? now - activeSince : 0);
+                if (now - programStart - handlerNanos >= programLimitMs * 1_000_000L) {
                     return "program time limit of " + programLimitMs + " ms";
                 }
             }
-            if (now - totalStartNanos >= totalLimitNanos) {
+            if (now - startNanos >= totalLimitMs * 1_000_000L) {
                 return "total time limit of " + totalLimitMs + " ms";
             }
             return null;
         }
 
-        // Builds the final result under the lock and reports the wall time from the start of run.
-        Result result(long totalStartNanos) {
-            String finalOutput;
-            Ending finalEnding;
-            int finalCalls;
+        Result result(long start) {
             synchronized (lock) {
-                finalOutput = output;
-                finalEnding = ending == null
-                        ? new Failed("ProcessExit", "program did not finish", null)
-                        : ending;
-                finalCalls = calls;
+                return new Result(output, status, reason, calls, (System.nanoTime() - start) / 1_000_000L);
             }
-            long elapsedMs = (System.nanoTime() - totalStartNanos) / 1_000_000L;
-            return new Result(finalOutput, finalEnding, finalCalls, elapsedMs);
-        }
-    }
-
-    private static final class StderrBuffer {
-        private final BoundedLineReader reader;
-        private final List<String> lines = new ArrayList<>();
-
-        StderrBuffer(InputStream input) {
-            this.reader = new BoundedLineReader(input);
-        }
-
-        void pump() {
-            try {
-                while (true) {
-                    BoundedLineReader.Line line = reader.readLine();
-                    if (line == null) {
-                        break;
-                    }
-                    if (line.oversized()) {
-                        continue;
-                    }
-                    String text = Terminal.withoutControl(new String(line.bytes(), StandardCharsets.UTF_8))
-                            .strip();
-                    if (text.isEmpty()) {
-                        continue;
-                    }
-                    synchronized (this) {
-                        if (lines.size() < 4) {
-                            lines.add(text.length() > 200 ? text.substring(0, 200) + "..." : text);
-                        }
-                    }
-                }
-            } catch (IOException ignored) {
-                // The process ended and closed its stderr.
-            }
-        }
-
-        synchronized String text() {
-            return String.join(" ", lines);
         }
     }
 
     private static final class BoundedLineReader {
-        static final int LIMIT = MAX_LINE_BYTES;
-
         record Line(byte[] bytes, boolean oversized) {
         }
 
         private final InputStream in;
         private final byte[] buffer = new byte[65536];
-        private int position;
-        private int limit;
+        private int position, limit;
         private boolean eof;
 
         BoundedLineReader(InputStream in) {
             this.in = in;
         }
 
-        // Reads one line without its newline, skipping the rest of a line over LIMIT without keeping it.
+        // Reads one line without its newline, skipping the rest of a line over MAX_LINE_BYTES without keeping it.
         Line readLine() throws IOException {
-            ByteArrayOutputStream out = null;
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
             boolean oversized = false;
             while (true) {
                 if (position >= limit) {
-                    if (eof) {
-                        if (oversized) {
-                            return new Line(null, true);
-                        }
-                        return out == null ? null : new Line(out.toByteArray(), false);
-                    }
+                    if (eof) break;
                     limit = in.read(buffer);
                     position = 0;
-                    if (limit <= 0) {
-                        limit = 0;
-                        eof = true;
-                        continue;
-                    }
+                    if (limit <= 0) { eof = true; break; }
                 }
-                int start = position;
                 while (position < limit && buffer[position] != '\n') {
+                    if (out.size() < MAX_LINE_BYTES) out.write(buffer[position]);
+                    else oversized = true;
                     position++;
                 }
-                int chunkLength = position - start;
-                if (!oversized) {
-                    if (out == null) {
-                        out = new ByteArrayOutputStream(Math.min(chunkLength + 16, 1024));
-                    }
-                    if (out.size() + chunkLength > LIMIT) {
-                        oversized = true;
-                        out = null;
-                    } else {
-                        out.write(buffer, start, chunkLength);
-                    }
-                }
-                if (position < limit && buffer[position] == '\n') {
-                    position++;
-                    if (oversized) {
-                        return new Line(null, true);
-                    }
-                    return new Line(out == null ? new byte[0] : out.toByteArray(), false);
+                if (position < limit && buffer[position++] == '\n') {
+                    return new Line(oversized ? null : out.toByteArray(), oversized);
                 }
             }
+            if (out.size() == 0 && !oversized) return null;
+            return new Line(oversized ? null : out.toByteArray(), oversized);
         }
     }
 }

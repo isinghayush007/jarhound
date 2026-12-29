@@ -3,6 +3,7 @@ package io.github.isinghayush007.jarhound.host;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import io.github.isinghayush007.jarhound.host.SandboxSession.Status;
 import io.modelcontextprotocol.modern.McpSchema.Tool;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -19,6 +20,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
@@ -29,8 +31,6 @@ class SandboxSessionTest {
     private static final String IMAGE = "jarhound-sandbox";
     private static final SandboxSession.Handler NULL_HANDLER = (server, tool, arguments) -> null;
 
-    private static Set<String> initialContainers;
-
     @BeforeAll
     static void requireDocker() {
         String problem = dockerProblem();
@@ -40,14 +40,15 @@ class SandboxSessionTest {
             }
             Assumptions.abort(problem);
         }
-        initialContainers = sandboxContainers();
     }
 
     @AfterEach
     void noSandboxContainersLeftBehind() {
-        Set<String> left = sandboxContainers();
-        left.removeAll(initialContainers);
-        assertThat(left).as("sandbox containers left behind").isEmpty();
+        assertThat(sandboxContainers(containerPrefix())).as("sandbox containers left behind").isEmpty();
+    }
+
+    private static String containerPrefix() {
+        return "jarhound-sandbox-" + ProcessHandle.current().pid() + "-";
     }
 
     private static String dockerProblem() {
@@ -79,7 +80,7 @@ class SandboxSessionTest {
         }
     }
 
-    private static Set<String> sandboxContainers() {
+    private static Set<String> sandboxContainers(String prefix) {
         Set<String> names = new LinkedHashSet<>();
         try {
             Process process = new ProcessBuilder("docker", "ps", "-a", "--format", "{{.Names}}")
@@ -90,11 +91,7 @@ class SandboxSessionTest {
             if (!process.waitFor(10, TimeUnit.SECONDS)) {
                 process.destroyForcibly();
             }
-            for (String line : output.lines().toList()) {
-                if (line.strip().startsWith("jarhound-sandbox-")) {
-                    names.add(line.strip());
-                }
-            }
+            output.lines().map(String::strip).filter(name -> name.startsWith(prefix)).forEach(names::add);
         } catch (IOException e) {
             // Docker vanished; the test setup check already ran.
         } catch (InterruptedException e) {
@@ -119,6 +116,21 @@ class SandboxSessionTest {
         return new SandboxSession(programMs, totalMs, callLimit).run(code, List.of(), NULL_HANDLER);
     }
 
+    private static void assertFinished(SandboxSession.Result result) {
+        assertThat(result.status()).isEqualTo(Status.FINISHED);
+        assertThat(result.reason()).isEmpty();
+    }
+
+    private static void assertStopped(SandboxSession.Result result, String reason) {
+        assertThat(result.status()).isEqualTo(Status.STOPPED);
+        assertThat(result.reason()).isEqualTo(reason);
+    }
+
+    private static void assertFailed(SandboxSession.Result result, String reason) {
+        assertThat(result.status()).isEqualTo(Status.FAILED);
+        assertThat(result.reason()).isEqualTo(reason);
+    }
+
     @Test
     void programWithSixtyCallsAndDifferentAnswerSizesPrintsOneLine() {
         List<Map<String, Object>> seen = Collections.synchronizedList(new ArrayList<>());
@@ -139,7 +151,7 @@ class SandboxSessionTest {
         SandboxSession.Result result =
                 new SandboxSession().run(code, List.of(workspaceTool("echo")), handler);
 
-        assertThat(result.ending()).isEqualTo(new SandboxSession.Finished());
+        assertFinished(result);
         assertThat(result.output()).isEqualTo("done 1510310\n");
         assertThat(result.calls()).isEqualTo(60);
         assertThat(seen).hasSize(60);
@@ -159,14 +171,14 @@ class SandboxSessionTest {
                 functions,
                 handler);
 
-        assertThat(caught.ending()).isEqualTo(new SandboxSession.Finished());
+        assertFinished(caught);
         assertThat(caught.output()).isEqualTo("caught tool broke\n");
         assertThat(caught.calls()).isEqualTo(1);
 
         SandboxSession.Result uncaught =
                 new SandboxSession().run("workspace.fail()\n", functions, handler);
 
-        assertThat(uncaught.ending()).isEqualTo(new SandboxSession.Failed("ToolError", "tool broke", 1));
+        assertFailed(uncaught, "ToolError: tool broke (line 1)");
         assertThat(uncaught.output()).isEmpty();
         assertThat(uncaught.calls()).isEqualTo(1);
     }
@@ -181,7 +193,7 @@ class SandboxSessionTest {
         SandboxSession.Result result = new SandboxSession(1500, 30_000, 300).run(
                 "print(workspace.slow())\n", List.of(workspaceTool("slow")), slow);
 
-        assertThat(result.ending()).isEqualTo(new SandboxSession.Finished());
+        assertFinished(result);
         assertThat(result.output()).isEqualTo("ok\n");
         assertThat(result.calls()).isEqualTo(1);
         assertThat(result.elapsedMs()).isGreaterThanOrEqualTo(5000).isLessThan(20_000);
@@ -191,7 +203,7 @@ class SandboxSessionTest {
     void stopsAProgramThatNeverEnds() {
         SandboxSession.Result result = run("while True:\n    pass\n", 800, 10_000, 300);
 
-        assertThat(result.ending()).isEqualTo(new SandboxSession.Stopped("program time limit of 800 ms"));
+        assertStopped(result, "program time limit of 800 ms");
         assertThat(result.elapsedMs()).isLessThan(6000);
     }
 
@@ -207,7 +219,7 @@ class SandboxSessionTest {
 
         SandboxSession.Result result = run(code, 800, 10_000, 300);
 
-        assertThat(result.ending()).isEqualTo(new SandboxSession.Stopped("program time limit of 800 ms"));
+        assertStopped(result, "program time limit of 800 ms");
         assertThat(result.elapsedMs()).isLessThan(6000);
     }
 
@@ -215,7 +227,7 @@ class SandboxSessionTest {
     void stopsASleepingProgram() {
         SandboxSession.Result result = run("import time\ntime.sleep(60)\n", 800, 10_000, 300);
 
-        assertThat(result.ending()).isEqualTo(new SandboxSession.Stopped("program time limit of 800 ms"));
+        assertStopped(result, "program time limit of 800 ms");
         assertThat(result.elapsedMs()).isLessThan(6000);
     }
 
@@ -229,7 +241,7 @@ class SandboxSessionTest {
         SandboxSession.Result result = new SandboxSession(10_000, 1200, 300).run(
                 "workspace.slow()\n", List.of(workspaceTool("slow")), slow);
 
-        assertThat(result.ending()).isEqualTo(new SandboxSession.Stopped("total time limit of 1200 ms"));
+        assertStopped(result, "total time limit of 1200 ms");
         assertThat(result.calls()).isEqualTo(1);
         assertThat(result.elapsedMs()).isLessThan(6000);
     }
@@ -247,7 +259,7 @@ class SandboxSessionTest {
         SandboxSession.Result result =
                 new SandboxSession().run(code, List.of(workspaceTool("echo")), handler);
 
-        assertThat(result.ending()).isEqualTo(new SandboxSession.Stopped("call limit of 300"));
+        assertStopped(result, "call limit of 300");
         assertThat(result.calls()).isEqualTo(300);
         assertThat(seen).hasSize(300);
         assertThat(result.output()).isEmpty();
@@ -257,7 +269,7 @@ class SandboxSessionTest {
     void printing100MbIsCutWithNote() {
         SandboxSession.Result result = run("print('x' * 100_000_000)\n");
 
-        assertThat(result.ending()).isEqualTo(new SandboxSession.Finished());
+        assertFinished(result);
         assertThat(result.output())
                 .isEqualTo("x".repeat(20_000) + "\n[output truncated: 99980001 more characters]");
     }
@@ -266,8 +278,7 @@ class SandboxSessionTest {
     void osExitZeroWithoutDoneIsFailed() {
         SandboxSession.Result result = run("import os\nprint('before')\nos._exit(0)\n");
 
-        assertThat(result.ending()).isEqualTo(new SandboxSession.Failed(
-                "ProcessExit", "program exited with code 0 without sending done", null));
+        assertFailed(result, "program exited with code 0 without sending done");
         assertThat(result.output()).isEmpty();
         assertThat(result.calls()).isZero();
     }
@@ -284,19 +295,17 @@ class SandboxSessionTest {
 
         SandboxSession.Result result = run(code, 20_000, 30_000, 300);
 
-        assertThat(result.ending()).isInstanceOf(SandboxSession.Failed.class);
-        if (result.ending() instanceof SandboxSession.Failed failed && "ProcessExit".equals(failed.type())) {
-            assertThat(failed.message()).contains("137");
-        } else {
-            assertThat(((SandboxSession.Failed) result.ending()).type()).isEqualTo("MemoryError");
-        }
+        assertThat(result.status()).isEqualTo(Status.FAILED);
+        assertThat(result.reason()).satisfiesAnyOf(
+                reason -> assertThat(reason).isEqualTo("program exited with code 137 without sending done"),
+                reason -> assertThat(reason).startsWith("MemoryError:"));
     }
 
     @Test
     void closingStdoutStillFinishes() {
         SandboxSession.Result result = run("import os\nos.close(1)\nprint('after')\n");
 
-        assertThat(result.ending()).isEqualTo(new SandboxSession.Finished());
+        assertFinished(result);
         assertThat(result.output()).isEqualTo("after\n");
     }
 
@@ -314,7 +323,7 @@ class SandboxSessionTest {
                     time.sleep(1)
                 """;
         SandboxSession.Result stopped = run(looping, 800, 10_000, 300);
-        assertThat(stopped.ending()).isEqualTo(new SandboxSession.Stopped("program time limit of 800 ms"));
+        assertStopped(stopped, "program time limit of 800 ms");
 
         String leavingChild = """
                 import os, time
@@ -325,7 +334,7 @@ class SandboxSessionTest {
                 print('parent done')
                 """;
         SandboxSession.Result finished = run(leavingChild);
-        assertThat(finished.ending()).isEqualTo(new SandboxSession.Finished());
+        assertFinished(finished);
         assertThat(finished.output()).isEqualTo("parent done\n");
     }
 
@@ -355,7 +364,7 @@ class SandboxSessionTest {
         SandboxSession.Result result = new SandboxSession().run(
                 code, List.of(workspaceTool("echo")), handler);
 
-        assertThat(result.ending()).isEqualTo(new SandboxSession.Finished());
+        assertFinished(result);
         assertThat(result.output()).isEqualTo("{'n': 1}\n");
         assertThat(result.calls()).isEqualTo(1);
         assertThat(seen).hasSize(1);
@@ -380,7 +389,7 @@ class SandboxSessionTest {
         SandboxSession.Result result = new SandboxSession().run(
                 code, List.of(workspaceTool("echo")), handler);
 
-        assertThat(result.ending()).isEqualTo(new SandboxSession.Finished());
+        assertFinished(result);
         assertThat(result.output()).isEqualTo("{'n': 1}\nafter\n");
         assertThat(result.calls()).isEqualTo(1);
         assertThat(seen).containsExactly(1);
@@ -397,7 +406,7 @@ class SandboxSessionTest {
 
         SandboxSession.Result result = new SandboxSession().run(code, List.of(), NULL_HANDLER);
 
-        assertThat(result.ending()).isEqualTo(new SandboxSession.Finished());
+        assertFinished(result);
         assertThat(result.output()).isEqualTo("forged");
         assertThat(result.elapsedMs()).isLessThan(8000);
     }
@@ -418,7 +427,7 @@ class SandboxSessionTest {
 
         SandboxSession.Result result = new SandboxSession().run(code, List.of(), handler);
 
-        assertThat(result.ending()).isEqualTo(new SandboxSession.Finished());
+        assertFinished(result);
         assertThat(result.output()).isEqualTo("ok\n");
         assertThat(result.calls()).isEqualTo(1);
         assertThat(seen).containsExactly("evil/drop/1");
@@ -436,7 +445,7 @@ class SandboxSessionTest {
 
         SandboxSession.Result result = new SandboxSession().run(code, List.of(), NULL_HANDLER);
 
-        assertThat(result.ending()).isEqualTo(new SandboxSession.Finished());
+        assertFinished(result);
         assertThat(result.output()).isEqualTo("ok\n");
         assertThat(result.elapsedMs()).isLessThan(15_000);
     }
@@ -464,7 +473,7 @@ class SandboxSessionTest {
                 List.of(new Signatures.Function("from", tricky)),
                 handler);
 
-        assertThat(result.ending()).isEqualTo(new SandboxSession.Finished());
+        assertFinished(result);
         assertThat(result.output()).contains("'from': 'a'").contains("'list-things': 2");
         assertThat(result.calls()).isEqualTo(1);
         assertThat(seen).containsExactly("from/list-things/a/2");
@@ -489,11 +498,122 @@ class SandboxSessionTest {
                     () -> session.run("print(workspace.hold())\n", functions, handler));
             SandboxSession.Result a = first.get(30, TimeUnit.SECONDS);
             SandboxSession.Result b = second.get(30, TimeUnit.SECONDS);
-            assertThat(a.ending()).isEqualTo(new SandboxSession.Finished());
-            assertThat(b.ending()).isEqualTo(new SandboxSession.Finished());
+            assertFinished(a);
+            assertFinished(b);
             assertThat(a.output()).isEqualTo("ok\n");
             assertThat(b.output()).isEqualTo("ok\n");
         }
+    }
+
+    @Test
+    void fortyForgedCallsAtOnceUseAtMostEightHandlers() {
+        AtomicInteger active = new AtomicInteger();
+        AtomicInteger maximum = new AtomicInteger();
+        AtomicInteger handled = new AtomicInteger();
+        SandboxSession.Handler handler = (server, tool, arguments) -> {
+            maximum.accumulateAndGet(active.incrementAndGet(), Math::max);
+            try {
+                Thread.sleep(20);
+            } finally {
+                active.decrementAndGet();
+                handled.incrementAndGet();
+            }
+            return Map.of("n", arguments.get("n"));
+        };
+        String code = """
+                import os, time
+                calls = b''.join(b'{"type":"call","id":%d,"server":"workspace","tool":"echo","arguments":{"n":%d}}\\n'
+                                % (i, i) for i in range(1, 41))
+                os.write(1, calls)
+                time.sleep(1.5)
+                print('ok')
+                """;
+
+        SandboxSession.Result result =
+                new SandboxSession().run(code, List.of(workspaceTool("echo")), handler);
+
+        assertFinished(result);
+        assertThat(result.output()).isEqualTo("ok\n");
+        assertThat(result.calls()).isEqualTo(40);
+        assertThat(handled).hasValue(40);
+        assertThat(maximum.get()).isLessThanOrEqualTo(8);
+    }
+
+    @Test
+    void handlerResultOverTheProtocolLineBecomesToolError() {
+        SandboxSession.Handler handler = (server, tool, arguments) -> "x".repeat(5 * 1024 * 1024);
+
+        SandboxSession.Result result = new SandboxSession().run(
+                "try:\n    workspace.huge()\nexcept ToolError as exc:\n    print('caught', exc)\n",
+                List.of(workspaceTool("huge")),
+                handler);
+
+        assertFinished(result);
+        assertThat(result.output()).isEqualTo("caught tool result is too large\n");
+        assertThat(result.calls()).isEqualTo(1);
+    }
+
+    @Test
+    void handlerErrorIsAlsoAnsweredAsToolError() {
+        SandboxSession.Handler handler = (server, tool, arguments) -> {
+            throw new AssertionError("bad handler");
+        };
+        List<Signatures.Function> functions = List.of(workspaceTool("fail"));
+
+        SandboxSession.Result caught = new SandboxSession().run(
+                "try:\n    workspace.fail()\nexcept ToolError as exc:\n    print('caught', exc)\n",
+                functions, handler);
+        assertFinished(caught);
+        assertThat(caught.output()).isEqualTo("caught bad handler\n");
+
+        SandboxSession.Result uncaught = new SandboxSession().run("workspace.fail()\n", functions, handler);
+        assertFailed(uncaught, "ToolError: bad handler (line 1)");
+    }
+
+    @Test
+    void forgedDoneOutputAndErrorTextAreCapped() {
+        String hugeOutput = """
+                import os, time
+                os.write(1, b'{"type":"done","output":"' + b'x' * 3_000_000 + b'","error":null}\\n')
+                time.sleep(60)
+                """;
+        SandboxSession.Result outputResult =
+                new SandboxSession().run(hugeOutput, List.of(), NULL_HANDLER);
+        assertFinished(outputResult);
+        assertThat(outputResult.output())
+                .startsWith("x".repeat(20_000))
+                .contains("[output truncated: 2980000 more characters]")
+                .hasSizeLessThan(20_100);
+        assertThat(outputResult.elapsedMs()).isLessThan(8000);
+
+        String hugeError = """
+                import os, time
+                os.write(1, b'{"type":"done","output":"","error":{"type":"Big","message":"'
+                    + b'm' * 3_000_000 + b'","line":7}}\\n')
+                time.sleep(60)
+                """;
+        SandboxSession.Result errorResult =
+                new SandboxSession().run(hugeError, List.of(), NULL_HANDLER);
+        assertThat(errorResult.status()).isEqualTo(Status.FAILED);
+        assertThat(errorResult.reason())
+                .startsWith("Big: mmm")
+                .endsWith("(line 7)")
+                .hasSizeLessThan(400);
+    }
+
+    @Test
+    void builtinToolNameWorksInRunner() {
+        SandboxSession.Handler handler = (server, tool, arguments) -> "ok";
+
+        SandboxSession.Result result = new SandboxSession().run(
+                "print(workspace.list())\n",
+                List.of(new Signatures.Function(
+                        "workspace", Tool.builder("list", Map.of("type", "object")).build())),
+                handler);
+
+        assertFinished(result);
+        assertThat(result.output()).isEqualTo("ok\n");
+        assertThat(result.calls()).isEqualTo(1);
     }
 
     @Test
@@ -508,11 +628,11 @@ class SandboxSessionTest {
         builder.redirectError(ProcessBuilder.Redirect.DISCARD);
         Process child = builder.start();
         try {
+            String prefix = "jarhound-sandbox-" + child.pid() + "-";
             String containerName = null;
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
             while (System.nanoTime() < deadline) {
-                Set<String> current = sandboxContainers();
-                current.removeAll(initialContainers);
+                Set<String> current = sandboxContainers(prefix);
                 if (!current.isEmpty()) {
                     containerName = current.iterator().next();
                     break;
@@ -526,10 +646,10 @@ class SandboxSessionTest {
             child.destroy();
             assertThat(child.waitFor(10, TimeUnit.SECONDS)).isTrue();
             long goneDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-            while (System.nanoTime() < goneDeadline && sandboxContainers().contains(containerName)) {
+            while (System.nanoTime() < goneDeadline && sandboxContainers(prefix).contains(containerName)) {
                 Thread.sleep(100);
             }
-            assertThat(sandboxContainers()).doesNotContain(containerName);
+            assertThat(sandboxContainers(prefix)).isEmpty();
         } finally {
             if (child.isAlive()) {
                 child.destroyForcibly();
