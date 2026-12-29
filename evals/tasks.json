@@ -130,6 +130,67 @@
           "storefront-service"
         ]
       ]
+    },
+    {
+      "id": "audit-critical-packages",
+      "question": "Which packages that storefront-service resolves, directly or transitively, have at least one known vulnerability with severity CRITICAL? List their artifactIds as a comma-separated list.",
+      "needs": [
+        "workspace",
+        "advisory"
+      ],
+      "answer": [
+        [
+          "tomcat-embed-core",
+          "spring-boot-autoconfigure",
+          "spring-boot-starter-web",
+          "spring-beans",
+          "spring-web",
+          "spring-webmvc"
+        ]
+      ]
+    },
+    {
+      "id": "audit-vulnerable-count",
+      "question": "Across all services in the workspace, how many different package versions, direct or transitive, have at least one known vulnerability? Count a package version once even if several services use it. Answer as one number.",
+      "needs": [
+        "workspace",
+        "advisory"
+      ],
+      "answer": [
+        [
+          "21"
+        ]
+      ]
+    },
+    {
+      "id": "audit-most-vulnerable",
+      "question": "Which package that storefront-service resolves has the most known vulnerabilities, and how many? Answer in the form artifactId, number.",
+      "needs": [
+        "workspace",
+        "advisory"
+      ],
+      "answer": [
+        [
+          "tomcat-embed-core",
+          "45"
+        ]
+      ]
+    },
+    {
+      "id": "audit-most-shared",
+      "question": "Which package version with at least one known vulnerability is used by the most services, directly or transitively? Answer in the form artifact:version.",
+      "needs": [
+        "workspace",
+        "advisory"
+      ],
+      "answer": [
+        [
+          "log4j-api:2.14.1"
+        ],
+        [
+          "org.apache.logging.log4j:log4j-api:2.14.1"
+        ]
+      ]
     }
   ]
 }
