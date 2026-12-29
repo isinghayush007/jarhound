@@ -87,8 +87,8 @@ final class WorkspacePromptRepository implements McpSyncPromptRepository {
                     ErrorCodes.INTERNAL_ERROR, "Could not read the workspace folder: " + e.getMessage());
         }
         try {
-            ServiceLookup.resolve(scan, requested == null ? "" : requested);
-        } catch (ServiceLookup.UnknownService e) {
+            scan.resolve(requested == null ? "" : requested);
+        } catch (ScanResult.UnknownService e) {
             throw McpException.invalidParams(e.getMessage());
         }
         String text = promptText(requested);

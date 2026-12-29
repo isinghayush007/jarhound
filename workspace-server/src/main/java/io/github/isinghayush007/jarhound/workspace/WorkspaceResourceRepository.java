@@ -20,12 +20,9 @@ import io.modelcontextprotocol.modern.server.feature.McpSyncResourceRepository;
 import io.modelcontextprotocol.modern.server.feature.McpSyncResourceTemplate;
 import io.modelcontextprotocol.modern.server.feature.ResourceTemplatesPage;
 import io.modelcontextprotocol.modern.server.feature.ResourcesPage;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.CharsetDecoder;
-import java.nio.charset.CodingErrorAction;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -48,7 +45,6 @@ final class WorkspaceResourceRepository implements McpSyncResourceRepository {
     private static final String DEPS_TEMPLATE = "repo://{service}/dependencies";
     private static final String JSON_MIME = "application/json";
     private static final String XML_MIME = "application/xml";
-    private static final char[] HEX = "0123456789ABCDEF".toCharArray();
 
     private static final ResourceTemplate POM_TEMPLATE_DEFINITION = ResourceTemplate.builder(
                     POM_TEMPLATE, "Service pom.xml")
@@ -162,10 +158,10 @@ final class WorkspaceResourceRepository implements McpSyncResourceRepository {
                 .build();
     }
 
-    private ServiceInfo resolve(ScanResult scan, String requested, String uri) {
+    private static ServiceInfo resolve(ScanResult scan, String requested, String uri) {
         try {
-            return ServiceLookup.resolve(scan, requested);
-        } catch (ServiceLookup.UnknownService e) {
+            return scan.resolve(requested);
+        } catch (ScanResult.UnknownService e) {
             throw McpException.invalidParams(e.getMessage(), Map.of("uri", uri));
         }
     }
@@ -252,71 +248,30 @@ final class WorkspaceResourceRepository implements McpSyncResourceRepository {
 
     /** Decodes percent escapes once as UTF-8 and rejects raw characters that a URI must percent-encode. */
     private static String percentDecode(String raw, String uri) {
-        var bytes = new ByteArrayOutputStream();
-        for (int i = 0; i < raw.length(); ) {
+        for (int i = 0; i < raw.length(); i++) {
             char c = raw.charAt(i);
-            if (c == '%') {
-                if (i + 2 >= raw.length()) {
-                    throw malformedEscape(uri);
-                }
-                int high = hex(raw.charAt(i + 1));
-                int low = hex(raw.charAt(i + 2));
-                if (high < 0 || low < 0) {
-                    throw malformedEscape(uri);
-                }
-                bytes.write((high << 4) | low);
-                i += 3;
-            } else {
-                if (c <= 0x20 || c >= 0x7f || c == '/' || c == '?' || c == '#') {
-                    throw McpException.invalidParams(
-                            "Resource URI \"" + uri + "\" must percent-encode the service name or path.",
-                            Map.of("uri", uri));
-                }
-                bytes.write(c);
-                i++;
+            if (c <= 0x20 || c >= 0x7f || c == '/' || c == '?' || c == '#') {
+                throw McpException.invalidParams(
+                        "Resource URI \"" + uri + "\" must percent-encode the service name or path.",
+                        Map.of("uri", uri));
             }
         }
+        String decoded;
         try {
-            CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder()
-                    .onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT);
-            return decoder.decode(ByteBuffer.wrap(bytes.toByteArray())).toString();
-        } catch (CharacterCodingException e) {
+            decoded = URLDecoder.decode(raw.replace("+", "%2B"), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            throw McpException.invalidParams(
+                    "Resource URI \"" + uri + "\" has an invalid percent escape.", Map.of("uri", uri));
+        }
+        if (decoded.indexOf(0xFFFD) >= 0) {
             throw McpException.invalidParams(
                     "Resource URI \"" + uri + "\" has invalid percent-encoded UTF-8.", Map.of("uri", uri));
         }
-    }
-
-    private static McpException malformedEscape(String uri) {
-        return McpException.invalidParams(
-                "Resource URI \"" + uri + "\" has an invalid percent escape.", Map.of("uri", uri));
-    }
-
-    private static int hex(char c) {
-        if (c >= '0' && c <= '9') {
-            return c - '0';
-        }
-        if (c >= 'a' && c <= 'f') {
-            return c - 'a' + 10;
-        }
-        if (c >= 'A' && c <= 'F') {
-            return c - 'A' + 10;
-        }
-        return -1;
+        return decoded;
     }
 
     private static String encode(String value) {
-        StringBuilder encoded = new StringBuilder();
-        for (byte b : value.getBytes(StandardCharsets.UTF_8)) {
-            int c = b & 0xff;
-            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
-                    || c == '-' || c == '.' || c == '_' || c == '~') {
-                encoded.append((char) c);
-            } else {
-                encoded.append('%').append(HEX[c >> 4]).append(HEX[c & 0x0f]);
-            }
-        }
-        return encoded.toString();
+        return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     private enum Kind {

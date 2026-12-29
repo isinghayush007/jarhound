@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /** Finds the Maven services under a folder and reads their coordinates from each top-most pom.xml. */
@@ -116,5 +117,34 @@ final class WorkspaceScanner {
     }
 
     record ScanResult(List<ServiceInfo> services, List<Problem> problems) {
+
+        /** Returns the single service with this name or path, or throws UnknownService saying what is known. */
+        ServiceInfo resolve(String requested) {
+            List<ServiceInfo> matches = services.stream()
+                    .filter(service -> service.name().equals(requested) || service.path().equals(requested))
+                    .toList();
+            if (matches.isEmpty()) {
+                String names = services.stream()
+                        .map(ServiceInfo::name)
+                        .distinct()
+                        .sorted()
+                        .collect(Collectors.joining(", "));
+                throw new UnknownService("Unknown service \"" + requested + "\". Known services: "
+                        + (names.isEmpty() ? "(none)" : names));
+            }
+            if (matches.size() > 1) {
+                throw new UnknownService("Service \"" + requested + "\" matches more than one service: "
+                        + matches.stream().map(ServiceInfo::path).collect(Collectors.joining(", ")));
+            }
+            return matches.get(0);
+        }
+
+        /** The requested service does not exist, or its name matches more than one service. */
+        static final class UnknownService extends RuntimeException {
+
+            UnknownService(String message) {
+                super(message);
+            }
+        }
     }
 }

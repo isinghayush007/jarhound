@@ -154,6 +154,39 @@ class WorkspaceResourcesTest {
     }
 
     @Test
+    void roundTripsAwkwardServiceNamesInResourceUris() throws Exception {
+        Path workspace = tempDir.resolve("workspace");
+        List<Map.Entry<String, String>> names = List.of(
+                Map.entry("plus+name", "plus%2Bname"),
+                Map.entry("percent%name", "percent%25name"),
+                Map.entry("caf\u00e9", "caf%C3%A9"),
+                Map.entry("amp&name", "amp%26name"),
+                Map.entry("a%2Fb", "a%252Fb"));
+        for (var entry : names) {
+            writePom(workspace.resolve(entry.getKey()), pom("com.example", "svc", "1.0.0"));
+        }
+
+        try (var server = McpWorkspaceServer.start(workspace)) {
+            McpSyncClient client = server.client();
+            assertThat(client.resources().list().resources())
+                    .extracting(Resource::uri)
+                    .containsExactly(
+                            "repo://services",
+                            "repo://a%252Fb/pom.xml",
+                            "repo://amp%26name/pom.xml",
+                            "repo://caf%C3%A9/pom.xml",
+                            "repo://percent%25name/pom.xml",
+                            "repo://plus%2Bname/pom.xml");
+            for (var entry : names) {
+                ReadResourceResult result = client.resource("repo://" + entry.getValue() + "/pom.xml")
+                        .read();
+                assertThat(text(result).text()).isEqualTo(pom("com.example", "svc", "1.0.0"));
+            }
+            assertStdoutIsOnlyJsonRpc(server);
+        }
+    }
+
+    @Test
     void rejectsTraversalMalformedAndUnknownUris() throws Exception {
         Path workspace = tempDir.resolve("workspace");
         writePom(workspace.resolve("orders"), pom("com.example", "orders", "1.0.0"));

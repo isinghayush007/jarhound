@@ -87,11 +87,11 @@ final class ListDependenciesTool {
             return error("Could not read the workspace folder: " + e.getMessage());
         }
         try {
-            ServiceInfo service = ServiceLookup.resolve(scan, requested);
+            ServiceInfo service = scan.resolve(requested);
             return CallToolResult.builder()
                     .structuredContent(dependencies.list(service, diagnostics))
                     .build();
-        } catch (ServiceLookup.UnknownService | ServiceDependencies.Failed e) {
+        } catch (ScanResult.UnknownService | ServiceDependencies.Failed e) {
             return error(e.getMessage());
         }
     }

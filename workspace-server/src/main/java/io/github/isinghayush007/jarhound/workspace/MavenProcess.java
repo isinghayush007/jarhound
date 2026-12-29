@@ -1,5 +1,6 @@
 package io.github.isinghayush007.jarhound.workspace;
 
+import io.github.isinghayush007.jarhound.workspace.MavenCommand.MavenResult;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
