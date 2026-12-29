@@ -20,3 +20,10 @@ jobs:
           cache: maven
       - run: mvn --batch-mode --no-transfer-progress verify
       - run: ./scripts/smoke-test.sh
+
+  sandbox:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t jarhound-sandbox sandbox
+      - run: python3 -m unittest discover -s sandbox -p 'test_runner.py' -v
