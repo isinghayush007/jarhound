@@ -15,6 +15,8 @@ final class ErrorText {
     private ErrorText() {
     }
 
+    // Unwraps to the root cause and sanitizes its message, falling back to the class name when
+    // the message is null.
     static String sanitize(Throwable failure) {
         if (failure == null) {
             return "Unknown error";
@@ -26,6 +28,8 @@ final class ErrorText {
         return sanitize(root.getMessage() == null ? root.getClass().getName() : root.getMessage());
     }
 
+    // Turns arbitrary error text into one log-safe line of at most 200 characters, with query
+    // strings stripped and bearer tokens and API keys redacted.
     static String sanitize(String message) {
         if (message == null || message.isBlank()) {
             return "Unknown error";
