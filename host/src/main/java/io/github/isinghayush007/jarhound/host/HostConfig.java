@@ -14,7 +14,9 @@ public record HostConfig(
         Map<String, Server> servers,
         long toolTimeout,
         int maxRounds,
-        long maxTokensPerQuestion) {
+        long maxTokensPerQuestion,
+        String toolSearch,
+        int contextBudget) {
 
     public record Llm(String baseUrl, String apiKey, String model, long timeout) {
 
@@ -43,6 +45,27 @@ public record HostConfig(
             String url,
             List<String> readOnlyTools,
             List<String> approvalTools,
-            Map<String, Long> toolTimeouts) {
+            Map<String, Long> toolTimeouts,
+            List<String> env,
+            Boolean alwaysLoaded) {
+    }
+
+    public enum ToolSearchMode {
+        AUTO, ON, OFF;
+
+        static ToolSearchMode parse(String value) {
+            String normalized = value == null || value.isBlank() ? "auto" : value.trim().toLowerCase(Locale.ROOT);
+            return switch (normalized) {
+                case "auto" -> AUTO;
+                case "on" -> ON;
+                case "off" -> OFF;
+                default -> throw new IllegalArgumentException(
+                        "Unknown tool-search value \"" + value + "\": use auto, on or off.");
+            };
+        }
+    }
+
+    public ToolSearchMode toolSearchMode() {
+        return ToolSearchMode.parse(toolSearch);
     }
 }

@@ -53,6 +53,20 @@ class MainTest {
     }
 
     @Test
+    void listenPrintsAcknowledgementAndResourceUpdate() throws Exception {
+        CliResult result = runCliWithServer("listen", "--listen", "repo://orders/pom.xml");
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout())
+                .contains("subscriptions/listen")
+                .contains("repo://orders/pom.xml")
+                .contains("notification: notifications/subscriptions/acknowledged")
+                .contains("notification: notifications/resources/updated")
+                .contains("\"uri\" : \"repo://orders/pom.xml\"");
+        assertThat(result.stderr()).contains("diagnostics");
+    }
+
+    @Test
     void tracesRawMessagesAndPassesServerStderrThrough() throws Exception {
         CliResult result = runCliWithServer("stderr", "--trace");
 

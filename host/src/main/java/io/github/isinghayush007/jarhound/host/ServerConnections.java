@@ -24,6 +24,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -35,22 +36,25 @@ import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** Starts the configured MCP servers, keeps their connections and runs their read-only tools. */
+/** Starts the configured MCP servers, keeps their connections and runs their tools. */
 final class ServerConnections implements AutoCloseable {
 
     static final String TOOL_NAME_PATTERN = "^[a-zA-Z0-9_-]{1,64}$";
     static final String SERVER_NAME_PATTERN = "^[a-z0-9-]{1,20}$";
     static final long HTTP_CONNECT_TIMEOUT_MS = 2000;
     static final long DEFAULT_STARTUP_TIMEOUT_MS = 20_000;
+    static final int INSTRUCTION_LIMIT = 2000;
 
     private static final Logger LOG = LoggerFactory.getLogger(ServerConnections.class);
     private static final String CLIENT_NAME = "jarhound-host";
     private static final String CLIENT_VERSION = "0.1.0-SNAPSHOT";
 
-    record ExposedTool(String qualifiedName, String server, Tool definition, boolean approval) {
+    record ExposedTool(String qualifiedName, String server, Tool definition, boolean approval, boolean alwaysLoaded) {
     }
 
     record ServerInstructions(String server, String text) {
@@ -71,6 +75,7 @@ final class ServerConnections implements AutoCloseable {
             List<String> approvalTools,
             Map<String, Long> toolTimeouts,
             String instructions,
+            boolean alwaysLoaded,
             long toolTimeoutMs,
             ServerCapabilities capabilities) {
 
@@ -88,6 +93,7 @@ final class ServerConnections implements AutoCloseable {
     private List<ExposedTool> tools = List.of();
     private Set<String> notAllowedTools = Set.of();
     private List<ServerInstructions> instructions = List.of();
+    private List<ServerInstructions> serverDescriptions = List.of();
     private Terminal terminal;
     private Form form;
 
@@ -101,20 +107,20 @@ final class ServerConnections implements AutoCloseable {
 
     /**
      * Opens every configured server at the same time and keeps the configuration order for tools
-     * and instructions, whatever answers first. A tool is exposed only when it is in its server's
-     * read-only-tools or approval-tools list; one in both needs approval. A server with a bad name
-     * or configuration, or one that fails to answer, gets one line on stderr and is skipped.
+     * and instructions, whatever answers first. Only the tools named in a server's read-only-tools
+     * list are exposed. A server with a bad name or configuration, or one that fails to answer,
+     * gets one line on stderr and is skipped.
      */
     void connect(HostConfig config, Terminal terminal, DiagnosticContext startup) {
         this.terminal = terminal;
         this.form = new Form(terminal);
-        Map<String, HostConfig.Server> servers = config.servers() == null ? Map.of() : config.servers();
-        String apiKey = config.llm() == null ? null : config.llm().apiKey();
+        Map<String, HostConfig.Server> configured =
+                config.servers() == null ? Map.of() : config.servers();
         List<Future<Optional<Connection>>> futures;
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            futures = servers.entrySet().stream()
+            futures = configured.entrySet().stream()
                     .map(entry -> executor.submit(() -> openConfigured(
-                            entry.getKey(), entry.getValue(), config.toolTimeout(), apiKey, terminal, startup)))
+                            entry.getKey(), entry.getValue(), config.toolTimeout(), terminal, startup)))
                     .toList();
         }
 
@@ -128,10 +134,13 @@ final class ServerConnections implements AutoCloseable {
         List<ExposedTool> exposedTools = new ArrayList<>();
         Set<String> blockedTools = new HashSet<>();
         List<ServerInstructions> serverInstructions = new ArrayList<>();
+        List<ServerInstructions> descriptions = new ArrayList<>();
         for (Connection connection : openedConnections) {
             String name = connection.name();
-            if (connection.instructions() != null && !connection.instructions().isBlank()) {
-                serverInstructions.add(new ServerInstructions(name, connection.instructions()));
+            String text = connection.instructions() == null ? "" : connection.instructions();
+            descriptions.add(new ServerInstructions(name, text));
+            if (!text.isBlank()) {
+                serverInstructions.add(new ServerInstructions(name, text));
             }
             for (Tool tool : connection.tools()) {
                 String qualified = name + "__" + tool.name();
@@ -144,19 +153,53 @@ final class ServerConnections implements AutoCloseable {
                     blockedTools.add(qualified);
                     continue;
                 }
-                boolean approval = connection.approvalTools().contains(tool.name());
-                boolean readOnly = connection.readOnlyTools().contains(tool.name());
+                boolean approval = matches(connection.approvalTools(), tool.name());
+                boolean readOnly = matches(connection.readOnlyTools(), tool.name());
                 if (!approval && !readOnly) {
                     blockedTools.add(qualified);
                     continue;
                 }
-                exposedTools.add(new ExposedTool(qualified, name, tool, approval));
+                exposedTools.add(new ExposedTool(qualified, name, tool, approval, connection.alwaysLoaded()));
             }
         }
         connections = List.copyOf(openedConnections);
         tools = List.copyOf(exposedTools);
         notAllowedTools = Set.copyOf(blockedTools);
         instructions = List.copyOf(serverInstructions);
+        serverDescriptions = List.copyOf(descriptions);
+    }
+
+    // A tool is allowed when an exact name or a pattern with * standing for any characters matches
+    // and no pattern starting with ! matches; the same matching serves any other tool list, such as
+    // approval-tools.
+    static boolean matches(List<String> patterns, String toolName) {
+        if (patterns == null) {
+            return false;
+        }
+        boolean allowed = false;
+        for (String pattern : patterns) {
+            if (pattern == null) {
+                continue;
+            }
+            if (pattern.startsWith("!")) {
+                if (matchesPattern(pattern.substring(1), toolName)) {
+                    return false;
+                }
+            } else if (matchesPattern(pattern, toolName)) {
+                allowed = true;
+            }
+        }
+        return allowed;
+    }
+
+    static boolean matchesPattern(String pattern, String toolName) {
+        if (pattern.indexOf('*') < 0) {
+            return pattern.equals(toolName);
+        }
+        String regex = Arrays.stream(pattern.split("\\*", -1))
+                .map(Pattern::quote)
+                .collect(Collectors.joining(".*"));
+        return toolName.matches(regex);
     }
 
     List<ExposedTool> tools() {
@@ -169,6 +212,10 @@ final class ServerConnections implements AutoCloseable {
 
     List<ServerInstructions> instructions() {
         return instructions;
+    }
+
+    List<ServerInstructions> serverDescriptions() {
+        return serverDescriptions;
     }
 
     int serverCount() {
@@ -342,7 +389,6 @@ final class ServerConnections implements AutoCloseable {
             String name,
             HostConfig.Server server,
             long toolTimeoutMs,
-            String apiKey,
             Terminal terminal,
             DiagnosticContext startup) {
         if (isClosed()) {
@@ -374,7 +420,8 @@ final class ServerConnections implements AutoCloseable {
         if (hasUrl) {
             return openHttp(name, url, server, toolTimeoutMs, terminal, startup);
         }
-        return openStdio(name, command, server, toolTimeoutMs, apiKey, terminal, startup);
+        List<String> env = server == null || server.env() == null ? List.of() : server.env();
+        return openStdio(name, command, server, toolTimeoutMs, env, terminal, startup);
     }
 
     private Optional<Connection> openStdio(
@@ -382,12 +429,12 @@ final class ServerConnections implements AutoCloseable {
             List<String> command,
             HostConfig.Server server,
             long toolTimeoutMs,
-            String apiKey,
+            List<String> env,
             Terminal terminal,
             DiagnosticContext startup) {
         ServerProcess process;
         try {
-            process = ServerProcess.start(name, command, apiKey);
+            process = ServerProcess.start(name, command, env);
         } catch (IOException | RuntimeException e) {
             String reason = ServerProcess.describeStartFailure(e);
             recordStartupFailure(name, reason, startup);
@@ -464,17 +511,46 @@ final class ServerConnections implements AutoCloseable {
             long toolTimeoutMs) {
         DiscoverResult discovered = tracked(recording, startup, name, client::discover);
         ListToolsResult listed = tracked(recording, startup, name, () -> client.listTools().list());
+        String instructions = discovered.instructions();
+        if (instructions != null && instructions.length() > INSTRUCTION_LIMIT) {
+            String cut = cutInstructions(instructions, INSTRUCTION_LIMIT);
+            LOG.info(
+                    "Cut instructions of server {} from {} to {} characters",
+                    name,
+                    instructions.length(),
+                    cut.length());
+            instructions = cut;
+        }
+        boolean alwaysLoaded = server == null || server.alwaysLoaded() == null || server.alwaysLoaded();
         return new Connection(
                 name,
                 client,
                 recording,
                 listed.tools() == null ? List.of() : listed.tools(),
-                server.readOnlyTools() == null ? List.of() : server.readOnlyTools(),
-                server.approvalTools() == null ? List.of() : server.approvalTools(),
-                server.toolTimeouts() == null ? Map.of() : Map.copyOf(server.toolTimeouts()),
-                discovered.instructions(),
+                server == null || server.readOnlyTools() == null ? List.of() : server.readOnlyTools(),
+                server == null || server.approvalTools() == null ? List.of() : server.approvalTools(),
+                server == null || server.toolTimeouts() == null ? Map.of() : Map.copyOf(server.toolTimeouts()),
+                instructions,
+                alwaysLoaded,
                 toolTimeoutMs,
                 discovered.capabilities());
+    }
+
+    // Cuts long server instructions at the last line end inside the limit, or at the limit when a
+    // single line is longer, without splitting a surrogate pair.
+    static String cutInstructions(String text, int limit) {
+        if (text.length() <= limit) {
+            return text;
+        }
+        int newline = text.lastIndexOf('\n', limit - 1);
+        int end = newline > 0 ? newline : limit;
+        if (end > 0 && text.charAt(end - 1) == '\r') {
+            end--;
+        }
+        if (end > 0 && Character.isHighSurrogate(text.charAt(end - 1))) {
+            end--;
+        }
+        return text.substring(0, end);
     }
 
     // Starting has its own limit so a silent server cannot hold the host for the whole tool timeout.

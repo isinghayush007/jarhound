@@ -65,6 +65,12 @@ public final class FakeMcpServer {
                 send(result(request, inputRequired()));
                 continue;
             }
+            if (scenario.equals("listen") && method.equals("subscriptions/listen")) {
+                send(listenAck());
+                send(listenUpdated());
+                send(result(request, (ObjectNode) JSON.readTree("{\"resultType\":\"complete\"}")));
+                continue;
+            }
             send(result(request, resultFor(request, true)));
         }
     }
@@ -233,6 +239,35 @@ public final class FakeMcpServer {
                   "jsonrpc": "2.0",
                   "method": "notifications/tools/list_changed",
                   "params": {"_meta": {"io.modelcontextprotocol/subscriptionId": "1"}}
+                }
+                """);
+    }
+
+    private static ObjectNode listenAck() {
+        return (ObjectNode) JSON.readTree("""
+                {
+                  "jsonrpc": "2.0",
+                  "method": "notifications/subscriptions/acknowledged",
+                  "params": {
+                    "notifications": {
+                      "toolsListChanged": true,
+                      "promptsListChanged": true,
+                      "resourcesListChanged": true,
+                      "resourceSubscriptions": ["repo://orders/pom.xml"]
+                    },
+                    "_meta": {"io.modelcontextprotocol/subscriptionId": "1"}
+                  }
+                }
+                """);
+    }
+
+    private static ObjectNode listenUpdated() {
+        return (ObjectNode) JSON.readTree("""
+                {
+                  "jsonrpc": "2.0",
+                  "method": "notifications/resources/updated",
+                  "params": {"uri": "repo://orders/pom.xml",
+                             "_meta": {"io.modelcontextprotocol/subscriptionId": "1"}}
                 }
                 """);
     }

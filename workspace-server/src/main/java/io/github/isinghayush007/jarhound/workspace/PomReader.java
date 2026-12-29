@@ -23,6 +23,11 @@ final class PomReader {
 
     /** Reads groupId, artifactId and version from a pom.xml, taking groupId and version from its parent when missing. */
     static Coordinates read(Path pom) throws PomException {
+        return readStructure(pom).coordinates();
+    }
+
+    /** Reads the coordinates, the parent coordinates and the module names a pom.xml declares. */
+    static Structure readStructure(Path pom) throws PomException {
         try {
             Document document = newDocumentBuilder().parse(pom.toFile());
             Element project = document.getDocumentElement();
@@ -31,9 +36,15 @@ final class PomReader {
             }
 
             Element parent = child(project, "parent");
-            String groupId = firstNonNull(text(project, "groupId"), parent == null ? null : text(parent, "groupId"));
+            String parentGroupId = parent == null ? null : text(parent, "groupId");
+            String parentArtifactId = parent == null ? null : text(parent, "artifactId");
+            String parentVersion = parent == null ? null : text(parent, "version");
+            Coordinates parentCoordinates = parentGroupId != null && parentArtifactId != null && parentVersion != null
+                    ? new Coordinates(parentGroupId, parentArtifactId, parentVersion)
+                    : null;
+            String groupId = firstNonNull(text(project, "groupId"), parentGroupId);
             String artifactId = text(project, "artifactId");
-            String version = firstNonNull(text(project, "version"), parent == null ? null : text(parent, "version"));
+            String version = firstNonNull(text(project, "version"), parentVersion);
 
             List<String> missing = new ArrayList<>();
             if (groupId == null) {
@@ -48,7 +59,9 @@ final class PomReader {
             if (!missing.isEmpty()) {
                 throw new PomException("pom.xml is missing " + String.join(", ", missing));
             }
-            return new Coordinates(groupId, artifactId, version);
+            List<String> modules = new ArrayList<>();
+            collectModules(project, modules);
+            return new Structure(new Coordinates(groupId, artifactId, version), parentCoordinates, List.copyOf(modules));
         } catch (SAXException e) {
             throw new PomException("Invalid pom.xml: " + message(e));
         } catch (IOException e) {
@@ -83,6 +96,23 @@ final class PomReader {
             }
         });
         return builder;
+    }
+
+    // Collects the module names a pom declares, including those inside profiles.
+    private static void collectModules(Element container, List<String> modules) {
+        for (Node node = container.getFirstChild(); node != null; node = node.getNextSibling()) {
+            if (!(node instanceof Element element)) {
+                continue;
+            }
+            if ("module".equals(localName(element))) {
+                String name = element.getTextContent() == null ? "" : element.getTextContent().trim();
+                if (!name.isEmpty() && !modules.contains(name)) {
+                    modules.add(name);
+                }
+            } else {
+                collectModules(element, modules);
+            }
+        }
     }
 
     private static Element child(Element parent, String name) {
@@ -126,6 +156,9 @@ final class PomReader {
     }
 
     record Coordinates(String groupId, String artifactId, String version) {
+    }
+
+    record Structure(Coordinates coordinates, Coordinates parent, List<String> modules) {
     }
 
     /** The pom.xml could not be parsed or lacks coordinates; the message is short and safe to show. */

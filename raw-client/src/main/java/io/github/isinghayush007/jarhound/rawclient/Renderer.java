@@ -62,6 +62,23 @@ final class Renderer {
         renderContent(out, result.content());
     }
 
+    static void renderListenStart(PrintStream out, List<String> uris) {
+        out.println("subscriptions/listen");
+        out.println("  list changes: tools, prompts, resources");
+        out.println("  uris: " + (uris.isEmpty() ? "(none)" : String.join(", ", uris)));
+        out.println("waiting for notices (Ctrl-C to stop)");
+        out.flush();
+    }
+
+    static void renderNotification(PrintStream out, JsonNode message) {
+        out.println("notification: " + message.path("method").asString(""));
+        JsonNode params = message.get("params");
+        if (params != null && !params.isEmpty()) {
+            indent(out, pretty(params), "  ");
+        }
+        out.flush();
+    }
+
     private static void renderContent(PrintStream out, JsonNode content) {
         if (content == null || !content.isArray() || content.isEmpty()) {
             out.println("  content: (none)");

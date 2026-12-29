@@ -17,6 +17,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -42,6 +43,7 @@ public final class StdioConnection implements RequestSender, AutoCloseable {
     private final Map<String, Pending> pending = new ConcurrentHashMap<>();
     private final AtomicReference<String> ended = new AtomicReference<>();
     private final Object writeLock = new Object();
+    private volatile Consumer<JsonNode> notificationListener;
 
     private record Pending(String method, String displayId, CompletableFuture<JsonNode> response) {
     }
@@ -68,6 +70,11 @@ public final class StdioConnection implements RequestSender, AutoCloseable {
         return new StdioConnection(builder.start(), timeout, trace);
     }
 
+    /** Receives server notifications (messages with a method and no id), such as subscription notices. */
+    public void onNotification(Consumer<JsonNode> listener) {
+        this.notificationListener = listener;
+    }
+
     /**
      * Matches one request to its answer by id and waits at most the configured timeout. A write
      * failure on a server that already exited waits briefly for the reader's end reason, so
@@ -78,6 +85,37 @@ public final class StdioConnection implements RequestSender, AutoCloseable {
         JsonNode id = request.get("id");
         String key = idKey(id);
         String method = request.path("method").asString("");
+        Pending entry = writeRequest(request, key, method);
+        try {
+            return entry.response().get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            pending.remove(key, entry);
+            throw new McpException("Request " + method + " (id " + entry.displayId() + ") timed out after "
+                    + timeout.toMillis() + " ms");
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof McpException mcp) {
+                throw mcp;
+            }
+            throw new McpException("Request " + method + " failed: " + cause.getMessage(), cause);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            pending.remove(key, entry);
+            throw new McpException("Interrupted while waiting for " + method);
+        }
+    }
+
+    /** Sends a request that may stay open until the server ends, without applying the request timeout. */
+    @Override
+    public CompletableFuture<JsonNode> sendAsync(JsonNode request) {
+        JsonNode id = request.get("id");
+        Pending entry = writeRequest(request, idKey(id), request.path("method").asString(""));
+        return entry.response();
+    }
+
+    // Checks the id and the connection, registers the waiting answer and writes one request line.
+    private Pending writeRequest(JsonNode request, String key, String method) {
+        JsonNode id = request.get("id");
         if (key == null) {
             throw new McpException("Request has no string or integer id");
         }
@@ -124,24 +162,7 @@ public final class StdioConnection implements RequestSender, AutoCloseable {
             throw new McpException("Could not write " + method + " to the server: " + e.getMessage(), e);
         }
         trace("sent", line);
-
-        try {
-            return entry.response().get(timeout.toMillis(), TimeUnit.MILLISECONDS);
-        } catch (TimeoutException e) {
-            pending.remove(key, entry);
-            throw new McpException("Request " + method + " (id " + entry.displayId() + ") timed out after "
-                    + timeout.toMillis() + " ms");
-        } catch (ExecutionException e) {
-            Throwable cause = e.getCause();
-            if (cause instanceof McpException mcp) {
-                throw mcp;
-            }
-            throw new McpException("Request " + method + " failed: " + cause.getMessage(), cause);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            pending.remove(key, entry);
-            throw new McpException("Interrupted while waiting for " + method);
-        }
+        return entry;
     }
 
     // Drains server output until the pipe closes, then ends the connection with why it ended.
@@ -199,6 +220,10 @@ public final class StdioConnection implements RequestSender, AutoCloseable {
         if (message.has("method")) {
             // Notifications carry a method and no id, and servers never send requests in
             // this protocol version. Neither can answer a pending request.
+            Consumer<JsonNode> listener = notificationListener;
+            if (listener != null) {
+                listener.accept(message);
+            }
             return;
         }
 

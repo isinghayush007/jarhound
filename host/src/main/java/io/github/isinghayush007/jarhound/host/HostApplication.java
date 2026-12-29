@@ -40,6 +40,13 @@ public class HostApplication {
                     + LlmErrors.oneLine(LlmErrors.redactedRootCause(e, null)));
             return 1;
         }
+        HostConfig.ToolSearchMode toolSearchMode;
+        try {
+            toolSearchMode = config.toolSearchMode();
+        } catch (IllegalArgumentException e) {
+            terminal.status(e.getMessage());
+            return 1;
+        }
         if (!config.llm().hasApiKey() && !config.llm().isLocalhost()) {
             terminal.status("GEMINI_API_KEY is not set. Set it, or point jarhound.llm.base-url at localhost for Ollama.");
             return 1;
@@ -89,7 +96,7 @@ public class HostApplication {
         String apiKey = config.llm().apiKey();
 
         try {
-            ToolCalls tools = new ToolCalls(servers, terminal);
+            ToolCalls tools = new ToolCalls(servers, terminal, toolSearchMode, config.contextBudget());
             Conversation conversation = new Conversation(
                     client,
                     config.llm().model(),
@@ -97,6 +104,7 @@ public class HostApplication {
                     Conversation.systemPrompt(
                             servers.instructions(),
                             servers.serverCount(),
+                            tools.searchPrompt(),
                             servers.tools().stream()
                                     .map(ServerConnections.ExposedTool::qualifiedName)
                                     .toList()),

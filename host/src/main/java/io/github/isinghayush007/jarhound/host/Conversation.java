@@ -36,13 +36,19 @@ final class Conversation {
     }
 
     static String systemPrompt(
-            List<ServerConnections.ServerInstructions> instructions, int serverCount, List<String> toolNames) {
+            List<ServerConnections.ServerInstructions> instructions,
+            int serverCount,
+            String searchPrompt,
+            List<String> toolNames) {
         StringBuilder prompt = new StringBuilder(SYSTEM_PROMPT);
         if (!instructions.isEmpty()) {
             prompt.append("\n\nServer instructions:\n");
             for (ServerConnections.ServerInstructions item : instructions) {
                 prompt.append(item.server()).append(": ").append(item.text().trim()).append("\n");
             }
+        }
+        if (searchPrompt != null && !searchPrompt.isBlank()) {
+            prompt.append("\n").append(searchPrompt.trim());
         }
         if (serverCount > 1) {
             prompt.append("\nWhen a question needs information from more than one server, use the tools of each "
@@ -74,6 +80,10 @@ final class Conversation {
         diagnostics.add("output-tokens", 0);
         diagnostics.add("tool-calls", 0);
         diagnostics.add("tool-errors", 0);
+        diagnostics.add("tools-total", tools.totalTools());
+        diagnostics.add("tools-loaded", 0);
+        diagnostics.add("tool-definition-chars", 0);
+        diagnostics.add("tool-searches", 0);
         List<JsonNode> working = new ArrayList<>(history);
         working.addAll(questionMessages);
         int llmRequests = 0;
@@ -81,12 +91,16 @@ final class Conversation {
         long outputTokens = 0;
         int toolCallCount = 0;
         int toolErrorCount = 0;
+        int toolSearchCount = 0;
 
         while (true) {
             checkLimits(llmRequests, inputTokens + outputTokens);
             llmRequests++;
             diagnostics.add("llm-requests", llmRequests);
-            LlmClient.Completion completion = client.complete(working, tools.definitions(), diagnostics);
+            var definitions = tools.definitions();
+            diagnostics.add("tools-loaded", definitions.size());
+            diagnostics.add("tool-definition-chars", definitions.toString().length());
+            LlmClient.Completion completion = client.complete(working, definitions, diagnostics);
             inputTokens += completion.inputTokens();
             outputTokens += completion.outputTokens();
             diagnostics.add("input-tokens", inputTokens);
@@ -115,6 +129,12 @@ final class Conversation {
             toolErrorCount += (int) results.stream().filter(ToolCalls.ToolResult::error).count();
             diagnostics.add("tool-calls", toolCallCount);
             diagnostics.add("tool-errors", toolErrorCount);
+            if (tools.searchEnabled()) {
+                toolSearchCount += (int) calls.stream()
+                        .filter(call -> ToolSearch.NAME.equals(call.name()))
+                        .count();
+                diagnostics.add("tool-searches", toolSearchCount);
+            }
             for (ToolCalls.ToolResult result : results) {
                 working.add(JSON.createObjectNode()
                         .put("role", "tool")
