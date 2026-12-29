@@ -8,4 +8,12 @@ import java.util.List;
 interface MavenCommand {
 
     MavenResult run(List<String> arguments, Path directory);
+
+    /** Outcome of one Maven run: a short failure message, and the dependency warnings Maven printed. */
+    record MavenResult(String error, List<String> warnings) {
+
+        boolean failed() {
+            return error != null;
+        }
+    }
 }

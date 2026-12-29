@@ -7,10 +7,22 @@ Status: just started.
 ## Modules
 
 - `common`: code that at least two modules need, one package per topic. Its `diagnostics` package keeps one diagnostic context per unit of work, records downstream calls and logs one structured line at the end.
-- `workspace-server`: an MCP server over stdio. Its `list_services` tool lists the Maven projects under a folder, and its `list_dependencies` tool lists one service's direct and transitive dependencies by running Maven.
+- `workspace-server`: an MCP server over stdio. It lists the Maven projects under a folder, reads their dependencies, exposes them as resources, and offers a prompt that starts an upgrade plan.
 - `raw-client`: an MCP 2026-07-28 client written by hand, with no SDK, used as a smoke test and to show the real messages. It runs `server/discover`, `tools/list` and an optional `--call`, and can trace every message.
 
 Warning: Maven can load extensions from a project (`.mvn/`, build extensions), so point the server only at folders you trust.
+
+## What the workspace server offers
+
+| Kind | Name | What it does |
+| --- | --- | --- |
+| Tool | `list_services` | Lists the Maven services under the workspace folder. |
+| Tool | `list_dependencies` | Lists one service's direct and transitive dependencies by running Maven. |
+| Resource | `repo://services` | The services list as JSON, the same content as `list_services`. |
+| Resource template | `repo://{service}/pom.xml` | The raw `pom.xml` of one service, as XML. |
+| Resource template | `repo://{service}/dependencies` | The dependency list of one service as JSON, the same content as `list_dependencies`. |
+| Prompt | `plan_upgrades` | Starts an upgrade plan for one service, with the required `service` argument. |
+| Completion | `service` argument of `plan_upgrades` and both templates | Completes service names or paths as the user types, ignoring case. |
 
 ## Build
 
@@ -37,23 +49,33 @@ Trimmed output (server log lines are omitted; `...` marks where long lines are s
 
 ```text
 sent: {"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",...}}}
-received: {"jsonrpc":"2.0","id":1,"result":{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{"listChanged":false}},"instructions":"Call `list_services` first to find the Maven services in the workspace folder.",...}}
+received: {"jsonrpc":"2.0","id":1,"result":{"supportedVersions":["2026-07-28"],"capabilities":{"completions":{},"prompts":{"listChanged":false},"resources":{"subscribe":false,"listChanged":false},"tools":{"listChanged":false}},"instructions":"Call `list_services` first to find the Maven services in the workspace folder, then `list_dependencies` to list the dependencies of one of them.",...}}
 server/discover
   server: jarhound-workspace-server 0.1.0-SNAPSHOT
   supportedVersions: 2026-07-28
   capabilities:
     {
+      "completions" : { },
+      "prompts" : {
+        "listChanged" : false
+      },
+      "resources" : {
+        "subscribe" : false,
+        "listChanged" : false
+      },
       "tools" : {
         "listChanged" : false
       }
     }
-  instructions: Call `list_services` first to find the Maven services in the workspace folder.
+  instructions: Call `list_services` first to find the Maven services in the workspace folder, then `list_dependencies` to list the dependencies of one of them.
 
 sent: {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",...}}}
-received: {"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"list_services",...}],"ttlMs":300000,"cacheScope":"private","resultType":"complete",...}}
-tools/list (1 tool)
+received: {"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"list_services",...},{"name":"list_dependencies",...}],"ttlMs":300000,"cacheScope":"private","resultType":"complete",...}}
+tools/list (2 tools)
   list_services
     List the Maven projects (services) under the workspace folder. ...
+  list_dependencies
+    List the resolved Maven dependencies of one service: ...
 
 sent: {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",...},"name":"list_services","arguments":{}}}
 received: {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"{\"services\":[{\"name\":\"inventory-service\",...}]}"}],"structuredContent":{"services":[{"name":"inventory-service",...}],"problems":[]},"resultType":"complete",...}}
