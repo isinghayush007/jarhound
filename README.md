@@ -419,7 +419,7 @@ them. The advisory server gets `JARHOUND_ADVISORY_OSV_URL` and
 
 `--github` connects GitHub's MCP server for every question (it needs Docker and
 `GITHUB_PERSONAL_ACCESS_TOKEN`) and adds five questions about merged pull requests of this
-repository, whose answers can't change. With it, the host has 57 tools, so tool search can be
+repository, whose answers can't change. With it, the host has more than 50 tools, so tool search can be
 compared with sending every definition: add `--set JARHOUND_TOOLSEARCH=off` to a second run.
 Without `--github` these five questions are left out.
 
