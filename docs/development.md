@@ -66,7 +66,7 @@ JARHOUND_LLM_MODEL=llama3.2 \
 java -jar host/target/host.jar
 ```
 
-The configuration lives in `host/src/main/resources/application.yaml` under `jarhound.llm` (`base-url`, `api-key`, `model`, `timeout` in milliseconds). Environment variables such as `JARHOUND_LLM_BASE_URL` or system properties override it. The rest of the configuration is under `jarhound`: `servers` (each with either `command` or `url`, `read-only-tools`, `approval-tools`, `tool-timeouts`, an optional `env` list and `always-loaded`), `tool-timeout`, `max-rounds` (20 by default, enough to check about ten packages one by one), `max-tokens-per-question`, `run-code` (`auto`, `on` or `off`), `tool-search` (`auto`, `on` or `off`) and `context-budget` (128000 by default). A `read-only-tools` or `approval-tools` entry is an exact tool name or a pattern where `*` stands for any characters, such as `get_*` or `*_read`; an entry starting with `!` excludes a tool that another entry matched. A tool in `approval-tools` always asks first, even when a `read-only-tools` pattern also matches it. `tool-timeout` is the time one round of a tool call may take, in milliseconds; `tool-timeouts` sets it for one tool, such as `check_build: 660000`. The time the user takes to answer does not count against it. Server names must match `[a-z0-9-]{1,20}`. The `github` profile is a second YAML document in the same file, so it only adds the GitHub server when the profile is active. If the default model is overloaded, pick another one, for example:
+The configuration lives in `host/src/main/resources/application.yaml` under `jarhound.llm` (`base-url`, `api-key`, `model`, `timeout` in milliseconds). Environment variables such as `JARHOUND_LLM_BASE_URL` or system properties override it. The rest of the configuration is under `jarhound`: `servers` (each with either `command` or `url`, `read-only-tools`, `approval-tools`, `tool-timeouts`, an optional `env` list and `always-loaded`), `tool-timeout`, `max-rounds` (20 by default, enough to check about ten packages one by one), `max-tokens-per-question`, `run-code` (`auto`, `on` or `off`), `tool-search` (`auto`, `on` or `off`), `context-budget` (128000 by default), and the switches `cache` and `notices` (both `true` by default; see [Caching and change notices](#caching-and-change-notices)). A `read-only-tools` or `approval-tools` entry is an exact tool name or a pattern where `*` stands for any characters, such as `get_*` or `*_read`; an entry starting with `!` excludes a tool that another entry matched. A tool in `approval-tools` always asks first, even when a `read-only-tools` pattern also matches it. `tool-timeout` is the time one round of a tool call may take, in milliseconds; `tool-timeouts` sets it for one tool, such as `check_build: 660000`. The time the user takes to answer does not count against it. Server names must match `[a-z0-9-]{1,20}`. The `github` profile is a second YAML document in the same file, so it only adds the GitHub server when the profile is active. If the default model is overloaded, pick another one, for example:
 
 ```sh
 JARHOUND_LLM_MODEL=gemini-3.5-flash-lite java -jar host/target/host.jar "What does orders-service depend on?"
@@ -126,7 +126,48 @@ most 10 resources. `/exit` leaves the session like `exit`.
 
 With many tools their definitions are sent in every LLM request and use a lot of tokens. With `tool-search: auto` (the default), JarHound compares the size of all tool definitions (their characters divided by 4) with 5% of `context-budget` (128000 by default) and turns search on when the definitions are larger. With search on, the LLM gets the tools of servers marked `always-loaded: true` (the workspace and advisory tools), the host's own `search_tools` tool, and none from a server marked `always-loaded: false`.
 
-`search_tools(query)` is an in-memory Lucene index over each tool's name, description, and parameter names and descriptions, with the name counting most. It returns the five best matches with their name, server and one line of description, and JarHound adds their full definitions to the next LLM request and keeps them for the rest of the conversation, after the tools that are always there. Calling an allowed tool that is not loaded yet also loads it. When nothing matches, the tool says so and names the connected servers and what they are about. A failed question is rolled back, but tools already loaded stay. `tool-search: on` uses search always, and `off` sends every read-only tool in every request. Tool definitions are read when a server connects; tool-list change notices are not subscribed yet, so a server that adds tools later is not indexed until the host restarts.
+`search_tools(query)` is an in-memory Lucene index over each tool's name, description, and parameter names and descriptions, with the name counting most. It returns the five best matches with their name, server and one line of description, and JarHound adds their full definitions to the next LLM request and keeps them for the rest of the conversation, after the tools that are always there. Calling an allowed tool that is not loaded yet also loads it. When nothing matches, the tool says so and names the connected servers and what they are about. A failed question is rolled back, but tools already loaded stay. `tool-search: on` uses search always, and `off` sends every read-only tool in every request. Tool definitions are read when a server connects and read again when its `tools/list_changed` notice arrives, so a server that adds or removes tools is followed without restarting; a new always-loaded tool joins the next LLM request at the end of the always-loaded tools, keeping the prefix already sent to the provider stable for its prompt cache. The 5% rule under `tool-search: auto` is decided once when the host starts and is not worked out again in the middle of a conversation.
+
+## Caching and change notices
+
+The host keeps results from `prompts/list`, `resources/list`, `resources/templates/list` and `resources/read` in memory.
+
+### What is kept
+
+- The key is the server, the method and its parameters (the cursor or URI).
+- A result is kept only when the server gives it a positive `ttlMs`, for that long: the workspace server gives 600000 ms for a `pom.xml` and a dependency list, and 300000 ms for lists; the advisory server gives its own list and resource TTLs.
+- Results with no `ttlMs` or `0`, errors, `tools/call`, `prompts/get` and any result that went through an elicitation or another input round are never kept.
+- The cache holds at most 200 entries and drops the least recently used first. Two reads of the same thing at the same time make one server call.
+- `tools/list` and `server/discover` are cached by the MCP SDK itself; after a `tools/list_changed` notice the host lists the tools again with `skipCache()`.
+- All results belong to the one user of the process and are never written to disk, so a server's `cacheScope: private` needs no separate handling.
+
+### What clears it
+
+| Event | What is cleared |
+| --- | --- |
+| `resources/updated` | The cached read of that URI. |
+| `resources/list_changed` | The resource lists and resource templates of that server and its cached resource reads; its attachments are marked stale, like a tool with side effects. |
+| `prompts/list_changed` | The prompt list of that server. |
+| `tools/list_changed` | The host reads the tool list again and updates the offered tools and the search index; a removed tool is no longer offered or found, and a call to it gets the normal unknown-tool answer. |
+| A tool from `approval-tools` has run (or any tool that is not read-only by our configuration) | All cached resources of that server are dropped at once, without waiting for a notice. A server's own `readOnlyHint` annotation changes nothing. |
+| A stream opens again after a break | Everything cached from that server is dropped, because notices may have been lost in between, and the host reads `tools/list` again. While a stream is broken, nothing from that server is kept longer than 30000 ms, whatever its `ttlMs` says. |
+| A notice arrives while a read is in flight | That one answer still goes through, but it is not kept. |
+
+### Listen streams
+
+The host opens one `subscriptions/listen` stream per server after `server/discover`, asking only for the kinds of list change the server's capabilities promise; a server that promises none gets no stream. Attaching a resource subscribes to it first and reads it second.
+
+The stream filter cannot be changed, so a new URI opens a new stream, waits up to 2000 ms for the server to acknowledge it, and then closes the old one; the old stream stays alive and its notices count until it is closed. The host keeps at most 50 URIs and forgets the oldest. Only what the server leaves out of the acknowledgement is rejected and lives by `ttlMs` alone; a subscription that times out stays wanted for the next open.
+
+A stream that breaks is reopened after 1, 2, 4 and so on seconds, up to 60 seconds, with some randomness. Streams run on their own threads and stop when the host ends.
+
+### Following changes in the conversation
+
+When a resource that was attached earlier is read again, its new text goes into the next question with a sentence saying that it replaces the earlier content only when the text actually differs; the host remembers a hash of each attachment. A vanished resource is reported once in the attachment and forgotten; another refresh error prints one status line per server and is tried again on the next question. A question that fails does not keep its attachments.
+
+Each notice writes one diagnostics line with `phase="notice"`; each stream opening, breaking or ending writes one with `phase="listen"`. Between questions, the user gets one line per server for the notices gathered (several within a second count as one), such as `workspace: orders-service/pom.xml changed` or `workspace: 2 new tools: apply_upgrade, check_build`. The question diagnostics line has `cache-hits`, `cache-misses` and `stale-ms`, the oldest age of a cached result used by that question.
+
+Set `jarhound.cache: false` or `jarhound.notices: false` (or `JARHOUND_CACHE=false`, `JARHOUND_NOTICES=false`) to measure their effect. With both off, every read goes to the server and no listen stream is opened.
 
 ## raw-client
 
