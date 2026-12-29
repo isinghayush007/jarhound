@@ -15,6 +15,7 @@ public record HostConfig(
         long toolTimeout,
         int maxRounds,
         long maxTokensPerQuestion,
+        String runCode,
         String toolSearch,
         int contextBudget) {
 

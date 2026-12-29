@@ -9,6 +9,7 @@ import java.io.PrintStream;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.springframework.boot.Banner;
@@ -85,6 +86,12 @@ public class HostApplication {
             }
         };
         SpringApplication.getShutdownHandlers().add(shutdown);
+        String runCodeSetting = config.runCode() == null ? "auto" : config.runCode().trim().toLowerCase(Locale.ROOT);
+        long probeStarted = System.nanoTime();
+        AtomicBoolean dockerReady = new AtomicBoolean();
+        Thread probe = "auto".equals(runCodeSetting)
+                ? Thread.ofVirtual().start(() -> dockerReady.set(RunCode.dockerAvailable(RunCode.DOCKER_CHECK_MS)))
+                : null;
         try {
             servers.connect(config, terminal, startupDiagnostics);
         } finally {
@@ -93,10 +100,14 @@ public class HostApplication {
         if (servers.isClosed()) {
             return 1;
         }
+        boolean runCodeEnabled = runCodeEnabled(runCodeSetting, probe, probeStarted, dockerReady);
         String apiKey = config.llm().apiKey();
 
         try {
             ToolCalls tools = new ToolCalls(servers, terminal, toolSearchMode, config.contextBudget());
+            if (runCodeEnabled) {
+                tools.addHostTool(new RunCode(tools, terminal).hostTool());
+            }
             Conversation conversation = new Conversation(
                     client,
                     config.llm().model(),
@@ -163,6 +174,31 @@ public class HostApplication {
                 // The JVM is already shutting down; the handler is running or will run close().
             }
         }
+    }
+
+    // on and off are fixed; auto uses the Docker check started with the servers, waiting at most the check's limit.
+    private static boolean runCodeEnabled(
+            String setting, Thread probe, long probeStarted, AtomicBoolean dockerReady) {
+        if ("on".equals(setting)) {
+            return true;
+        }
+        if ("off".equals(setting)) {
+            return false;
+        }
+        if (probe != null) {
+            long remaining = RunCode.DOCKER_CHECK_MS - (System.nanoTime() - probeStarted) / 1_000_000L;
+            if (remaining > 0) {
+                try {
+                    probe.join(remaining);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            if (probe.isAlive()) {
+                probe.interrupt();
+            }
+        }
+        return dockerReady.get();
     }
 
     // One typed question gets one DiagnosticContext and one diagnostic line, whatever happens.

@@ -38,6 +38,7 @@ class ServerConnectionsTest {
                 10,
                 200000,
                 "auto",
+                "auto",
                 128000);
     }
 
@@ -114,6 +115,7 @@ class ServerConnectionsTest {
                     120_000,
                     10,
                     200000,
+                    "auto",
                     "auto",
                     128000);
             ByteArrayOutputStream out = new ByteArrayOutputStream();

@@ -36,6 +36,12 @@ final class ToolCalls {
     record ToolResult(String id, String content, boolean error) {
     }
 
+    record Outcome(Object value, String directText, String error) {
+        boolean failed() {
+            return error != null;
+        }
+    }
+
     private record Prepared(
             ToolCall call,
             ServerConnections.ExposedTool tool,
@@ -67,7 +73,7 @@ final class ToolCalls {
         }
     }
 
-    private void addHostTool(HostTool hostTool) {
+    void addHostTool(HostTool hostTool) {
         hostTools.put(hostTool.definition().name(), hostTool);
         offered.addHostTool(hostTool);
     }
@@ -86,6 +92,20 @@ final class ToolCalls {
 
     int totalTools() {
         return offered.totalToolCount();
+    }
+
+    List<Signatures.Function> signatureFunctions() {
+        return offered.allTools().stream()
+                .filter(ServerConnections.ExposedTool::alwaysLoaded)
+                .filter(tool -> !tool.approval())
+                .map(tool -> new Signatures.Function(tool.server(), tool.definition()))
+                .toList();
+    }
+
+    List<Signatures.Function> readOnlyFunctions() {
+        return offered.allTools().stream()
+                .map(tool -> new Signatures.Function(tool.server(), tool.definition()))
+                .toList();
     }
 
     /** Reads the tool calls from the LLM's assistant message, keeping their order and raw arguments. */
@@ -199,21 +219,8 @@ final class ToolCalls {
     }
 
     private ToolResult executeServerTool(Prepared item, DiagnosticContext diagnostics) {
-        ToolCall call = item.call();
-        try {
-            CallToolResult result = servers.callTool(
-                    item.tool().server(), item.tool().definition().name(), item.arguments(), diagnostics);
-            if (Boolean.TRUE.equals(result.isError())) {
-                String text = contentText(result);
-                return toolResult(call.id(), text.isEmpty() ? "Error: tool returned an error." : text, true);
-            }
-            return toolResult(call.id(), successText(result), false);
-        } catch (Exception e) {
-            if (e instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
-            return toolResult(call.id(), "Error: " + failureReason(e), true);
-        }
+        Outcome outcome = callServerTool(item.tool(), item.arguments(), diagnostics);
+        return toolResult(item.call().id(), outcome.directText(), outcome.failed());
     }
 
     private ToolResult executeHostTool(Prepared item, DiagnosticContext diagnostics) {
@@ -223,6 +230,52 @@ final class ToolCalls {
             return toolResult(call.id(), result.content(), result.error());
         } catch (RuntimeException e) {
             return toolResult(call.id(), "Error: " + failureReason(e), true);
+        }
+    }
+
+    // Known, allowed, schema-checked and recorded tool call shared by direct calls and sandbox programs.
+    Outcome invoke(String qualifiedName, Map<String, Object> arguments, DiagnosticContext diagnostics) {
+        ServerConnections.ExposedTool tool = offered.allowedTool(qualifiedName);
+        if (tool == null) {
+            String message = servers.isNotAllowed(qualifiedName)
+                    ? "tool \"" + qualifiedName + "\" is not allowed."
+                    : "unknown tool \"" + qualifiedName + "\".";
+            return new Outcome(null, "Error: " + message, message);
+        }
+        if (tool.approval()) {
+            String message = tool.server() + "." + tool.definition().name()
+                    + " needs the user's approval; call it directly, not from run_code";
+            return new Outcome(null, "Error: " + message, message);
+        }
+        String validationError = ToolInput.validate(tool.definition(), arguments);
+        if (validationError != null) {
+            return new Outcome(null, "Error: " + validationError, validationError);
+        }
+        return callServerTool(tool, arguments, diagnostics);
+    }
+
+    private Outcome callServerTool(
+            ServerConnections.ExposedTool tool, Map<String, Object> arguments, DiagnosticContext diagnostics) {
+        try {
+            CallToolResult result =
+                    servers.callTool(tool.server(), tool.definition().name(), arguments, diagnostics);
+            if (Boolean.TRUE.equals(result.isError())) {
+                String text = contentText(result);
+                if (text.isEmpty()) {
+                    return new Outcome(null, "Error: tool returned an error.", "tool returned an error.");
+                }
+                return new Outcome(null, text, text);
+            }
+            Object value = result.structuredContent() != null
+                    ? result.structuredContent()
+                    : contentText(result);
+            return new Outcome(value, successText(result), null);
+        } catch (Exception e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            String reason = failureReason(e);
+            return new Outcome(null, "Error: " + reason, reason);
         }
     }
 
@@ -291,6 +344,9 @@ final class ToolCalls {
     }
 
     private void printCall(ToolCall call) {
+        if (RunCode.NAME.equals(call.name())) {
+            return;
+        }
         int separator = call.name().indexOf("__");
         String displayName = separator >= 0
                 ? call.name().substring(0, separator) + ": " + call.name().substring(separator + 2)

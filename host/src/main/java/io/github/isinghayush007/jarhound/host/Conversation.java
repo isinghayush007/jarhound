@@ -80,6 +80,9 @@ final class Conversation {
         diagnostics.add("output-tokens", 0);
         diagnostics.add("tool-calls", 0);
         diagnostics.add("tool-errors", 0);
+        diagnostics.add("code-runs", 0);
+        diagnostics.add("code-errors", 0);
+        diagnostics.add("code-calls", 0);
         diagnostics.add("tools-total", tools.totalTools());
         diagnostics.add("tools-loaded", 0);
         diagnostics.add("tool-definition-chars", 0);

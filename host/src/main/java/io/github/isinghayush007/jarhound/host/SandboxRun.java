@@ -9,6 +9,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import tools.jackson.core.type.TypeReference;
@@ -33,7 +34,7 @@ final class SandboxRun {
     private final long totalLimitMs;
     private final int callLimit;
     private final Object lock = new Object();
-    private final Object writeLock = new Object();
+    private final ReentrantLock writeLock = new ReentrantLock();
     private final ExecutorService handlers =
             Executors.newFixedThreadPool(MAX_HANDLERS, Thread.ofVirtual().factory());
     private SandboxSession.Status status;
@@ -77,22 +78,28 @@ final class SandboxRun {
 
     // Waits for done or a limit while the program runs; returns whether the program sent done.
     boolean awaitEnd() {
-        synchronized (lock) {
-            while (status == null && !eof) {
+        while (true) {
+            synchronized (lock) {
+                if (status != null || eof) {
+                    return status == SandboxSession.Status.FINISHED || status == SandboxSession.Status.FAILED;
+                }
                 String limit = limitReason(System.nanoTime());
                 if (limit != null) {
                     stop(SandboxSession.Status.STOPPED, limit);
-                    break;
-                }
-                try {
-                    lock.wait(50);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    stop(SandboxSession.Status.STOPPED, "interrupted");
-                    break;
+                    return false;
                 }
             }
-            return status == SandboxSession.Status.FINISHED || status == SandboxSession.Status.FAILED;
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                synchronized (lock) {
+                    if (status == null) {
+                        stop(SandboxSession.Status.STOPPED, "interrupted");
+                    }
+                    return status == SandboxSession.Status.FINISHED || status == SandboxSession.Status.FAILED;
+                }
+            }
         }
     }
 
@@ -341,13 +348,16 @@ final class SandboxRun {
 
     private void writeLine(String line) {
         byte[] bytes = (line + "\n").getBytes(StandardCharsets.UTF_8);
-        synchronized (writeLock) {
+        writeLock.lock();
+        try {
             try {
                 stdin.write(bytes);
                 stdin.flush();
             } catch (IOException ignored) {
                 // The process ended; the reader's EOF decides the outcome.
             }
+        } finally {
+            writeLock.unlock();
         }
     }
 

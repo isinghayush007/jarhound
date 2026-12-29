@@ -2,7 +2,7 @@
 
 JarHound is a Java agent that finds and fixes vulnerable Maven dependencies. It is built on MCP.
 
-Status: the workspace server, the advisory server, the raw client and the host work today. The host calls the read-only tools of the workspace server over stdio, of the advisory server over HTTP, and can also connect to GitHub's own MCP server over Docker. It asks the user before running a tool from `approval-tools`.
+Status: the workspace server, the advisory server, the raw client and the host work today. The host calls the read-only tools of the workspace server over stdio and of the advisory server over HTTP, can also connect to GitHub's own MCP server over Docker, and can run Python programs that call those tools inside the sandbox when Docker is available. It asks the user before running a tool from `approval-tools`.
 
 ## Modules
 
@@ -154,6 +154,28 @@ sandbox/run.sh < run-line.json
 
 The host will use the same Docker options, which are written down and explained in `sandbox/run.sh`.
 
+## Run code
+
+When Docker and the `jarhound-sandbox` image are available, the host also offers the LLM a `run_code` tool. The LLM writes a short Python program that calls the MCP tools as Python functions, and the host runs it in the sandbox. This is useful when a question needs many similar calls, filtering or counting, because only what the program prints goes back to the LLM. The direct tool calls stay available next to it.
+
+Switch it with `jarhound.run-code`:
+
+- `auto` (the default): offered when Docker answers and the `jarhound-sandbox` image exists. The host checks this once at the start, at the same time as it connects to the MCP servers, and waits at most 2 seconds.
+- `on`: always offered; if Docker is missing when the program runs, the LLM gets a clear error.
+- `off`: never offered.
+
+`./jarhound --code` rebuilds the `jarhound-sandbox` image before running the host, so an updated runner is picked up; with cached layers it takes about a second and prints nothing unless the build fails. `--code` and `--github` can be given together, in either order, before the question.
+
+What protects the user:
+
+- The program runs in the container described under [Sandbox](#sandbox): no network, no host files, 256 MB of memory, one CPU, a 60 s program limit, 180 s in total and at most 300 tool calls. The host stops the container when a limit is reached.
+- The program sees only the read-only tools configured for each server. The host checks every call again: the tool is known, allowed by `read-only-tools`, and the arguments match its schema, then it goes through the same `tools/call` path and diagnostics as a direct call. A refused or failed call raises `ToolError` in Python. Tools in `approval-tools` are not in `run_code`'s signatures and the host refuses any call to them from a program, so they can only be called directly and the user is always asked.
+- The program is shown on stderr before it runs, because it is code that runs with the user's data. The calls inside are not printed one by one. A finished program gets one line with its call count and time; a failed program gets `run_code failed after N calls:` and the reason in short.
+- The LLM sees what the program printed, and for a failure the reason with the line number. After three failed programs in one question, `run_code` tells the LLM to use direct calls. If the sandbox itself cannot start, the first result tells the LLM to use direct calls and further programs in that question are refused.
+- Diagnostics record `code-runs`, `code-errors` and `code-calls`, never the program or its output. Calls inside the program count as downstream calls of their server.
+
+`run_code`'s description lists only the signatures of the always-loaded tools that do not need approval, such as the workspace and advisory read-only tools, so it stays small and does not change during a conversation. The servers are ready to use as objects, and importing them by name also works. A program can still call every allowed read-only tool, loaded or not, through the same checks; with tool search on, tools found with `search_tools` are called the same way, as `server.tool(...)`, for example `github.get_commit(...)`.
+
 ## Build
 
 ```sh
@@ -190,7 +212,7 @@ JARHOUND_LLM_MODEL=llama3.2 \
 java -jar host/target/host.jar
 ```
 
-The configuration lives in `host/src/main/resources/application.yaml` under `jarhound.llm` (`base-url`, `api-key`, `model`, `timeout` in milliseconds). Environment variables such as `JARHOUND_LLM_BASE_URL` or system properties override it. The rest of the configuration is under `jarhound`: `servers` (each with either `command` or `url`, `read-only-tools`, `approval-tools`, `tool-timeouts`, an optional `env` list and `always-loaded`), `tool-timeout`, `max-rounds` (20 by default, enough to check about ten packages one by one), `max-tokens-per-question`, `tool-search` (`auto`, `on` or `off`) and `context-budget` (128000 by default). A `read-only-tools` or `approval-tools` entry is an exact tool name or a pattern where `*` stands for any characters, such as `get_*` or `*_read`; an entry starting with `!` excludes a tool that another entry matched. A tool in `approval-tools` always asks first, even when a `read-only-tools` pattern also matches it. `tool-timeout` is the time one round of a tool call may take, in milliseconds; `tool-timeouts` sets it for one tool, such as `check_build: 660000`. The time the user takes to answer does not count against it. Server names must match `[a-z0-9-]{1,20}`. The `github` profile is a second YAML document in the same file, so it only adds the GitHub server when the profile is active. If the default model is overloaded, pick another one, for example:
+The configuration lives in `host/src/main/resources/application.yaml` under `jarhound.llm` (`base-url`, `api-key`, `model`, `timeout` in milliseconds). Environment variables such as `JARHOUND_LLM_BASE_URL` or system properties override it. The rest of the configuration is under `jarhound`: `servers` (each with either `command` or `url`, `read-only-tools`, `approval-tools`, `tool-timeouts`, an optional `env` list and `always-loaded`), `tool-timeout`, `max-rounds` (20 by default, enough to check about ten packages one by one), `max-tokens-per-question`, `run-code` (`auto`, `on` or `off`), `tool-search` (`auto`, `on` or `off`) and `context-budget` (128000 by default). A `read-only-tools` or `approval-tools` entry is an exact tool name or a pattern where `*` stands for any characters, such as `get_*` or `*_read`; an entry starting with `!` excludes a tool that another entry matched. A tool in `approval-tools` always asks first, even when a `read-only-tools` pattern also matches it. `tool-timeout` is the time one round of a tool call may take, in milliseconds; `tool-timeouts` sets it for one tool, such as `check_build: 660000`. The time the user takes to answer does not count against it. Server names must match `[a-z0-9-]{1,20}`. The `github` profile is a second YAML document in the same file, so it only adds the GitHub server when the profile is active. If the default model is overloaded, pick another one, for example:
 
 ```sh
 JARHOUND_LLM_MODEL=gemini-3.5-flash-lite java -jar host/target/host.jar "What does orders-service depend on?"
@@ -431,7 +453,8 @@ an LLM, and hold for the recorded OSV.dev and deps.dev answers in `evals/recorde
 A run stopped by a rate limit or an overloaded model is not counted as a wrong answer: it is
 kept apart, retried, and counted in its own column. A crash, timeout or other host error is
 recorded as an error and counts as not solved. A run whose answer has no diagnostics line is
-recorded as an error and left out of the medians.
+recorded as an error and left out of the medians. A run that is not solved also keeps the last
+4,000 characters of the host's stderr in its saved record, so failures can be read afterwards.
 
 ### Run the evaluation
 

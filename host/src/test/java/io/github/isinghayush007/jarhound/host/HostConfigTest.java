@@ -19,6 +19,7 @@ class HostConfigTest {
                 10,
                 200000,
                 "auto",
+                "auto",
                 128000);
     }
 
@@ -112,6 +113,7 @@ class HostConfigTest {
                 1000,
                 10,
                 200000,
+                "auto",
                 "sometimes",
                 128000);
 

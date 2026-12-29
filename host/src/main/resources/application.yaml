@@ -7,6 +7,7 @@ jarhound:
   tool-timeout: 120000
   max-rounds: 20
   max-tokens-per-question: 200000
+  run-code: auto
   tool-search: auto
   context-budget: 128000
   servers:

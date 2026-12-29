@@ -9,7 +9,6 @@ import java.util.function.BiFunction;
 record HostTool(Tool definition, BiFunction<Map<String, Object>, DiagnosticContext, Result> call) {
 
     record Result(String content, boolean error) {
-
         static Result ok(String content) {
             return new Result(content, false);
         }

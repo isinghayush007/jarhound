@@ -13,10 +13,13 @@ WORKSPACE_JAR="$ROOT/workspace-server/target/workspace-server.jar"
 ADVISORY_URL="${JARHOUND_ADVISORY_URL:-http://127.0.0.1:8090/mcp}"
 
 with_github=0
+build_sandbox_image=0
 host_args=()
 for arg in "$@"; do
   if [ "$arg" = "--github" ]; then
     with_github=1
+  elif [ "$arg" = "--code" ]; then
+    build_sandbox_image=1
   else
     host_args+=("$arg")
   fi
@@ -82,6 +85,18 @@ if [ ! -f "$HOST_JAR" ] || [ ! -f "$ADVISORY_JAR" ] || [ ! -f "$WORKSPACE_JAR" ]
   fi
   if ! mvn --batch-mode --no-transfer-progress -q -DskipTests package >&2; then
     echo "Could not build the JarHound jars." >&2
+    exit 1
+  fi
+fi
+
+if [ "$build_sandbox_image" = 1 ]; then
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "Docker is needed to build the sandbox image for --code." >&2
+    exit 1
+  fi
+  if ! output=$(docker build -t jarhound-sandbox sandbox 2>&1); then
+    printf '%s\n' "$output" >&2
+    echo "Could not build the jarhound-sandbox image." >&2
     exit 1
   fi
 fi
@@ -178,8 +193,10 @@ if [ "$with_github" = 1 ]; then
     SPRING_PROFILES_ACTIVE="github${SPRING_PROFILES_ACTIVE:+,$SPRING_PROFILES_ACTIVE}" \
       "$JAVA_BIN" -jar "$HOST_JAR"
   fi
+elif [ "${#host_args[@]}" -gt 0 ]; then
+  "$JAVA_BIN" -jar "$HOST_JAR" "${host_args[@]}"
 else
-  "$JAVA_BIN" -jar "$HOST_JAR" "$@"
+  "$JAVA_BIN" -jar "$HOST_JAR"
 fi
 host_code=$?
 exit "$host_code"

@@ -51,7 +51,7 @@ final class ToolInput {
         }
     }
 
-    private static String validate(Tool tool, Map<String, Object> arguments) {
+    static String validate(Tool tool, Map<String, Object> arguments) {
         Map<String, Object> schema = tool.inputSchema() == null ? Map.of("type", "object") : tool.inputSchema();
         try {
             JsonSchemaValidator.ValidationResponse response = VALIDATOR.validate(schema, arguments);
