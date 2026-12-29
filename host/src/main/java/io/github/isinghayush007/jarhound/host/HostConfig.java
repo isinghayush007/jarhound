@@ -17,7 +17,9 @@ public record HostConfig(
         long maxTokensPerQuestion,
         String runCode,
         String toolSearch,
-        int contextBudget) {
+        int contextBudget,
+        Boolean cache,
+        Boolean notices) {
 
     public record Llm(String baseUrl, String apiKey, String model, long timeout) {
 
@@ -68,5 +70,13 @@ public record HostConfig(
 
     public ToolSearchMode toolSearchMode() {
         return ToolSearchMode.parse(toolSearch);
+    }
+
+    public boolean cacheEnabled() {
+        return cache == null || cache;
+    }
+
+    public boolean noticesEnabled() {
+        return notices == null || notices;
     }
 }

@@ -7,6 +7,7 @@ import io.modelcontextprotocol.modern.JsonRpc;
 import io.modelcontextprotocol.modern.client.transport.McpClientTransport;
 import io.modelcontextprotocol.modern.client.transport.McpTransportRequest;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import reactor.core.publisher.Flux;
@@ -24,6 +25,7 @@ final class RecordingTransport implements McpClientTransport {
         private final DiagnosticContext diagnostics;
         private final String serverName;
         private final AtomicReference<DownstreamCall> last = new AtomicReference<>();
+        private final AtomicInteger rounds = new AtomicInteger();
 
         RoundRecorder(DiagnosticContext diagnostics, String serverName) {
             this.diagnostics = diagnostics;
@@ -34,6 +36,15 @@ final class RecordingTransport implements McpClientTransport {
             DownstreamCall call = diagnostics.downstreamCall(serverName);
             last.set(call);
             return call;
+        }
+
+        /** Records one exchange; more than one means the call went through an input round. */
+        void round() {
+            rounds.incrementAndGet();
+        }
+
+        int rounds() {
+            return rounds.get();
         }
 
         void failLast(Throwable failure) {
@@ -94,6 +105,7 @@ final class RecordingTransport implements McpClientTransport {
             if (!(value instanceof RoundRecorder recorder)) {
                 return delegate.exchange(request);
             }
+            recorder.round();
             DownstreamCall call = recorder.start();
             Flux<JsonRpc.JSONRPCMessage> messages;
             try {

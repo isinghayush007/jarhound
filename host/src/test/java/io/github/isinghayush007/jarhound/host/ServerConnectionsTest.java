@@ -39,7 +39,9 @@ class ServerConnectionsTest {
                 200000,
                 "auto",
                 "auto",
-                128000);
+                128000,
+                null,
+                null);
     }
 
     private static HostConfig.Server server(List<String> command, String url, List<String> readOnlyTools) {
@@ -117,7 +119,9 @@ class ServerConnectionsTest {
                     200000,
                     "auto",
                     "auto",
-                    128000);
+                    128000,
+                    null,
+                    null);
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             ByteArrayOutputStream err = new ByteArrayOutputStream();
             DiagnosticContext diagnostics = new DiagnosticContext();

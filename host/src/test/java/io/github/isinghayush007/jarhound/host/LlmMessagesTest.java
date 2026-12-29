@@ -49,6 +49,23 @@ class LlmMessagesTest {
     }
 
     @Test
+    void aReplacementAttachmentSaysItReplacesTheEarlierContent() {
+        LlmMessages messages = new LlmMessages(() -> "MARKER3");
+        List<JsonNode> built = messages.messages(List.of(messages.userTurn(
+                "What changed?",
+                List.of(new LlmMessages.Attachment(
+                        "workspace", "repo://orders/pom.xml", "<project/>", true)))));
+
+        assertThat(built.get(0).path("content").stringValue())
+                .isEqualTo("What changed?\n\n"
+                        + "The resource \"repo://orders/pom.xml\" changed since it was last attached; "
+                        + "this replaces the earlier content.\n"
+                        + "[jarhound data MARKER3 server=\"workspace\" uri=\"repo://orders/pom.xml\"]\n"
+                        + "<project/>\n"
+                        + "[jarhound end MARKER3]");
+    }
+
+    @Test
     void usesANewMarkerForEachQuestionSoAnOldMarkerCannotEndTheBlock() {
         AtomicInteger counter = new AtomicInteger();
         LlmMessages messages = new LlmMessages(() -> "MARKER_" + counter.incrementAndGet());

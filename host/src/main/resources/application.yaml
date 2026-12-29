@@ -10,6 +10,8 @@ jarhound:
   run-code: auto
   tool-search: auto
   context-budget: 128000
+  cache: true
+  notices: true
   servers:
     workspace:
       command:

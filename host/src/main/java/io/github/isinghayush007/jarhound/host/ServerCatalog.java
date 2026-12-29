@@ -54,72 +54,289 @@ final class ServerCatalog {
 
     private static final int HELP_DESCRIPTION_LIMIT = 100;
 
+    private record AttachmentKey(String server, String uri) {
+    }
+
+    private static final class TrackedAttachment {
+        boolean stale;
+        int hash;
+
+        TrackedAttachment(boolean stale, int hash) {
+            this.stale = stale;
+            this.hash = hash;
+        }
+    }
+
+    private static final class PendingRead {
+        boolean stale;
+        int hash;
+    }
+
+    private record AttachmentState(boolean stale, int hash) {
+    }
+
+    private record StaleAttachment(AttachmentKey key, int hash) {
+    }
+
     private final ServerConnections connections;
-    private List<PromptChoice> prompts;
-    private List<ResourceChoice> resources;
-    private List<TemplateChoice> templates;
+    private final Object attachmentLock = new Object();
+    private final Map<AttachmentKey, TrackedAttachment> attached = new LinkedHashMap<>();
+    private final Map<AttachmentKey, PendingRead> pendingReads = new LinkedHashMap<>();
+    private final Set<String> refreshFailing = new HashSet<>();
 
     ServerCatalog(ServerConnections connections) {
         this.connections = connections;
+        connections.setResourceListener(new ServerConnections.ResourceListener() {
+            @Override
+            public void resourceInvalidated(String server, String uri) {
+                markResourceInvalidated(server, uri);
+            }
+
+            @Override
+            public void serverResourcesDropped(String server) {
+                markServerStale(server);
+            }
+        });
     }
 
     List<PromptChoice> prompts(DiagnosticContext diagnostics) {
-        if (prompts == null) {
-            List<PromptChoice> loaded = new ArrayList<>();
-            for (ServerConnections.ServerInfo server : connections.servers()) {
-                if (server.prompts()) {
-                    loaded.addAll(listAll(server, cursor -> {
-                                ListPromptsResult page = connections.listPrompts(server.name(), cursor, diagnostics);
-                                return new CursorPage<>(
-                                        page.prompts() == null ? List.of() : page.prompts(), page.nextCursor());
-                            }).stream()
-                            .map(prompt -> new PromptChoice(server.name(), prompt))
-                            .toList());
-                }
+        List<PromptChoice> loaded = new ArrayList<>();
+        for (ServerConnections.ServerInfo server : connections.servers()) {
+            if (server.prompts()) {
+                loaded.addAll(listAll(server, cursor -> {
+                            ListPromptsResult page =
+                                    connections.listPrompts(server.name(), cursor, diagnostics).value();
+                            return new CursorPage<>(
+                                    page.prompts() == null ? List.of() : page.prompts(), page.nextCursor());
+                        }).stream()
+                        .map(prompt -> new PromptChoice(server.name(), prompt))
+                        .toList());
             }
-            prompts = List.copyOf(loaded);
         }
-        return prompts;
+        return List.copyOf(loaded);
     }
 
     List<ResourceChoice> resources(DiagnosticContext diagnostics) {
-        if (resources == null) {
-            List<ResourceChoice> loaded = new ArrayList<>();
-            for (ServerConnections.ServerInfo server : connections.servers()) {
-                if (server.resources()) {
-                    loaded.addAll(listAll(server, cursor -> {
-                                ListResourcesResult page = connections.listResources(server.name(), cursor, diagnostics);
-                                return new CursorPage<>(
-                                        page.resources() == null ? List.of() : page.resources(), page.nextCursor());
-                            }).stream()
-                            .map(resource -> new ResourceChoice(server.name(), resource))
-                            .toList());
-                }
+        List<ResourceChoice> loaded = new ArrayList<>();
+        for (ServerConnections.ServerInfo server : connections.servers()) {
+            if (server.resources()) {
+                loaded.addAll(listAll(server, cursor -> {
+                            ListResourcesResult page =
+                                    connections.listResources(server.name(), cursor, diagnostics).value();
+                            return new CursorPage<>(
+                                    page.resources() == null ? List.of() : page.resources(), page.nextCursor());
+                        }).stream()
+                        .map(resource -> new ResourceChoice(server.name(), resource))
+                        .toList());
             }
-            resources = List.copyOf(loaded);
         }
-        return resources;
+        return List.copyOf(loaded);
     }
 
     List<TemplateChoice> templates(DiagnosticContext diagnostics) {
-        if (templates == null) {
-            List<TemplateChoice> loaded = new ArrayList<>();
-            for (ServerConnections.ServerInfo server : connections.servers()) {
-                if (server.resources()) {
-                    loaded.addAll(listAll(server, cursor -> {
-                                ListResourceTemplatesResult page =
-                                        connections.listResourceTemplates(server.name(), cursor, diagnostics);
-                                return new CursorPage<>(
-                                        page.resourceTemplates() == null ? List.of() : page.resourceTemplates(),
-                                        page.nextCursor());
-                            }).stream()
-                            .map(template -> new TemplateChoice(server.name(), template))
-                            .toList());
+        List<TemplateChoice> loaded = new ArrayList<>();
+        for (ServerConnections.ServerInfo server : connections.servers()) {
+            if (server.resources()) {
+                loaded.addAll(listAll(server, cursor -> {
+                            ListResourceTemplatesResult page =
+                                    connections.listResourceTemplates(server.name(), cursor, diagnostics).value();
+                            return new CursorPage<>(
+                                    page.resourceTemplates() == null ? List.of() : page.resourceTemplates(),
+                                    page.nextCursor());
+                        }).stream()
+                        .map(template -> new TemplateChoice(server.name(), template))
+                        .toList());
+            }
+        }
+        return List.copyOf(loaded);
+    }
+
+    /** Starts a question's pending attachment changes; they take effect when the question succeeds. */
+    void beginQuestion() {
+        synchronized (attachmentLock) {
+            pendingReads.clear();
+        }
+    }
+
+    void commitQuestion() {
+        synchronized (attachmentLock) {
+            pendingReads.forEach((key, pending) -> {
+                TrackedAttachment tracked = attached.get(key);
+                if (tracked == null) {
+                    attached.put(key, new TrackedAttachment(pending.stale, pending.hash));
+                } else {
+                    tracked.stale = pending.stale;
+                    tracked.hash = pending.hash;
+                }
+            });
+            pendingReads.clear();
+        }
+    }
+
+    void discardQuestion() {
+        synchronized (attachmentLock) {
+            pendingReads.clear();
+        }
+    }
+
+    private void markResourceInvalidated(String server, String uri) {
+        AttachmentKey key = new AttachmentKey(server, uri);
+        synchronized (attachmentLock) {
+            TrackedAttachment tracked = attached.get(key);
+            if (tracked != null) {
+                tracked.stale = true;
+            }
+            PendingRead pending = pendingReads.get(key);
+            if (pending != null) {
+                pending.stale = true;
+            }
+        }
+    }
+
+    private void markServerStale(String server) {
+        synchronized (attachmentLock) {
+            attached.forEach((key, tracked) -> {
+                if (key.server().equals(server)) {
+                    tracked.stale = true;
+                }
+            });
+            pendingReads.forEach((key, pending) -> {
+                if (key.server().equals(server)) {
+                    pending.stale = true;
+                }
+            });
+        }
+    }
+
+    private void beginAttachmentRead(AttachmentKey key) {
+        synchronized (attachmentLock) {
+            pendingReads.putIfAbsent(key, new PendingRead());
+        }
+    }
+
+    private void endAttachmentRead(AttachmentKey key, boolean invalidated, int hash) {
+        synchronized (attachmentLock) {
+            PendingRead pending = pendingReads.get(key);
+            if (pending != null) {
+                pending.stale = pending.stale || invalidated;
+                pending.hash = hash;
+            }
+        }
+    }
+
+    private AttachmentState attachmentState(AttachmentKey key) {
+        synchronized (attachmentLock) {
+            TrackedAttachment tracked = attached.get(key);
+            return tracked == null ? null : new AttachmentState(tracked.stale, tracked.hash);
+        }
+    }
+
+    private void removeAttachment(AttachmentKey key) {
+        synchronized (attachmentLock) {
+            attached.remove(key);
+            pendingReads.remove(key);
+        }
+    }
+
+    private void removePendingRead(AttachmentKey key) {
+        synchronized (attachmentLock) {
+            pendingReads.remove(key);
+        }
+    }
+
+    private static int contentHash(List<LlmMessages.Attachment> attachments) {
+        int hash = 1;
+        for (LlmMessages.Attachment attachment : attachments) {
+            hash = 31 * hash + attachment.uri().hashCode();
+            hash = 31 * hash + attachment.text().hashCode();
+        }
+        return hash;
+    }
+
+    private static List<LlmMessages.Attachment> markReplaces(List<LlmMessages.Attachment> attachments) {
+        return attachments.stream()
+                .map(attachment -> new LlmMessages.Attachment(
+                        attachment.server(), attachment.uri(), attachment.text(), true))
+                .toList();
+    }
+
+    /**
+     * Reads attached resources that changed since they were last in the conversation, so the
+     * next question carries their new text with a sentence that it replaces the earlier one.
+     * A resource that no longer exists is reported once and forgotten; other read errors print
+     * one status line and stay stale for the next question.
+     */
+    List<LlmMessages.Attachment> refreshStaleAttachments(DiagnosticContext diagnostics) {
+        List<StaleAttachment> stale;
+        synchronized (attachmentLock) {
+            stale = attached.entrySet().stream()
+                    .filter(entry -> entry.getValue().stale && !pendingReads.containsKey(entry.getKey()))
+                    .map(entry -> new StaleAttachment(entry.getKey(), entry.getValue().hash))
+                    .toList();
+        }
+        List<LlmMessages.Attachment> refreshed = new ArrayList<>();
+        for (StaleAttachment item : stale) {
+            AttachmentKey key = item.key();
+            beginAttachmentRead(key);
+            ResultCache.Read<ReadResourceResult> read;
+            try {
+                read = connections.readResourceFresh(key.server(), key.uri(), diagnostics);
+            } catch (RuntimeException e) {
+                if (isNotFound(e)) {
+                    refreshWorked(key.server());
+                    removeAttachment(key);
+                    refreshed.add(new LlmMessages.Attachment(
+                            key.server(),
+                            key.uri(),
+                            "The resource \"" + key.uri() + "\" no longer exists on server \""
+                                    + key.server() + "\".",
+                            true));
+                } else {
+                    removePendingRead(key);
+                    if (refreshFailed(key.server())) {
+                        connections.status("Could not refresh " + key.uri() + " from server " + key.server()
+                                + ": " + readFailureReason(e));
+                    }
+                }
+                continue;
+            }
+            refreshWorked(key.server());
+            List<LlmMessages.Attachment> fresh =
+                    attachmentsFrom(key.server(), read.value().contents(), key.uri(), false);
+            int hash = contentHash(fresh);
+            endAttachmentRead(key, read.invalidated(), hash);
+            if (hash != item.hash()) {
+                refreshed.addAll(markReplaces(fresh));
+            }
+        }
+        return refreshed;
+    }
+
+    private boolean refreshFailed(String server) {
+        synchronized (attachmentLock) {
+            return refreshFailing.add(server);
+        }
+    }
+
+    private void refreshWorked(String server) {
+        synchronized (attachmentLock) {
+            refreshFailing.remove(server);
+        }
+    }
+
+    private static final int RESOURCE_NOT_FOUND = -32002;
+
+    private static boolean isNotFound(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof McpException mcp && mcp.error() != null) {
+                Integer code = mcp.error().code();
+                if (code != null && (code == io.modelcontextprotocol.modern.McpSchema.ErrorCodes.INVALID_PARAMS
+                        || code == RESOURCE_NOT_FOUND)) {
+                    return true;
                 }
             }
-            templates = List.copyOf(loaded);
         }
-        return templates;
+        return false;
     }
 
     private <T> List<T> listAll(
@@ -235,9 +452,18 @@ final class ServerCatalog {
                 diagnostics.add("attachments", attachments);
                 turns.add(new LlmMessages.Turn(role, null, links));
             } else if (content instanceof ResourceLink link) {
-                ReadResourceResult read = readResource(resolved.server(), link.uri(), diagnostics);
+                AttachmentKey key = new AttachmentKey(resolved.server(), link.uri());
+                AttachmentState before = attachmentState(key);
+                beginAttachmentRead(key);
+                ResultCache.Read<ReadResourceResult> read =
+                        readResource(resolved.server(), link.uri(), diagnostics);
                 List<LlmMessages.Attachment> links =
-                        attachmentsFrom(resolved.server(), read.contents(), link.uri());
+                        attachmentsFrom(resolved.server(), read.value().contents(), link.uri(), false);
+                int hash = contentHash(links);
+                if (before != null && before.stale() && before.hash() != hash) {
+                    links = markReplaces(links);
+                }
+                endAttachmentRead(key, read.invalidated(), hash);
                 checkAttachmentCount("a prompt", attachments + links.size());
                 attachments += links.size();
                 diagnostics.add("attachments", attachments);
@@ -253,16 +479,26 @@ final class ServerCatalog {
     List<LlmMessages.Attachment> questionAttachments(
             TypedLine.Question question, DiagnosticContext diagnostics) {
         Map<String, ResolvedResource> unique = new LinkedHashMap<>();
+        ResourceIndex[] lists = new ResourceIndex[1];
         for (TypedLine.ResourceRef reference : question.resources()) {
-            ResolvedResource resolved = resolveResource(reference, diagnostics);
+            ResolvedResource resolved = resolveResource(reference, diagnostics, lists);
             unique.putIfAbsent(resolved.server() + "\u0000" + resolved.uri(), resolved);
         }
         checkAttachmentCount("a question", unique.size());
         List<LlmMessages.Attachment> attachments = new ArrayList<>();
         for (ResolvedResource resolved : unique.values()) {
-            ReadResourceResult read = readResource(resolved.server(), resolved.uri(), diagnostics);
+            AttachmentKey key = new AttachmentKey(resolved.server(), resolved.uri());
+            AttachmentState before = attachmentState(key);
+            beginAttachmentRead(key);
+            ResultCache.Read<ReadResourceResult> read =
+                    readResource(resolved.server(), resolved.uri(), diagnostics);
             List<LlmMessages.Attachment> readAttachments =
-                    attachmentsFrom(resolved.server(), read.contents(), resolved.uri());
+                    attachmentsFrom(resolved.server(), read.value().contents(), resolved.uri(), false);
+            int hash = contentHash(readAttachments);
+            if (before != null && before.stale() && before.hash() != hash) {
+                readAttachments = markReplaces(readAttachments);
+            }
+            endAttachmentRead(key, read.invalidated(), hash);
             checkAttachmentCount("a question", attachments.size() + readAttachments.size());
             attachments.addAll(readAttachments);
             diagnostics.add("attachments", attachments.size());
@@ -278,7 +514,8 @@ final class ServerCatalog {
     }
 
     // Names the resource and server when a read fails so one line says which attachment went wrong.
-    private ReadResourceResult readResource(String server, String uri, DiagnosticContext diagnostics) {
+    private ResultCache.Read<ReadResourceResult> readResource(
+            String server, String uri, DiagnosticContext diagnostics) {
         try {
             return connections.readResource(server, uri, diagnostics);
         } catch (RuntimeException e) {
@@ -294,11 +531,16 @@ final class ServerCatalog {
         if (e instanceof McpException mcp && mcp.getMessage() != null && !mcp.getMessage().isBlank()) {
             return LlmErrors.oneLine(mcp.getMessage());
         }
-        return LlmErrors.oneLine(LlmErrors.redactedRootCause(e, null));
+        return LlmErrors.oneLine(LlmErrors.describeMcpFailure(e));
+    }
+
+    private record ResourceIndex(List<ResourceChoice> resources, List<TemplateChoice> templates) {
     }
 
     // Finds the server through its listed resources and templates unless the @server:uri form gives it.
-    private ResolvedResource resolveResource(TypedLine.ResourceRef reference, DiagnosticContext diagnostics) {
+    // The two lists are fetched at most once per question.
+    private ResolvedResource resolveResource(
+            TypedLine.ResourceRef reference, DiagnosticContext diagnostics, ResourceIndex[] lists) {
         List<ServerConnections.ServerInfo> servers = connections.servers();
         String uri = reference.uri();
         if (reference.server() != null) {
@@ -317,13 +559,16 @@ final class ServerCatalog {
             }
             uri = reference.raw();
         }
+        if (lists[0] == null) {
+            lists[0] = new ResourceIndex(resources(diagnostics), templates(diagnostics));
+        }
         Set<String> matches = new LinkedHashSet<>();
-        for (ResourceChoice choice : resources(diagnostics)) {
+        for (ResourceChoice choice : lists[0].resources()) {
             if (choice.resource().uri().equals(uri)) {
                 matches.add(choice.server());
             }
         }
-        for (TemplateChoice choice : templates(diagnostics)) {
+        for (TemplateChoice choice : lists[0].templates()) {
             if (matchesTemplate(choice.template().uriTemplate(), uri)) {
                 matches.add(choice.server());
             }
@@ -347,22 +592,24 @@ final class ServerCatalog {
     }
 
     private static List<LlmMessages.Attachment> attachmentsFrom(String server, ResourceContents contents) {
-        return attachmentsFrom(server, List.of(contents), contents.uri());
+        return attachmentsFrom(server, List.of(contents), contents.uri(), false);
     }
 
     private static List<LlmMessages.Attachment> attachmentsFrom(
-            String server, List<ResourceContents> contents, String fallbackUri) {
+            String server, List<ResourceContents> contents, String fallbackUri, boolean replacesEarlier) {
         if (contents == null || contents.isEmpty()) {
-            return List.of(new LlmMessages.Attachment(server, fallbackUri == null ? "" : fallbackUri, ""));
+            return List.of(new LlmMessages.Attachment(
+                    server, fallbackUri == null ? "" : fallbackUri, "", replacesEarlier));
         }
         return contents.stream()
-                .map(item -> attachmentFrom(server, item, fallbackUri))
+                .map(item -> attachmentFrom(server, item, fallbackUri, replacesEarlier))
                 .toList();
     }
 
-    private static LlmMessages.Attachment attachmentFrom(String server, ResourceContents item, String fallbackUri) {
+    private static LlmMessages.Attachment attachmentFrom(
+            String server, ResourceContents item, String fallbackUri, boolean replacesEarlier) {
         ResourceContentsText.Value value = ResourceContentsText.of(item, fallbackUri);
-        return new LlmMessages.Attachment(server, value.uri(), value.attachmentBody());
+        return new LlmMessages.Attachment(server, value.uri(), value.attachmentBody(), replacesEarlier);
     }
 
     /** Builds the short /help text listing every server's prompts, resources and templates. */

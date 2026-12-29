@@ -12,7 +12,10 @@ import tools.jackson.databind.node.ObjectNode;
 /** Prepares one typed question and builds the OpenAI-format messages, fencing attachments with a per-question marker. */
 final class LlmMessages {
 
-    record Attachment(String server, String uri, String text) {
+    record Attachment(String server, String uri, String text, boolean replacesEarlier) {
+        Attachment(String server, String uri, String text) {
+            this(server, uri, text, false);
+        }
     }
 
     record Turn(String role, String text, List<Attachment> attachments) {
@@ -40,29 +43,40 @@ final class LlmMessages {
             ServerCatalog catalog,
             DiagnosticContext diagnostics,
             List<String> arguments) {
-        if (input instanceof TypedLine.Question question) {
-            List<Attachment> attachments = catalog.questionAttachments(question, diagnostics);
-            return messages(List.of(userTurn(question.text(), attachments)));
+        catalog.beginQuestion();
+        try {
+            if (input instanceof TypedLine.Question question) {
+                List<Attachment> attachments = new ArrayList<>(catalog.questionAttachments(question, diagnostics));
+                attachments.addAll(catalog.refreshStaleAttachments(diagnostics));
+                return messages(List.of(userTurn(question.text(), attachments)));
+            }
+            TypedLine.PromptCommand command = (TypedLine.PromptCommand) input;
+            ServerCatalog.PromptChoice resolved =
+                    catalog.resolvePrompt(command.server(), command.name(), diagnostics);
+            diagnostics.add("prompt", resolved.server() + ":" + resolved.prompt().name());
+            TypedLine.ArgumentParse parsed =
+                    TypedLine.parseArguments(command.argumentText(), resolved.prompt().arguments());
+            if (!parsed.ok()) {
+                String commandName = "/" + (command.server() == null ? "" : command.server() + ":")
+                        + resolved.prompt().name();
+                String usage = TypedLine.usage(resolved.prompt(), commandName);
+                throw new IllegalStateException(capitalize(parsed.error()) + ". Usage: " + usage);
+            }
+            arguments.addAll(parsed.values().values());
+            List<Turn> turns = new ArrayList<>(catalog.promptTurns(resolved, parsed.values(), diagnostics));
+            if (turns.isEmpty()) {
+                throw new IllegalStateException(
+                        "Prompt \"" + resolved.prompt().name() + "\" returned no messages.");
+            }
+            List<Attachment> refreshed = catalog.refreshStaleAttachments(diagnostics);
+            if (!refreshed.isEmpty()) {
+                turns.add(new Turn("user", null, refreshed));
+            }
+            return messages(turns);
+        } catch (RuntimeException e) {
+            catalog.discardQuestion();
+            throw e;
         }
-        TypedLine.PromptCommand command = (TypedLine.PromptCommand) input;
-        ServerCatalog.PromptChoice resolved =
-                catalog.resolvePrompt(command.server(), command.name(), diagnostics);
-        diagnostics.add("prompt", resolved.server() + ":" + resolved.prompt().name());
-        TypedLine.ArgumentParse parsed =
-                TypedLine.parseArguments(command.argumentText(), resolved.prompt().arguments());
-        if (!parsed.ok()) {
-            String commandName = "/" + (command.server() == null ? "" : command.server() + ":")
-                    + resolved.prompt().name();
-            String usage = TypedLine.usage(resolved.prompt(), commandName);
-            throw new IllegalStateException(capitalize(parsed.error()) + ". Usage: " + usage);
-        }
-        arguments.addAll(parsed.values().values());
-        List<Turn> turns = catalog.promptTurns(resolved, parsed.values(), diagnostics);
-        if (turns.isEmpty()) {
-            throw new IllegalStateException(
-                    "Prompt \"" + resolved.prompt().name() + "\" returned no messages.");
-        }
-        return messages(turns);
     }
 
     Turn userTurn(String text, List<Attachment> attachments) {
@@ -86,6 +100,11 @@ final class LlmMessages {
         for (Attachment attachment : turn.attachments()) {
             if (content.length() > 0) {
                 content.append("\n\n");
+            }
+            if (attachment.replacesEarlier()) {
+                content.append("The resource \"")
+                        .append(attachment.uri())
+                        .append("\" changed since it was last attached; this replaces the earlier content.\n");
             }
             content.append(block(attachment, marker));
         }
