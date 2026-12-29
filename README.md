@@ -11,6 +11,7 @@ Status: the workspace server, the raw client and the host chat work today. The h
 - `advisory-server`: an MCP server over Streamable HTTP at `/mcp`, built with Spring Boot, Spring AI and the modern MCP protocol. It looks up known vulnerabilities for a Maven package version in OSV.dev and deps.dev.
 - `raw-client`: an MCP 2026-07-28 client written by hand, with no SDK, used as a smoke test and to show the real messages. It runs `server/discover`, `tools/list` and an optional `--call`, and can trace every message.
 - `host`: the program you run. It reads config, asks an LLM in the OpenAI chat format, keeps the conversation, and writes one diagnostic line per question to `jarhound.log`.
+- `sandbox`: a Docker container that runs Python code written by the LLM and talks to the host in lines of JSON over stdin and stdout. The LLM calls our MCP tools as Python functions through it.
 
 Warning: Maven can load extensions from a project (`.mvn/`, build extensions), so point the server only at folders you trust.
 
@@ -31,6 +32,39 @@ Warning: Maven can load extensions from a project (`.mvn/`, build extensions), s
 | Kind | Name | What it does |
 | --- | --- | --- |
 | Tool | `query_vulnerabilities` | Checks one Maven package version (`group:artifact` and `version`) against OSV.dev and deps.dev, and returns `vulnerable`, `none_known` or `unknown` with each advisory's id, aliases, severity, short summary and fixed version. |
+
+## Sandbox
+
+The sandbox runs one short Python program written by the LLM and sends only what the program prints back to the LLM. The program is untrusted: the LLM may have read instructions in someone's README. It calls tools by name, for example `workspace.list_dependencies(service="orders-service")`, and the host answers each call.
+
+What the container prevents:
+
+- Network access, DNS lookups and reaching the host machine or cloud metadata.
+- Reading or writing the host's files; the only writable place is a small `/tmp`, which cannot execute files.
+- Writing anywhere but `/tmp` in the container, becoming root, getting new privileges or using Linux capabilities.
+- Using more than 256 MB of memory, one CPU, 64 processes or 16 MB of `/tmp`.
+- Running too long: the host stops the container, and that works even when the program ignores signals.
+
+What it does not prevent:
+
+- A program can write its own JSON lines to file descriptor 1 and fake a `call` or a `done`. The host checks every call and treats the output as untrusted, so this is accepted; the runner still runs to the end.
+- The host must enforce the time limit and limit how many tool calls a program may make.
+- The program and the runner share one process, so the runner is not a security boundary between the program and the protocol.
+
+Build and test the sandbox (needs Docker, and Python 3 for the tests):
+
+```sh
+docker build -t jarhound-sandbox sandbox
+python3 -m unittest discover -s sandbox -p 'test_runner.py' -v
+```
+
+Start it by hand, writing one `run` line to stdin:
+
+```sh
+sandbox/run.sh < run-line.json
+```
+
+The host will use the same Docker options, which are written down and explained in `sandbox/run.sh`.
 
 ## Build
 
