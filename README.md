@@ -7,9 +7,9 @@ Status: the workspace server, the advisory server, the raw client and the host w
 ## Modules
 
 - `common`: code that at least two modules need, one package per topic. Its `diagnostics` package keeps one diagnostic context per unit of work, records downstream calls and logs one structured line at the end.
-- `workspace-server`: an MCP server over stdio. It lists the Maven projects under a folder, reads their dependencies, exposes them as resources, offers a prompt that starts an upgrade plan, and can apply a version upgrade to a service's own `pom.xml` when edits are switched on.
+- `workspace-server`: an MCP server over stdio. It lists the Maven projects under a folder, reads their dependencies, exposes them as resources, offers prompts, tells clients when files change, and can apply a version upgrade to a service's own `pom.xml` when edits are switched on.
 - `advisory-server`: an MCP server over Streamable HTTP at `/mcp`, built with Spring Boot, Spring AI and the modern MCP protocol. It looks up known vulnerabilities and versions for Maven packages in OSV.dev and deps.dev.
-- `raw-client`: an MCP 2026-07-28 client written by hand, with no SDK, used as a smoke test and to show the real messages. It runs `server/discover`, `tools/list` and an optional `--call`, and can trace every message.
+- `raw-client`: an MCP 2026-07-28 client written by hand, with no SDK, used as a smoke test and to show the real messages. It runs `server/discover`, `tools/list` and an optional `--call`, can listen for notices with `--listen`, and can trace every message.
 - `host`: the program you run. It reads config, asks an LLM in the OpenAI chat format, keeps the conversation, calls the MCP servers, and writes one diagnostic line per question to `jarhound.log`.
 - `jarhound`: the script that starts everything. It finds Java 21 or later, builds missing jars, starts the advisory server when nothing answers on its address, and stops it at the end.
 - `sandbox`: a Docker container that runs Python code written by the LLM and talks to the host in lines of JSON over stdin and stdout. The LLM calls our MCP tools as Python functions through it.
@@ -29,7 +29,65 @@ Warning: Maven can load extensions from a project (`.mvn/`, build extensions), s
 | Resource template | `repo://{service}/pom.xml` | The raw `pom.xml` of one service, as XML. |
 | Resource template | `repo://{service}/dependencies` | The dependency list of one service as JSON, the same content as `list_dependencies`. |
 | Prompt | `plan_upgrades` | Starts an upgrade plan for one service, with the required `service` argument. |
+| Prompt files | `prompts/*.md` in the config folder | One prompt per valid file; see [Prompts folder](#prompts-folder). |
 | Completion | `service` argument of `plan_upgrades` and both templates | Completes service names or paths as the user types, ignoring case. |
+
+## Notices
+
+`server/discover` says `resources.subscribe`, `resources.listChanged`, `tools.listChanged` and `prompts.listChanged` are all true. A client opens a `subscriptions/listen` stream with a filter and gets these notices while it listens:
+
+| Notice | Sent when |
+| --- | --- |
+| `resources/updated` with `repo://{service}/pom.xml` | The service's `pom.xml` was saved, by anyone: an editor, `git checkout` or `apply_upgrade`. |
+| `resources/updated` with `repo://{service}/dependencies` | The `pom.xml` of the service, of one of its modules, or of a parent inside the workspace was saved. |
+| `resources/list_changed`, and `resources/updated` with `repo://services` | A Maven project was added, removed or renamed. |
+| `tools/list_changed` | `edits=on` or `off` changed in `workspace.properties`. |
+| `prompts/list_changed` | A file in the prompts folder was added, removed or changed. |
+
+The match in the SDK is by exact text. A service in a subfolder has one URI in the resource list, such as `repo://team%2Forders-app/pom.xml`, and a read also accepts its name, such as `repo://orders-app/pom.xml`. The server sends updates in both forms when the name is not shared by two services. The acknowledgement lists the URIs the server will send notices for; other spellings and unknown services are left out. When a project is added, the client gets `resources/list_changed` and can listen again.
+
+Resources that can change carry hints: `ttlMs` is `600000` for a `pom.xml` and for a dependency list, and `300000` for lists (resources, templates, prompts and tools), with `cacheScope` `private`. A read of `repo://services` also uses `300000`.
+
+The server watches every folder in the workspace with `java.nio.file.WatchService`, except hidden folders, `target` and `node_modules`, plus the config folder with its prompts folder. It does not follow symbolic links. A burst of events is one notice: it waits until 200 ms passed without another event, and at most 1000 ms after the first. Before sending a notice about a `pom.xml` it compares a hash of the content, so saving a file without a change sends nothing. Replacing a file by moving a new one over it, or deleting and creating it, is one change. An overflow of the watcher scans again and sends what differs.
+
+A notice is sent only after the new content can be read: the server updates what it serves before sending the notice, so a read right after a notice never gives the old content.
+
+The watcher runs all the time, also while nobody listens. That is simpler: switching it off would need a catch-up scan when the first client subscribes, and the server still needs a starting hash to tell a real change from the state at subscription. On macOS the JDK's `WatchService` polls every 2 seconds. The public API has no way to make that shorter (the sensitivity modifier is ignored by the polling implementation), so a notice can arrive up to about two seconds after a file changes, plus the 200 ms burst wait. Every watched folder is checked every 2 seconds, so a workspace with many folders costs more while idle.
+
+Each notice, or each burst of the same notice, writes one diagnostics line with `phase="notice"`, `method`, `uris` (the number of resource URIs told) and `delay-ms` (from the first file event to the notice; on macOS up to about 2 seconds of polling come before the event and are not included in `delay-ms`). Notice lines are written for every change while at least one listen stream is open; the SDK drops broadcasts that no stream asked for. A listen stream writes one `stream-start` line and one `stream-end` line with its signal and duration. No file content is logged.
+
+### Prompts folder
+
+With a config folder, the workspace server also loads prompts from `prompts/*.md` inside it. Each `*.md` file is one prompt:
+
+- the name comes from the file name and uses only `a-z`, `0-9`, `_` and `-`;
+- the first line is `# title or description`;
+- the rest is the user message; each `{{name}}` in it makes a required argument `name`.
+
+A bad file is left out with one line in the log. `plan_upgrades` stays built in and cannot be replaced. `config/workspace/prompts/audit_dependencies.md` is an example that takes a `service` argument.
+
+### Try the notices in two terminals
+
+Build the jars first, then start a listener on the sample workspace in the first terminal:
+
+```sh
+java -jar raw-client/target/raw-client.jar --listen repo://orders-service/pom.xml -- \
+  java -jar workspace-server/target/workspace-server.jar samples config/workspace
+```
+
+It prints `notifications/subscriptions/acknowledged` and then each notice as it arrives. In the second terminal, save a change to `samples/orders-service/pom.xml`, for example with an editor. The first terminal prints:
+
+```text
+notification: notifications/resources/updated
+  {
+    "uri" : "repo://orders-service/pom.xml",
+    "_meta" : {
+      "io.modelcontextprotocol/subscriptionId" : 1
+    }
+  }
+```
+
+Press Ctrl-C to stop listening.
 
 ## Switch edits on
 
@@ -182,11 +240,11 @@ See the real messages with `--trace`:
 java -jar raw-client/target/raw-client.jar --trace --call list_services -- java -jar workspace-server/target/workspace-server.jar samples
 ```
 
-Trimmed output (server log lines are omitted; `...` marks where long lines are shortened; captured before the three newer samples were added):
+Trimmed output (server log lines are omitted; `...` marks where long lines are shortened; captured before the three newer samples were added; the capability flags are shown as they are now, after the server learned to send notices):
 
 ```text
 sent: {"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",...}}}
-received: {"jsonrpc":"2.0","id":1,"result":{"supportedVersions":["2026-07-28"],"capabilities":{"completions":{},"prompts":{"listChanged":false},"resources":{"subscribe":false,"listChanged":false},"tools":{"listChanged":false}},"instructions":"Call `list_services` first to find the Maven services in the workspace folder, then `list_dependencies` to list the dependencies of one of them.",...}}
+received: {"jsonrpc":"2.0","id":1,"result":{"supportedVersions":["2026-07-28"],"capabilities":{"completions":{},"prompts":{"listChanged":true},"resources":{"subscribe":true,"listChanged":true},"tools":{"listChanged":true}},"instructions":"Call `list_services` first to find the Maven services in the workspace folder, then `list_dependencies` to list the dependencies of one of them.",...}}
 server/discover
   server: jarhound-workspace-server 0.1.0-SNAPSHOT
   supportedVersions: 2026-07-28
@@ -194,14 +252,14 @@ server/discover
     {
       "completions" : { },
       "prompts" : {
-        "listChanged" : false
+        "listChanged" : true
       },
       "resources" : {
-        "subscribe" : false,
-        "listChanged" : false
+        "subscribe" : true,
+        "listChanged" : true
       },
       "tools" : {
-        "listChanged" : false
+        "listChanged" : true
       }
     }
   instructions: Call `list_services` first to find the Maven services in the workspace folder, then `list_dependencies` to list the dependencies of one of them.
@@ -389,7 +447,7 @@ _No results recorded yet._
 ## raw-client
 
 ```sh
-java -jar raw-client/target/raw-client.jar [--trace] [--call <tool> [json arguments]] -- <server command...>
+java -jar raw-client/target/raw-client.jar [--trace] [--listen [uri ...]] [--call <tool> [json arguments]] -- <server command...>
 ```
 
-`--trace` prints every raw message on stderr, marked as sent or received. The exit code is non-zero on a protocol error, a tool error or a server that dies.
+`--trace` prints every raw message on stderr, marked as sent or received. `--listen` sends `subscriptions/listen` for all three list changes and the URIs given, prints the acknowledgement and each notice as it arrives, and keeps running until Ctrl-C. The exit code is non-zero on a protocol error, a tool error or a server that dies.
