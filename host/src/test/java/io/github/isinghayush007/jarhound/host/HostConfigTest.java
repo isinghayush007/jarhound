@@ -66,6 +66,9 @@ class HostConfigTest {
         assertThat(config.servers().get("workspace").alwaysLoaded()).isTrue();
         assertThat(config.servers().get("advisory").alwaysLoaded()).isTrue();
         assertThat(config.servers().get("workspace").env()).isNull();
+        assertThat(config.servers().get("workspace").approvalTools())
+                .containsExactly("apply_upgrade", "check_build");
+        assertThat(config.servers().get("workspace").toolTimeouts()).containsEntry("check_build", 660000L);
     }
 
     @Test
@@ -98,6 +101,7 @@ class HostConfigTest {
         assertThat(github.env()).containsExactly("GITHUB_PERSONAL_ACCESS_TOKEN");
         assertThat(github.readOnlyTools())
                 .containsExactlyElementsOf(ServerConnectionsTest.GITHUB_READ_ONLY_PATTERNS);
+        assertThat(github.approvalTools()).containsExactly("issue_write", "add_issue_comment");
         assertThat(github.alwaysLoaded()).isFalse();
     }
 

@@ -113,7 +113,12 @@ public class HostApplication {
                     config.llm().model(),
                     tools,
                     Conversation.systemPrompt(
-                            servers.instructions(), servers.serverCount(), tools.searchPrompt()),
+                            servers.instructions(),
+                            servers.serverCount(),
+                            tools.searchPrompt(),
+                            servers.tools().stream()
+                                    .map(ServerConnections.ExposedTool::qualifiedName)
+                                    .toList()),
                     config.maxRounds(),
                     config.maxTokensPerQuestion());
             ServerCatalog catalog = new ServerCatalog(servers);
@@ -210,6 +215,9 @@ public class HostApplication {
         boolean hideProviderText = hidesProviderText(input);
         try {
             diagnostics.add("attachments", 0);
+            diagnostics.add("approvals", 0);
+            diagnostics.add("approvals-denied", 0);
+            diagnostics.add("elicitations", 0);
             String answer =
                     conversation.ask(messages.prepare(input, catalog, diagnostics, arguments), diagnostics);
             terminal.answer(answer);

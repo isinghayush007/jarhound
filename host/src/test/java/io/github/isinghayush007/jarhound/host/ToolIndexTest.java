@@ -159,7 +159,7 @@ class ToolIndexTest {
             Tool definition = Tool.builder(name, schema)
                     .description(node.path("description").stringValue())
                     .build();
-            tools.add(new ServerConnections.ExposedTool("github__" + name, "github", definition, false));
+            tools.add(new ServerConnections.ExposedTool("github__" + name, "github", definition, false, false));
         });
         assertThat(tools).hasSize(52);
         return tools;
@@ -168,7 +168,7 @@ class ToolIndexTest {
     static ServerConnections.ExposedTool tool(String server, String name, String description) {
         Map<String, Object> schema = Map.of("type", "object", "properties", Map.of());
         Tool definition = Tool.builder(name, schema).description(description).build();
-        return new ServerConnections.ExposedTool(server + "__" + name, server, definition, true);
+        return new ServerConnections.ExposedTool(server + "__" + name, server, definition, false, true);
     }
 
     static String resource(String path) {

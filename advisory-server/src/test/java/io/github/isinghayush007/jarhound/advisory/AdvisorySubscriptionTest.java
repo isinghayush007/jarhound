@@ -67,6 +67,8 @@ class AdvisorySubscriptionTest {
     private static final Path RECORDED_FILE = createRecordedFile();
 
     static {
+        // The server's threads log while a test reads the list.
+        LOGS.list = new CopyOnWriteArrayList<>();
         LOGS.start();
     }
 
