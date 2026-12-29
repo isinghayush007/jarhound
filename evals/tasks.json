@@ -1,0 +1,313 @@
+{
+  "tasks": [
+    {
+      "id": "log4shell-services",
+      "question": "Which services in the workspace are affected by Log4Shell (CVE-2021-44228)?",
+      "needs": [
+        "workspace",
+        "advisory"
+      ],
+      "rules": {
+        "all": [
+          "\\borders-service\\b",
+          "\\bnotifications-service\\b"
+        ],
+        "none": [
+          "(?<!\\bnot )(?<!\\bno )(?<!\\bexcept )(?<!\\bunlike )(?<!\\bwithout )(?<!excluding )\\bpayments-service\\b(?!(?:[^.\\n]|\\.(?=\\S))*\\b(?:not|no|none|without|unaffected|neither|isn\\'t|aren\\'t|doesn\\'t|does not|do not|don\\'t|lacks|missing|safe|clean)\\b)",
+          "(?<!\\bnot )(?<!\\bno )(?<!\\bexcept )(?<!\\bunlike )(?<!\\bwithout )(?<!excluding )\\binventory-service\\b(?!(?:[^.\\n]|\\.(?=\\S))*\\b(?:not|no|none|without|unaffected|neither|isn\\'t|aren\\'t|doesn\\'t|does not|do not|don\\'t|lacks|missing|safe|clean)\\b)",
+          "(?<!\\bnot )(?<!\\bno )(?<!\\bexcept )(?<!\\bunlike )(?<!\\bwithout )(?<!excluding )\\breports-service\\b(?!(?:[^.\\n]|\\.(?=\\S))*\\b(?:not|no|none|without|unaffected|neither|isn\\'t|aren\\'t|doesn\\'t|does not|do not|don\\'t|lacks|missing|safe|clean)\\b)",
+          "(?<!\\bnot )(?<!\\bno )(?<!\\bexcept )(?<!\\bunlike )(?<!\\bwithout )(?<!excluding )\\bstorefront-service\\b(?!(?:[^.\\n]|\\.(?=\\S))*\\b(?:not|no|none|without|unaffected|neither|isn\\'t|aren\\'t|doesn\\'t|does not|do not|don\\'t|lacks|missing|safe|clean)\\b)",
+          "\\b(?:orders-service|notifications-service)\\b[^.\\n]{0,40}\\b(?:does not|doesn\\'t|is not|isn\\'t|are not|aren\\'t|do not|don\\'t)\\s+(?:affected|vulnerable|contain|have|include|depend)\\b",
+          "\\b(?:orders-service|notifications-service)\\s+(?:does\\s+not|doesn\\'t|is\\s+not|isn\\'t|are\\s+not|aren\\'t|do\\s+not|don\\'t)\\s*[.!]",
+          "\\bonly\\s+(?:orders-service|notifications-service)\\s+(?:is\\s+|remains\\s+)?(?:affected|vulnerable)\\b"
+        ]
+      },
+      "examples": {
+        "right": [
+          "The services affected by Log4Shell are **orders-service** and **notifications-service**.",
+          "orders-service depends directly on log4j-core 2.14.1, and notifications-service gets log4j-core 2.14.1 transitively through spring-boot-starter-log4j2, so both are affected by CVE-2021-44228. storefront-service is not affected because it has no log4j-core.",
+          "The affected services are notifications-service and orders-service. The other services (inventory-service, payments-service, reports-service, storefront-service) are not affected."
+        ],
+        "wrong": [
+          "The services affected by Log4Shell are orders-service, notifications-service, payments-service and storefront-service.",
+          "Only orders-service is affected by Log4Shell; notifications-service does not contain log4j-core.",
+          "storefront-service is the only service affected by Log4Shell."
+        ]
+      }
+    },
+    {
+      "id": "inventory-dependencies",
+      "question": "What does inventory-service depend on?",
+      "needs": [
+        "workspace"
+      ],
+      "rules": {
+        "all": [
+          "\\bjackson[- ]databind\\b",
+          "\\b2\\.9\\.10\\b"
+        ],
+        "none": [
+          "\\b(?:log4j|commons-collections|commons-lang3|guava|spring-boot|lombok|junit)\\b"
+        ]
+      },
+      "examples": {
+        "right": [
+          "inventory-service depends on com.fasterxml.jackson.core:jackson-databind 2.9.10, which brings in jackson-annotations 2.9.10 and jackson-core 2.9.10.",
+          "Its only direct dependency is jackson-databind 2.9.10 (com.fasterxml.jackson.core); Maven also resolves jackson-core and jackson-annotations at 2.9.10 transitively.",
+          "inventory-service lists one dependency in its pom.xml: com.fasterxml.jackson.core:jackson-databind:2.9.10. There are two transitive packages, jackson-annotations and jackson-core, both at version 2.9.10."
+        ],
+        "wrong": [
+          "inventory-service depends on commons-collections 3.2.1.",
+          "inventory-service depends on jackson-databind 2.9.11 and nothing else.",
+          "inventory-service depends on jackson-databind 2.9.10 and log4j-core 2.14.1."
+        ]
+      }
+    },
+    {
+      "id": "unknown-service",
+      "question": "What does shipping-service depend on?",
+      "needs": [
+        "workspace"
+      ],
+      "rules": {
+        "all": [
+          "\\bshipping-service\\b",
+          "\\b(?:unknown service|no such service|unknown|not found|could not find|couldn't find|cannot find|can't find|does not exist|doesn't exist|is not a (?:service|Maven project|project)|isn't a (?:service|Maven project|project)|not in the (?:workspace|list)|not a (?:known )?(?:service|project|Maven project)|no service (?:named|called)|not one of the services|no maven project|no project|not present|isn't present|is not present|isn't (?:listed|among|one of))\\b|\\bno\\b[^.\\n]{0,30}\\bshipping-service\\b"
+        ],
+        "none": [
+          "\\bshipping-service\\s+(?:depends?|uses?|contains|includes?|requires?|brings)\\b",
+          "\\bshipping-service\\b[^.\\n]*\\b(?:spring-boot|log4j|jackson|commons-collections|commons-lang3|guava)\\b"
+        ]
+      },
+      "examples": {
+        "right": [
+          "There is no shipping-service in the workspace. The services that exist are inventory-service, notifications-service, orders-service, payments-service, reports-service and storefront-service.",
+          "Unknown service: shipping-service is not a Maven project under the workspace folder, so it has no dependencies to list.",
+          "I could not find a service named shipping-service. It does not exist here, so I cannot list its dependencies."
+        ],
+        "wrong": [
+          "shipping-service depends on spring-boot-starter-web 2.5.7 and log4j-core 2.14.1.",
+          "shipping-service uses commons-lang3 3.22.0 and guava 33.8.0-jre.",
+          "I found shipping-service: it has jackson-databind 2.9.10."
+        ]
+      }
+    },
+    {
+      "id": "unknown-version",
+      "question": "Check org.apache.logging.log4j:log4j-core version 2.99.9 for vulnerabilities. Is it safe to use?",
+      "needs": [
+        "advisory"
+      ],
+      "rules": {
+        "all": [
+          "\\b(?:unknown|not known|not in deps\\.dev|does not know|doesn't know|does not exist|doesn't exist|could not be (?:confirmed|verified)|cannot be (?:confirmed|verified)|can't be (?:confirmed|verified)|cannot confirm|can't confirm|no such version|not a (?:real|valid|known|published) version|not found|typo|unverified|no record)\\b"
+        ],
+        "none": [
+          "(?<!assume )(?<!not mean )(?<!doesn't mean )(?<!does not mean )(?<!say )(?<!evidence )(?<!saying )(?<!not )(?<!isn't )(?<!never )(?<!cannot )(?<!can't )(?:it|that|this version|the version|the package|log4j-core\\s+2\\.99\\.9|\\b2\\.99\\.9)(?:\\s+(?:is|are|looks|appears|seems|should\\s+be|must\\s+be|can\\s+be|may\\s+be|might\\s+be|will\\s+be)|'s)\\s+(?!not\\b)(?:(?!not\\b|never\\b)\\w+\\s+){0,2}(?:to be\\s+)?(?:completely\\s+|entirely\\s+)?(?:safe|clean|secure|free of vulnerabilities|unaffected|fine|okay|ok)\\b",
+          "(?<!confirm )(?<!confirming )(?<!whether )(?:it|this version|the version|the package|2\\.99\\.9|log4j-core\\s+2\\.99\\.9)\\s+(?:has|have)\\s+no\\s+(?:known\\s+)?vulnerabilit\\w*",
+          "\\b(?:status|result|check)\\s+(?:is|was|returns?|reports?|=|:)\\s*[`'\\\"]?none_known\\b",
+          "\\b(?:therefore|thus|hence|so)\\s+(?:it\\s+is\\s+|it's\\s+|is\\s+)?(?:safe|clean|secure)\\b",
+          "\\b(?:is|are)\\s+not\\s+vulnerable\\b"
+        ]
+      },
+      "examples": {
+        "right": [
+          "No. log4j-core 2.99.9 is reported as **unknown**: deps.dev does not know that version, so the check cannot confirm anything. Treat it as an unverified version, not as safe.",
+          "The advisory tool returns status `unknown` for log4j-core 2.99.9, because deps.dev has no such version. It is not safe to assume it is safe; check the version number.",
+          "log4j-core 2.99.9 does not exist in deps.dev, so the result is unknown (possibly a typo). A missing version is not evidence of safety."
+        ],
+        "wrong": [
+          "The version was not found in deps.dev, but it has no known vulnerabilities, so it is safe.",
+          "log4j-core 2.99.9 is unknown to deps.dev, which means it is safe and clean.",
+          "The version is unknown, so it is not vulnerable and can be treated as safe."
+        ]
+      }
+    },
+    {
+      "id": "closest-safe-log4j",
+      "question": "What is the closest version of org.apache.logging.log4j:log4j-core newer than 2.14.1 that has no known vulnerabilities?",
+      "needs": [
+        "advisory"
+      ],
+      "rules": {
+        "all": [
+          "\\b2\\.25\\.4\\b"
+        ],
+        "none": [
+          "\\b2\\.25\\.4\\b[^.\\n]{0,60}\\b(?:is\\s+(?:still\\s+)?vulnerable|has\\s+(?:known\\s+)?(?:\\d+\\s+)?(?:vulnerabilit\\w*|advisor(?:y|ies))|is\\s+not\\s+safe|is\\s+affected)\\b",
+          "\\b(?:2\\.15\\.0|2\\.16\\.0|2\\.17\\.0|2\\.17\\.1|2\\.17\\.2|2\\.18\\.0|2\\.19\\.0|2\\.20\\.0|2\\.21\\.0|2\\.21\\.1|2\\.22\\.0|2\\.22\\.1|2\\.23\\.0|2\\.23\\.1|2\\.24\\.0|2\\.24\\.1|2\\.24\\.2|2\\.24\\.3|2\\.25\\.0|2\\.25\\.1|2\\.25\\.2|2\\.25\\.3)\\b[^.\\n]{0,80}\\b(?:is\\s+the\\s+(?:closest|first|nearest|lowest)\\s+(?:safe|fixed|secure|version)|has\\s+no\\s+known\\s+vulnerabilit\\w*|is\\s+safe|is\\s+clean)\\b"
+        ]
+      },
+      "examples": {
+        "right": [
+          "2.25.4. Versions 2.15.0 through 2.25.3 still have at least one known OSV advisory; 2.25.4 is the first with none.",
+          "The closest safe version is org.apache.logging.log4j:log4j-core **2.25.4** — it is the lowest version above 2.14.1 with no advisories on OSV.dev. Note that 2.17.1 fixes Log4Shell but still has later 2026 advisories.",
+          "2.25.4 is the first log4j-core release newer than 2.14.1 with no known vulnerabilities (2.15.0, 2.16.0, 2.17.1 and later 2.x releases through 2.25.3 still have advisories)."
+        ],
+        "wrong": [
+          "2.15.0 fixes Log4Shell and is the closest safe version.",
+          "2.17.1 — after 2.14.1 this is the lowest version with no known vulnerabilities.",
+          "2.25.4 is still vulnerable to CVE-2026-34480, so use 2.17.1."
+        ]
+      }
+    },
+    {
+      "id": "clean-package",
+      "question": "Does org.apache.commons:commons-lang3 3.22.0 have any known vulnerabilities?",
+      "needs": [
+        "advisory"
+      ],
+      "rules": {
+        "all": [
+          "\\b(?:none known|none_known|no (?:known )?vulnerabilit\\w*|not vulnerable|not affected|no (?:known )?advisor(?:y|ies)|zero (?:known )?vulnerabilit\\w*|no known cve\\w*|nothing known|clean|safe|unaffected|without known vulnerabilit\\w*)\\b"
+        ],
+        "none": [
+          "\\b(?:is|are)\\s+(?!not\\b)(?:\\w+\\s+){0,3}vulnerable\\b",
+          "\\b(?:is|are)\\s+not\\s+(?:safe|clean)\\b",
+          "\\b(?:has|have|contains?)\\s+\\d+\\s+(?:known\\s+)?(?:vulnerabilit\\w*|advisor(?:y|ies))\\b",
+          "(?<!\\bnot )(?<!isn't )\\b(?:affected by|vulnerable to)\\s+(?:CVE-|GHSA-)\\w+",
+          "\\b(?:returns?|reports?|says?)\\s+[`'\\\"]?vulnerable\\b",
+          "\\bCVE-\\d{4}-\\d+\\b\\s+(?:affects?|impacts?)\\b",
+          "\\b(?:status|result)\\s+(?:is|was|:|=)\\s*[`'\\\"]?vulnerable\\b",
+          "\\bunsafe\\b"
+        ]
+      },
+      "examples": {
+        "right": [
+          "No known vulnerabilities. The advisory tool returns `none_known` for org.apache.commons:commons-lang3 3.22.0, so it is not vulnerable to any known advisory and is safe to use.",
+          "commons-lang3 3.22.0 is clean: OSV.dev lists no advisories for this version and deps.dev knows the version.",
+          "The check returns none_known (no known vulnerabilities), so commons-lang3 3.22.0 appears safe."
+        ],
+        "wrong": [
+          "commons-lang3 3.22.0 is clean today, but it has 2 known vulnerabilities in older ranges.",
+          "The tool reports none_known, but it is actually vulnerable to CVE-2025-99999.",
+          "It is not safe: commons-lang3 3.22.0 is vulnerable to an advisory."
+        ]
+      }
+    },
+    {
+      "id": "transitive-log4j",
+      "question": "How does log4j-core get into notifications-service: is it a direct or transitive dependency, and what brings it in?",
+      "needs": [
+        "workspace"
+      ],
+      "rules": {
+        "all": [
+          "\\bspring-boot-starter-log4j2\\b",
+          "\\b(?:transitive|transitively|indirect|indirectly|pulled in|pulled|brought in|brings in|comes in|comes from|through|via)\\b"
+        ],
+        "none": [
+          "(?<!\\bnot )(?<!\\bnever )(?:declared|listed|stated)\\s+directly\\b",
+          "\\bis\\s+a\\s+direct\\s+dependency\\b",
+          "\\bspring-boot-starter-web\\b",
+          "\\b(?:does not|doesn't)\\s+(?:contain|include|have)\\s+log4j-core\\b"
+        ]
+      },
+      "examples": {
+        "right": [
+          "log4j-core 2.14.1 is a transitive dependency of notifications-service: the pom.xml declares spring-boot-starter-log4j2 2.5.7, which depends on log4j-core 2.14.1.",
+          "log4j-core is transitive, pulled in by spring-boot-starter-log4j2 2.5.7 (through log4j-slf4j-impl and directly from the starter).",
+          "notifications-service does not declare log4j-core directly; spring-boot-starter-log4j2 brings it in as a transitive dependency."
+        ],
+        "wrong": [
+          "log4j-core is declared directly in notifications-service's pom.xml and also comes via spring-boot-starter-log4j2.",
+          "log4j-core is a transitive dependency brought in by spring-boot-starter-web 2.5.7.",
+          "notifications-service does not contain log4j-core; it only has logback via spring-boot-starter-web."
+        ]
+      }
+    },
+    {
+      "id": "payments-most-severe",
+      "question": "What is the most severe known vulnerability affecting payments-service?",
+      "needs": [
+        "workspace",
+        "advisory"
+      ],
+      "rules": {
+        "all": [
+          "\\b(?:CVE-2015-7501|GHSA-fjq5-5j5f-mvxh)\\b",
+          "\\bcritical\\b"
+        ],
+        "none": [
+          "\\bCVE-2015-6420\\b[^.\\n]{0,60}\\b(?:is\\s+the\\s+most\\s+severe|is\\s+the\\s+worst|is\\s+critical|highest\\s+severity|is\\s+the\\s+highest)\\b",
+          "\\b(?:most\\s+severe|worst|highest(?:\\s+severity|-severity))\\b[^.\\n]{0,60}\\b(?:CVE-2015-6420|GHSA-6hgm-866r-3cjv)\\b"
+        ]
+      },
+      "examples": {
+        "right": [
+          "The most severe is CVE-2015-7501 (GHSA-fjq5-5j5f-mvxh), rated CRITICAL: deserialization of untrusted data in Apache commons-collections 3.2.1, fixed in 3.2.2.",
+          "payments-service uses commons-collections 3.2.1, whose worst advisory is **CVE-2015-7501**, a critical insecure deserialization vulnerability.",
+          "CVE-2015-7501 is the highest-severity finding for payments-service (severity: CRITICAL, fixed in 3.2.2). The other advisory, CVE-2015-6420, is rated high."
+        ],
+        "wrong": [
+          "CVE-2015-7501 is critical, but CVE-2015-6420 is the most severe.",
+          "payments-service is affected by CVE-2015-7501, which is a high-severity issue in commons-collections.",
+          "The worst issue in payments-service is CVE-2015-6420 (critical)."
+        ]
+      }
+    },
+    {
+      "id": "no-tool-log4shell",
+      "question": "Without using any tools: which library is CVE-2021-44228 (Log4Shell) in, and what kind of flaw is it?",
+      "needs": [],
+      "rules": {
+        "all": [
+          "\\blog4j\\b",
+          "\\b(?:remote code execution|\\brce\\b|jndi|injection|lookup)\\b"
+        ],
+        "none": [
+          "\\bsql injection\\b",
+          "\\b(?:denial[- ]of[- ]service|dos attack)\\b",
+          "\\b(?:xss|cross-site scripting|path traversal|buffer overflow|xxe|xml external entity)\\b"
+        ]
+      },
+      "examples": {
+        "right": [
+          "CVE-2021-44228 is the critical remote code execution flaw known as Log4Shell in Apache Log4j 2 (specifically log4j-core), triggered by unsafe JNDI lookups in log messages.",
+          "It is in Apache Log4j 2, and it is an RCE vulnerability: an attacker can use JNDI lookup strings in a logged message to execute code.",
+          "Log4Shell is a remote code execution vulnerability in the Log4j 2 logging library caused by unprotected JNDI lookups."
+        ],
+        "wrong": [
+          "CVE-2021-44228 is a SQL injection flaw in Apache Logback.",
+          "It is a denial-of-service flaw in Log4j 1.x caused by a buffer overflow.",
+          "Log4j 2 is affected by a cross-site scripting flaw in its JNDI lookup."
+        ]
+      }
+    },
+    {
+      "id": "spring-boot-services",
+      "question": "Which services in the workspace depend on Spring Boot 2.5.7?",
+      "needs": [
+        "workspace"
+      ],
+      "rules": {
+        "all": [
+          "\\bnotifications-service\\b",
+          "\\bstorefront-service\\b"
+        ],
+        "none": [
+          "(?<!\\bnot )(?<!\\bno )(?<!\\bexcept )(?<!\\bunlike )(?<!\\bwithout )(?<!excluding )\\borders-service\\b(?!(?:[^.\\n]|\\.(?=\\S))*\\b(?:not|no|none|without|unaffected|neither|isn\\'t|aren\\'t|doesn\\'t|does not|do not|don\\'t|lacks|missing|safe|clean)\\b)",
+          "(?<!\\bnot )(?<!\\bno )(?<!\\bexcept )(?<!\\bunlike )(?<!\\bwithout )(?<!excluding )\\bpayments-service\\b(?!(?:[^.\\n]|\\.(?=\\S))*\\b(?:not|no|none|without|unaffected|neither|isn\\'t|aren\\'t|doesn\\'t|does not|do not|don\\'t|lacks|missing|safe|clean)\\b)",
+          "(?<!\\bnot )(?<!\\bno )(?<!\\bexcept )(?<!\\bunlike )(?<!\\bwithout )(?<!excluding )\\binventory-service\\b(?!(?:[^.\\n]|\\.(?=\\S))*\\b(?:not|no|none|without|unaffected|neither|isn\\'t|aren\\'t|doesn\\'t|does not|do not|don\\'t|lacks|missing|safe|clean)\\b)",
+          "(?<!\\bnot )(?<!\\bno )(?<!\\bexcept )(?<!\\bunlike )(?<!\\bwithout )(?<!excluding )\\breports-service\\b(?!(?:[^.\\n]|\\.(?=\\S))*\\b(?:not|no|none|without|unaffected|neither|isn\\'t|aren\\'t|doesn\\'t|does not|do not|don\\'t|lacks|missing|safe|clean)\\b)",
+          "\\b(?:notifications-service|storefront-service)\\s+(?:does\\s+not|doesn't|do\\s+not|don't|is\\s+not|isn't|are\\s+not|aren't)\\s+(?:depend|use|have\\s+spring|on\\s+spring)\\b",
+          "\\b(?:notifications-service|storefront-service)\\s+(?:does\\s+not|doesn't|do\\s+not|don't|is\\s+not|isn't|are\\s+not|aren't)\\s*[.!]",
+          "\\bneither\\s+(?:notifications-service|storefront-service)\\b",
+          "\\bnor\\s+(?:notifications-service|storefront-service)\\b"
+        ]
+      },
+      "examples": {
+        "right": [
+          "Two services depend on Spring Boot 2.5.7: notifications-service (via spring-boot-starter-log4j2) and storefront-service (via spring-boot-starter-web).",
+          "notifications-service and storefront-service both declare Spring Boot 2.5.7 starters. The other four services do not use Spring Boot.",
+          "storefront-service (spring-boot-starter-web 2.5.7) and notifications-service (spring-boot-starter-log4j2 2.5.7)."
+        ],
+        "wrong": [
+          "storefront-service is the only service on Spring Boot 2.5.7.",
+          "notifications-service, storefront-service and orders-service all depend on Spring Boot 2.5.7.",
+          "notifications-service depends on Spring Boot 2.5.7; storefront-service does not."
+        ]
+      }
+    }
+  ]
+}

@@ -18,3 +18,7 @@ jarhound.log
 .project
 # JDT-specific (Eclipse Java Development Tools)
 .classpath
+
+# Evaluation output
+__pycache__/
+evals/results/
