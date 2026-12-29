@@ -1,0 +1,149 @@
+package io.github.isinghayush007.jarhound.workspace;
+
+import io.modelcontextprotocol.modern.McpSchema.Implementation;
+import io.modelcontextprotocol.modern.client.McpClient;
+import io.modelcontextprotocol.modern.client.McpSyncClient;
+import io.modelcontextprotocol.modern.client.transport.StdioMcpClientTransport;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+/** Runs the real workspace server as a child process and talks to it with the SDK's stdio client. */
+final class McpWorkspaceServer implements AutoCloseable {
+
+    private final Process process;
+    private final StdioMcpClientTransport transport;
+    private final McpSyncClient client;
+    private final List<String> stdoutLines = Collections.synchronizedList(new ArrayList<>());
+    private final List<String> stderrLines = Collections.synchronizedList(new ArrayList<>());
+    private final Thread stdoutPump;
+    private final Thread stderrPump;
+
+    static McpWorkspaceServer start(Path folder) throws IOException {
+        return new McpWorkspaceServer(folder);
+    }
+
+    private McpWorkspaceServer(Path folder) throws IOException {
+        this.process = new ProcessBuilder(
+                        javaExecutable(),
+                        "-cp",
+                        testClasspath(),
+                        WorkspaceServer.class.getName(),
+                        folder.toString())
+                .start();
+
+        var toClient = new PipedOutputStream();
+        var fromServer = new PipedInputStream(toClient, 1 << 16);
+
+        this.stdoutPump = new Thread(() -> pumpStdout(toClient), "server-stdout-pump");
+        this.stderrPump = new Thread(this::pumpStderr, "server-stderr-pump");
+        stdoutPump.setDaemon(true);
+        stderrPump.setDaemon(true);
+        stdoutPump.start();
+        stderrPump.start();
+
+        this.transport =
+                StdioMcpClientTransport.builder(fromServer, process.getOutputStream()).start();
+        this.client = McpClient.sync(transport)
+                .clientInfo(Implementation.builder("jarhound-test-client", "1.0.0").build())
+                .roundTimeout(Duration.ofSeconds(10))
+                .build();
+    }
+
+    McpSyncClient client() {
+        return client;
+    }
+
+    List<String> stdoutLines() {
+        synchronized (stdoutLines) {
+            return List.copyOf(stdoutLines);
+        }
+    }
+
+    List<String> stderrLines() {
+        synchronized (stderrLines) {
+            return List.copyOf(stderrLines);
+        }
+    }
+
+    List<String> diagnosticLines() {
+        synchronized (stderrLines) {
+            return stderrLines.stream()
+                    .filter(line -> line.contains(" - diagnostics "))
+                    .toList();
+        }
+    }
+
+    List<String> awaitDiagnosticLines(int expected) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            List<String> lines = diagnosticLines();
+            if (lines.size() >= expected) {
+                return lines;
+            }
+            Thread.sleep(20);
+        }
+        return diagnosticLines();
+    }
+
+    private void pumpStdout(PipedOutputStream toClient) {
+        try (var reader = new BufferedReader(
+                new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                stdoutLines.add(line);
+                toClient.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+                toClient.flush();
+            }
+        } catch (IOException e) {
+            // The pipe closed or the server ended.
+        } finally {
+            try {
+                toClient.close();
+            } catch (IOException ignored) {
+                // Nothing to forward any more.
+            }
+        }
+    }
+
+    private void pumpStderr() {
+        try (var reader = new BufferedReader(
+                new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                stderrLines.add(line);
+            }
+        } catch (IOException e) {
+            // The server ended.
+        }
+    }
+
+    @Override
+    public void close() throws InterruptedException {
+        transport.close();
+        if (!process.waitFor(5, TimeUnit.SECONDS)) {
+            process.destroyForcibly();
+            process.waitFor(5, TimeUnit.SECONDS);
+        }
+        stdoutPump.join(2_000);
+        stderrPump.join(2_000);
+    }
+
+    static String javaExecutable() {
+        return Path.of(System.getProperty("java.home"), "bin", "java").toString();
+    }
+
+    static String testClasspath() {
+        String surefire = System.getProperty("surefire.test.class.path");
+        return surefire != null && !surefire.isBlank() ? surefire : System.getProperty("java.class.path");
+    }
+}
