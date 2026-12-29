@@ -49,6 +49,8 @@ class TasksTest(unittest.TestCase):
             ("unknown-version", "ANSWER: **UNKNOWN**.", True),
             ("unknown-version", "ANSWER: safe", False),
             ("closest-safe-log4j", 'ANSWER: "2.25.4"', True),
+            ("payments-most-severe", "ANSWER: GHSA-fjq5-5j5f-mvxh (CVE-2015-7501)", True),
+            ("payments-most-severe", "ANSWER: GHSA-fjq5-5j5f-mvxh (CVE-2015-6420)", False),
             ("clean-package", "ANSWER: no.", True),
             ("clean-package", "ANSWER: yes", False),
             ("transitive-log4j", "ANSWER: `spring-boot-starter-log4j2`", True),

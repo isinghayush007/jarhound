@@ -38,6 +38,8 @@ ANSWER_INSTRUCTION = (
     "End with one line in the form `ANSWER: ...`. If it can't be determined, write `ANSWER: unknown`."
 )
 ANSWER_LINE = re.compile(r"^[\s>*+_`#-]*ANSWER[\s*_`]*:[\s*_`]*(.*?)\s*$", re.IGNORECASE)
+# LLMs also write a second name for the same thing in parentheses: "GHSA-... (CVE-...)".
+ANSWER_SEPARATOR = re.compile(r"[,()]")
 ANSWER_STRIP = "`*\"'\u201c\u201d\u2018\u2019"
 
 DIAGNOSTIC_LINE = re.compile(r" - diagnostics(?:\s|$)")
@@ -84,7 +86,7 @@ def parse_answer_line(output):
         return None
     values = [
         value
-        for value in (normalize_answer_value(part) for part in found.group(1).split(","))
+        for value in (normalize_answer_value(part) for part in ANSWER_SEPARATOR.split(found.group(1)))
         if value
     ]
     if not values:
