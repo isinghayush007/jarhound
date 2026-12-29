@@ -6,6 +6,10 @@ import static org.mockserver.model.HttpResponse.response;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -23,6 +27,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -3030,6 +3035,184 @@ class HostCliTest {
             JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
             assertThat(messages.get(messages.size() - 1).path("content").stringValue())
                     .contains("workspace__list_dependencies (server: workspace):");
+        }
+    }
+
+    private Map<String, String> githubFixtureProps(FakeHttpMcpServer github) {
+        Map<String, String> props = new HashMap<>(mockProps());
+        props.put("jarhound.servers.github.url", github.url());
+        List<String> patterns = ServerConnectionsTest.GITHUB_READ_ONLY_PATTERNS;
+        for (int i = 0; i < patterns.size(); i++) {
+            props.put("jarhound.servers.github.read-only-tools[" + i + "]", patterns.get(i));
+        }
+        props.put("jarhound.servers.github.always-loaded", "false");
+        props.put("jarhound.servers.workspace.always-loaded", "false");
+        props.put("jarhound.tool-search", "on");
+        return props;
+    }
+
+    @Test
+    void githubFixtureSearchesAndRunsLoadedAndUnloadedTools() throws Exception {
+        try (FakeHttpMcpServer github = new FakeHttpMcpServer(fixtureHttpTools(), "GitHub fixture server.")) {
+            Map<String, String> props = githubFixtureProps(github);
+            String searchCall = toolCallsAnswer(
+                    "[" + functionCall("s1", ToolSearch.NAME, jsonString("{\"query\":\"who changed this line\"}")) + "]",
+                    10,
+                    2);
+            String callBoth = toolCallsAnswer(
+                    "[" + String.join(",",
+                            functionCall("call_blame", "github__get_file_blame",
+                                    jsonString("{\"owner\":\"octocat\",\"repo\":\"hello-world\",\"path\":\"README.md\"}")),
+                            functionCall("call_me", "github__get_me", "{}"))
+                            + "]",
+                    10,
+                    2);
+            List<Seen> seen = replyWith(n -> switch (n) {
+                case 0 -> jsonResponse(200, searchCall);
+                case 1 -> jsonResponse(200, callBoth);
+                default -> jsonResponse(200, chatAnswer("Done.", 20, 3, null));
+            });
+
+            Result result = run(List.of("Who changed this line?"), "", props, Map.of());
+
+            assertThat(result.exitCode()).isZero();
+            assertThat(result.stdout()).isEqualTo("Done.\n");
+            assertThat(seen).hasSize(3);
+            JsonNode firstRequest = JSON.readTree(seen.get(0).body());
+            assertThat(requestedToolNames(firstRequest)).containsExactly(ToolSearch.NAME);
+
+            JsonNode secondRequest = JSON.readTree(seen.get(1).body());
+            List<String> secondNames = requestedToolNames(secondRequest);
+            assertThat(secondNames).hasSize(6).startsWith(ToolSearch.NAME);
+            assertThat(secondNames)
+                    .contains("github__get_file_blame")
+                    .doesNotContain("github__issue_write", "github__mark_all_notifications_read", "github__get_me");
+            JsonNode secondMessages = secondRequest.path("messages");
+            String searchResult = secondMessages.get(secondMessages.size() - 1).path("content").stringValue();
+            assertThat(searchResult)
+                    .contains("github__get_file_blame (server: github):")
+                    .doesNotContain("github__issue_write");
+
+            JsonNode thirdRequest = JSON.readTree(seen.get(2).body());
+            List<String> thirdNames = requestedToolNames(thirdRequest);
+            assertThat(thirdNames).hasSize(secondNames.size() + 1);
+            assertThat(thirdNames.subList(0, secondNames.size())).isEqualTo(secondNames);
+            assertThat(thirdNames.get(thirdNames.size() - 1)).isEqualTo("github__get_me");
+            JsonNode thirdMessages = thirdRequest.path("messages");
+            assertThat(thirdMessages.get(thirdMessages.size() - 2).path("content").stringValue())
+                    .isEqualTo("get_file_blame called");
+            assertThat(thirdMessages.get(thirdMessages.size() - 1).path("content").stringValue())
+                    .isEqualTo("get_me called");
+
+            List<String> lines = questionDiagnosticLines(result.log());
+            assertThat(lines).hasSize(1);
+            assertThat(lines.get(0))
+                    .contains("status=\"Success\"")
+                    .contains("tools-total=\"57\"")
+                    .contains("tools-loaded=\"" + thirdNames.size() + "\"")
+                    .contains("tool-searches=\"1\"")
+                    .contains("tool-calls=\"3\"")
+                    .contains("tool-errors=\"0\"");
+        }
+    }
+
+    private static int freePort() throws IOException {
+        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            return socket.getLocalPort();
+        }
+    }
+
+    private static void waitForPort(int port, Process process, Path errorFile) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (System.nanoTime() < deadline) {
+            if (!process.isAlive()) {
+                throw new AssertionError("Advisory server exited early: " + Files.readString(errorFile));
+            }
+            try (Socket socket = new Socket()) {
+                socket.connect(new InetSocketAddress("127.0.0.1", port), 200);
+                return;
+            } catch (IOException e) {
+                Thread.sleep(50);
+            }
+        }
+        throw new AssertionError("Advisory server did not start: " + Files.readString(errorFile));
+    }
+
+    @Test
+    void ownAdvisoryToolsHaveExamplesAndSearchFindsThem() throws Exception {
+        Path advisoryJar = Path.of(
+                        System.getProperty("user.dir"), "..", "advisory-server", "target", "advisory-server.jar")
+                .toAbsolutePath()
+                .normalize();
+        Assumptions.assumeTrue(
+                Files.exists(advisoryJar), "advisory-server.jar is built by mvn verify");
+        int port = freePort();
+        Path advisoryError = workDir.resolve("advisory-err.txt");
+        Process advisory = new ProcessBuilder(
+                        javaExecutable(), "-jar", advisoryJar.toString(), "--server.port=" + port)
+                .directory(workDir.toFile())
+                .redirectOutput(workDir.resolve("advisory-out.txt").toFile())
+                .redirectError(advisoryError.toFile())
+                .start();
+        try {
+            waitForPort(port, advisory, advisoryError);
+            Map<String, String> props = new HashMap<>(mockProps());
+            props.putAll(advisoryConfig(
+                    "http://127.0.0.1:" + port + "/mcp",
+                    List.of("query_vulnerabilities", "list_versions", "find_safe_version")));
+            props.put("jarhound.servers.advisory.always-loaded", "false");
+            props.put("jarhound.tool-search", "on");
+            String searches = toolCallsAnswer(
+                    "[" + String.join(",",
+                            functionCall("s1", ToolSearch.NAME,
+                                    jsonString("{\"query\":\"check a maven package version for vulnerabilities\"}")),
+                            functionCall("s2", ToolSearch.NAME,
+                                    jsonString("{\"query\":\"list the versions of a maven package\"}")),
+                            functionCall("s3", ToolSearch.NAME,
+                                    jsonString("{\"query\":\"find the closest safe version to upgrade a package\"}")))
+                            + "]",
+                    10,
+                    2);
+            List<Seen> seen = replyWith(n -> jsonResponse(
+                    200, n == 0 ? searches : chatAnswer("Found them.", 20, 3, null)));
+
+            Result result = run(List.of("Find advisory tools"), "", props, Map.of());
+
+            assertThat(result.exitCode()).isZero();
+            assertThat(result.stdout()).isEqualTo("Found them.\n");
+            assertThat(seen).hasSize(2);
+            assertThat(requestedToolNames(JSON.readTree(seen.get(0).body())))
+                    .doesNotContain(
+                            "advisory__query_vulnerabilities",
+                            "advisory__list_versions",
+                            "advisory__find_safe_version");
+            JsonNode tools = JSON.readTree(seen.get(1).body()).path("tools");
+            Map<String, String> advisoryDescriptions = new HashMap<>();
+            tools.forEach(tool -> {
+                String name = tool.path("function").path("name").stringValue();
+                if (name.startsWith("advisory__")) {
+                    advisoryDescriptions.put(name, tool.path("function").path("description").stringValue());
+                }
+            });
+            assertThat(advisoryDescriptions)
+                    .containsKeys(
+                            "advisory__query_vulnerabilities",
+                            "advisory__list_versions",
+                            "advisory__find_safe_version");
+            assertThat(advisoryDescriptions.values())
+                    .allSatisfy(description -> assertThat(description).contains("Example arguments"));
+            List<String> lines = questionDiagnosticLines(result.log());
+            assertThat(lines).hasSize(1);
+            assertThat(lines.get(0))
+                    .contains("status=\"Success\"")
+                    .contains("tool-searches=\"3\"")
+                    .contains("tool-calls=\"3\"")
+                    .contains("tool-errors=\"0\"");
+        } finally {
+            advisory.destroy();
+            if (!advisory.waitFor(10, TimeUnit.SECONDS)) {
+                advisory.destroyForcibly();
+            }
         }
     }
 }

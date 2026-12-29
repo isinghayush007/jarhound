@@ -136,9 +136,21 @@ if ! advisory_answers; then
   case "$ADVISORY_HOST" in
     127.0.0.1 | localhost | "")
       echo "Starting the advisory server..." >&2
-      env -u GEMINI_API_KEY -u JARHOUND_LLM_API_KEY -u JARHOUND_LLM_APIKEY \
-        -u GITHUB_PERSONAL_ACCESS_TOKEN \
-        SERVER_PORT="$ADVISORY_PORT" "$JAVA_BIN" -jar "$ADVISORY_JAR" >"$ROOT/advisory.log" 2>&1 &
+      advisory_env=()
+      while IFS= read -r name; do
+        case "$name" in
+          PATH|HOME|USER|LANG|TMPDIR|JAVA_HOME|HTTP_PROXY|HTTPS_PROXY|NO_PROXY|ALL_PROXY|FTP_PROXY|http_proxy|https_proxy|no_proxy|all_proxy|ftp_proxy|LC_*|MAVEN_*|DOCKER_*)
+            advisory_env+=("$name=${!name}")
+            ;;
+        esac
+      done < <(compgen -e)
+      if [ "${#advisory_env[@]}" -gt 0 ]; then
+        env -i "${advisory_env[@]}" SERVER_PORT="$ADVISORY_PORT" \
+          "$JAVA_BIN" -jar "$ADVISORY_JAR" >"$ROOT/advisory.log" 2>&1 &
+      else
+        env -i SERVER_PORT="$ADVISORY_PORT" \
+          "$JAVA_BIN" -jar "$ADVISORY_JAR" >"$ROOT/advisory.log" 2>&1 &
+      fi
       advisory_pid=$!
       starting_advisory=1
       waited=0

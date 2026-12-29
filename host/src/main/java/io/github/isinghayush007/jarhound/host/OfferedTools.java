@@ -88,10 +88,6 @@ final class OfferedTools {
         return definitions.size();
     }
 
-    int definitionChars() {
-        return definitions.toString().length();
-    }
-
     /** All server tools that are allowed, plus the host tools offered. */
     int totalToolCount() {
         return all.size() + hostToolCount;

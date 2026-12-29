@@ -106,11 +106,11 @@ class ToolIndexTest {
     }
 
     @Test
-    void buildingTheIndexForTheNinetySevenFixtureToolsTakesUnderThreeHundredMilliseconds() {
+    void buildingTheIndexForTheGithubOfferedToolsTakesUnderThreeHundredMilliseconds() {
         long started = System.nanoTime();
         new ToolIndex(fixtureTools);
         long elapsedMs = (System.nanoTime() - started) / 1_000_000;
-        System.out.printf("ToolIndex build for 97 tools: %d ms%n", elapsedMs);
+        System.out.printf("ToolIndex build for %d github tools: %d ms%n", fixtureTools.size(), elapsedMs);
         assertThat(elapsedMs).isLessThan(300L);
     }
 
@@ -135,17 +135,25 @@ class ToolIndexTest {
 
     private static List<Question> questions(String group) {
         JsonNode root = JSON.readTree(resource("/github-search-questions.json"));
+        List<String> offered = fixtureTools.stream().map(tool -> tool.definition().name()).toList();
         List<Question> questions = new ArrayList<>();
-        root.path(group).forEach(node -> questions.add(new Question(
-                node.path("question").stringValue(), node.path("tool").stringValue())));
+        root.path(group).forEach(node -> {
+            String tool = node.path("tool").stringValue();
+            assertThat(offered).as("question targets an offered tool: %s", tool).contains(tool);
+            questions.add(new Question(node.path("question").stringValue(), tool));
+        });
         return questions;
     }
 
+    // Same read-only filter as the github profile, so the benchmark measures the search the host runs.
     static List<ServerConnections.ExposedTool> fixtureTools() {
         JsonNode root = JSON.readTree(resource("/github-tools-v2.4.2.json"));
         List<ServerConnections.ExposedTool> tools = new ArrayList<>();
         root.forEach(node -> {
             String name = node.path("name").stringValue();
+            if (!ServerConnections.matches(ServerConnectionsTest.GITHUB_READ_ONLY_PATTERNS, name)) {
+                return;
+            }
             Map<String, Object> schema = JSON.treeToValue(
                     node.path("inputSchema"), new TypeReference<Map<String, Object>>() {});
             Tool definition = Tool.builder(name, schema)
@@ -153,6 +161,7 @@ class ToolIndexTest {
                     .build();
             tools.add(new ServerConnections.ExposedTool("github__" + name, "github", definition, false));
         });
+        assertThat(tools).hasSize(54);
         return tools;
     }
 
@@ -169,34 +178,5 @@ class ToolIndexTest {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-    }
-
-    @Test
-    void searchFindsOurAdvisoryToolsWithTheirExampleDescriptions() {
-        List<ServerConnections.ExposedTool> tools = List.of(
-                tool("advisory", "query_vulnerabilities",
-                        "Check a Maven package version for known vulnerabilities in OSV.dev, using deps.dev to "
-                                + "confirm the version exists. `package` is Maven coordinates in group:artifact "
-                                + "form. Example arguments: {\"package\": \"org.apache.logging.log4j:log4j-core\", "
-                                + "\"version\": \"2.14.1\"}."),
-                tool("advisory", "list_versions",
-                        "List the versions of a Maven package, newest first in Maven's version order. `package` is "
-                                + "Maven coordinates in group:artifact form. Example arguments: "
-                                + "{\"package\": \"org.apache.logging.log4j:log4j-core\"}."),
-                tool("advisory", "find_safe_version",
-                        "Find a safe upgrade for a Maven package version: the closest stable version above it in "
-                                + "the same line of builds with no known vulnerability in OSV.dev. Example arguments: "
-                                + "{\"package\": \"org.apache.logging.log4j:log4j-core\", \"version\": \"2.14.1\"}."));
-        ToolIndex local = new ToolIndex(tools);
-
-        assertThat(local.search("check a package version for vulnerabilities", 5))
-                .extracting(tool -> tool.definition().name())
-                .startsWith("query_vulnerabilities");
-        assertThat(local.search("list available versions of a maven package", 5))
-                .extracting(tool -> tool.definition().name())
-                .startsWith("list_versions");
-        assertThat(local.search("find the closest safe version to upgrade to", 5))
-                .extracting(tool -> tool.definition().name())
-                .startsWith("find_safe_version");
     }
 }

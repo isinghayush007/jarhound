@@ -69,14 +69,7 @@ final class ServerProcess implements AutoCloseable {
     // A server process gets only harmless variables plus the names its configuration lists, so
     // secrets such as the LLM key or a GitHub token never reach a server that did not ask for them.
     static ServerProcess start(String serverName, List<String> command, List<String> envNames) throws IOException {
-        ProcessBuilder builder = new ProcessBuilder(command);
-        Map<String, String> environment = builder.environment();
-        environment.clear();
-        System.getenv().forEach((key, value) -> {
-            if (isAllowed(key, envNames)) {
-                environment.put(key, value);
-            }
-        });
+        ProcessBuilder builder = allowedBuilder(command, envNames);
         DockerRun docker = dockerRun(command);
         return new ServerProcess(
                 serverName,
@@ -107,6 +100,18 @@ final class ServerProcess implements AutoCloseable {
             }
         }
         return name == null ? null : new DockerRun(executable, name);
+    }
+
+    private static ProcessBuilder allowedBuilder(List<String> command, List<String> envNames) {
+        ProcessBuilder builder = new ProcessBuilder(command);
+        Map<String, String> environment = builder.environment();
+        environment.clear();
+        System.getenv().forEach((key, value) -> {
+            if (isAllowed(key, envNames)) {
+                environment.put(key, value);
+            }
+        });
+        return builder;
     }
 
     static boolean isAllowed(String name, List<String> envNames) {
@@ -182,7 +187,7 @@ final class ServerProcess implements AutoCloseable {
     // end with the host even when the CLI stopped answering signals.
     private void removeContainer() {
         try {
-            Process remove = new ProcessBuilder(dockerExecutable, "rm", "-f", containerName)
+            Process remove = allowedBuilder(List.of(dockerExecutable, "rm", "-f", containerName), List.of())
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                     .redirectError(ProcessBuilder.Redirect.DISCARD)
                     .start();

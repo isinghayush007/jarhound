@@ -42,6 +42,10 @@ jarhound:
         - --rm
         - --name
         - jarhound-github-${random.uuid}
+        - -v
+        - ./config/certificates:/etc/jarhound-certificates:ro
+        - -e
+        - SSL_CERT_DIR=/etc/ssl/certs:/etc/jarhound-certificates
         - -e
         - GITHUB_PERSONAL_ACCESS_TOKEN
         - -e

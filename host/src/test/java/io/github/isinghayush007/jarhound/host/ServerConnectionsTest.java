@@ -18,6 +18,16 @@ import tools.jackson.databind.json.JsonMapper;
 
 class ServerConnectionsTest {
 
+
+    static final List<String> GITHUB_READ_ONLY_PATTERNS = List.of(
+            "get_*",
+            "list_*",
+            "search_*",
+            "issue_read",
+            "pull_request_read",
+            "custom_properties_read",
+            "repository_ruleset_read");
+
     private static HostConfig config(Map<String, HostConfig.Server> servers) {
         return new HostConfig(
                 new HostConfig.Llm("http://localhost:1", "", "model", 1000),
@@ -209,20 +219,12 @@ class ServerConnectionsTest {
 
     @Test
     void githubReadOnlySelectionLetsNoChangingToolThrough() {
-        List<String> configured = List.of(
-                "get_*",
-                "list_*",
-                "search_*",
-                "issue_read",
-                "pull_request_read",
-                "custom_properties_read",
-                "repository_ruleset_read");
         JsonNode tools = JsonMapper.builder().build().readTree(ToolIndexTest.resource("/github-tools-v2.4.2.json"));
 
         List<String> allowed = new java.util.ArrayList<>();
         for (JsonNode tool : tools) {
             String name = tool.path("name").stringValue();
-            boolean matched = ServerConnections.matches(configured, name);
+            boolean matched = ServerConnections.matches(GITHUB_READ_ONLY_PATTERNS, name);
             boolean readOnly = tool.path("annotations").path("readOnlyHint").asBoolean(false);
             if (matched) {
                 allowed.add(name);
@@ -230,13 +232,71 @@ class ServerConnectionsTest {
             }
         }
 
-        assertThat(allowed).hasSize(54);
+        assertThat(allowed).containsExactlyInAnyOrder(
+                // get_*
+                "get_code_quality_finding",
+                "get_code_scanning_alert",
+                "get_commit",
+                "get_dependabot_alert",
+                "get_discussion",
+                "get_discussion_comments",
+                "get_file_blame",
+                "get_file_contents",
+                "get_gist",
+                "get_global_security_advisory",
+                "get_job_logs",
+                "get_label",
+                "get_latest_release",
+                "get_me",
+                "get_notification_details",
+                "get_release_by_tag",
+                "get_repository_tree",
+                "get_secret_scanning_alert",
+                "get_tag",
+                "get_team_members",
+                "get_teams",
+                // list_*
+                "list_branches",
+                "list_code_quality_findings",
+                "list_code_scanning_alerts",
+                "list_commits",
+                "list_dependabot_alerts",
+                "list_discussion_categories",
+                "list_discussions",
+                "list_gists",
+                "list_global_security_advisories",
+                "list_issue_fields",
+                "list_issue_types",
+                "list_issues",
+                "list_label",
+                "list_notifications",
+                "list_org_repository_security_advisories",
+                "list_pull_requests",
+                "list_releases",
+                "list_repository_collaborators",
+                "list_repository_security_advisories",
+                "list_secret_scanning_alerts",
+                "list_starred_repositories",
+                "list_tags",
+                // search_*
+                "search_code",
+                "search_commits",
+                "search_issues",
+                "search_orgs",
+                "search_pull_requests",
+                "search_repositories",
+                "search_users",
+                // named read-only tools instead of the unsafe "*_read" pattern
+                "custom_properties_read",
+                "issue_read",
+                "pull_request_read",
+                "repository_ruleset_read");
         assertThat(allowed)
-                .contains("get_commit", "list_issues", "search_code", "issue_read", "pull_request_read")
+                .hasSize(54)
                 .doesNotContain("mark_all_notifications_read", "issue_write", "add_issue_comment", "delete_file");
         for (JsonNode tool : tools) {
             if (!tool.path("annotations").path("readOnlyHint").asBoolean(false)) {
-                assertThat(ServerConnections.matches(configured, tool.path("name").stringValue()))
+                assertThat(ServerConnections.matches(GITHUB_READ_ONLY_PATTERNS, tool.path("name").stringValue()))
                         .as("changing tool %s is not selected", tool.path("name").stringValue())
                         .isFalse();
             }

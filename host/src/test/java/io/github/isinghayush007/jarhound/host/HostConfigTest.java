@@ -81,6 +81,10 @@ class HostConfigTest {
                         "--rm",
                         "--name",
                         github.command().get(5),
+                        "-v",
+                        "./config/certificates:/etc/jarhound-certificates:ro",
+                        "-e",
+                        "SSL_CERT_DIR=/etc/ssl/certs:/etc/jarhound-certificates",
                         "-e",
                         "GITHUB_PERSONAL_ACCESS_TOKEN",
                         "-e",
@@ -90,14 +94,7 @@ class HostConfigTest {
         assertThat(github.command().get(5)).matches("jarhound-github-[0-9a-f-]{36}");
         assertThat(github.env()).containsExactly("GITHUB_PERSONAL_ACCESS_TOKEN");
         assertThat(github.readOnlyTools())
-                .containsExactly(
-                        "get_*",
-                        "list_*",
-                        "search_*",
-                        "issue_read",
-                        "pull_request_read",
-                        "custom_properties_read",
-                        "repository_ruleset_read");
+                .containsExactlyElementsOf(ServerConnectionsTest.GITHUB_READ_ONLY_PATTERNS);
         assertThat(github.alwaysLoaded()).isFalse();
     }
 
