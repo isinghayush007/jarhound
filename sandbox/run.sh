@@ -3,6 +3,7 @@ set -eu
 
 # Usage: sandbox/run.sh [container-name]
 # Starts the sandbox image built by: docker build -t jarhound-sandbox sandbox
+# Without a name, the container gets a unique default so several can run at once.
 #
 # Limits, one per line:
 #   --rm -i                       remove the container on exit; keep stdin open for the protocol
@@ -18,7 +19,7 @@ set -eu
 #   --tmpfs /dev/shm:ro --tmpfs /dev/mqueue:ro  no other writable mounts
 #   no mounts and no -e           nothing of the host's files or environment is visible
 # Time is the host's job: it stops the container when the program runs too long.
-name=${1:-jarhound-sandbox}
+name=${1:-jarhound-sandbox-$$}
 
 exec docker run \
   --rm -i \
