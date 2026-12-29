@@ -8,6 +8,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -74,6 +75,16 @@ final class ServerProcess implements AutoCloseable {
 
     /** Explains why a server failed to answer, using its last stderr line and exit code if it stopped. */
     String describeFailure(Throwable failure) {
+        String failureMessage = LlmErrors.oneLine(reason(failure));
+        // A server can close stdout a moment before its process ends; give it time to report
+        // its stderr and exit code. A timeout of a server that is still alive returns at once.
+        if (process.isAlive() && failureMessage.toLowerCase(Locale.ROOT).contains("closed")) {
+            try {
+                process.waitFor(500, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
         if (!process.isAlive()) {
             joinStderrPump();
             String exit = "exited with code " + process.exitValue();
@@ -83,7 +94,7 @@ final class ServerProcess implements AutoCloseable {
             }
             return LlmErrors.oneLine(last) + " (" + exit + ")";
         }
-        return LlmErrors.oneLine(reason(failure));
+        return failureMessage;
     }
 
     @Override
