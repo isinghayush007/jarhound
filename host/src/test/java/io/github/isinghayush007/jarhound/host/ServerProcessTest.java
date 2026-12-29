@@ -33,14 +33,28 @@ class ServerProcessTest {
         ServerProcess process = ServerProcess.start("probe", envProbeCommand(output), envNames);
         try {
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-            while (!Files.exists(output) && System.nanoTime() < deadline) {
+            while (System.nanoTime() < deadline) {
+                if (Files.exists(output)) {
+                    String content = Files.readString(output, StandardCharsets.UTF_8);
+                    if (!content.isEmpty() && content.endsWith("\n")) {
+                        return content;
+                    }
+                }
                 Thread.sleep(20);
             }
-            assertThat(output).exists();
-            return Files.readString(output, StandardCharsets.UTF_8);
+            throw new AssertionError("The environment probe did not write its output in 20 s");
         } finally {
             process.close();
         }
+    }
+
+    private static List<String> envNames(String environment) {
+        return environment.lines()
+                .map(line -> {
+                    int equals = line.indexOf('=');
+                    return equals < 0 ? line : line.substring(0, equals);
+                })
+                .toList();
     }
 
     @Test
@@ -53,12 +67,10 @@ class ServerProcessTest {
 
         String environment = probe(List.of());
 
-        assertThat(environment)
-                .contains("PATH=" + System.getenv("PATH"))
-                .doesNotContain("\n" + extra + "=")
-                .doesNotContain("\nGEMINI_API_KEY=")
-                .doesNotContain("\nJARHOUND_LLM_API_KEY=")
-                .doesNotContain("\nJARHOUND_LLM_APIKEY=");
+        assertThat(environment.lines().toList()).contains("PATH=" + System.getenv("PATH"));
+        assertThat(envNames(environment))
+                .contains("PATH")
+                .doesNotContain(extra, "GEMINI_API_KEY", "JARHOUND_LLM_API_KEY", "JARHOUND_LLM_APIKEY");
     }
 
     @Test
@@ -71,9 +83,8 @@ class ServerProcessTest {
 
         String environment = probe(List.of(extra));
 
-        assertThat(environment)
-                .contains("\n" + extra + "=" + System.getenv(extra) + "\n")
-                .contains("PATH=");
+        assertThat(envNames(environment)).contains(extra, "PATH");
+        assertThat(environment.lines().toList()).contains(extra + "=" + System.getenv(extra));
     }
 
     @Test
@@ -97,6 +108,24 @@ class ServerProcessTest {
         Files.writeString(fake, "#!/bin/bash\n" + body);
         assertThat(fake.toFile().setExecutable(true)).isTrue();
         return fake;
+    }
+
+    private static long awaitPid(Path pidFile) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (System.nanoTime() < deadline) {
+            if (Files.exists(pidFile)) {
+                String text = Files.readString(pidFile).trim();
+                if (!text.isEmpty()) {
+                    try {
+                        return Long.parseLong(text);
+                    } catch (NumberFormatException ignored) {
+                        // The shell is still writing the digits.
+                    }
+                }
+            }
+            Thread.sleep(20);
+        }
+        throw new AssertionError("No pid was written to " + pidFile);
     }
 
     private static void awaitDead(long pid) throws InterruptedException {
@@ -123,12 +152,7 @@ class ServerProcessTest {
                 fakeDocker.toString(), "run", "-i", "--rm", "--name", "jarhound-github-one", "image", "stdio");
 
         ServerProcess process = ServerProcess.start("github", command, List.of());
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-        while (!Files.exists(pidFile) && System.nanoTime() < deadline) {
-            Thread.sleep(20);
-        }
-        assertThat(pidFile).exists();
-        long pid = Long.parseLong(Files.readString(pidFile).trim());
+        long pid = awaitPid(pidFile);
         process.close();
 
         awaitDead(pid);
@@ -154,12 +178,7 @@ class ServerProcessTest {
                 fakeDocker.toString(), "run", "-i", "--rm", "--name", "jarhound-github-killed", "image", "stdio");
 
         ServerProcess process = ServerProcess.start("github", command, List.of());
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-        while (!Files.exists(pidFile) && System.nanoTime() < deadline) {
-            Thread.sleep(20);
-        }
-        assertThat(pidFile).exists();
-        long pid = Long.parseLong(Files.readString(pidFile).trim());
+        long pid = awaitPid(pidFile);
         ProcessHandle.of(pid).ifPresent(ProcessHandle::destroyForcibly);
         awaitDead(pid);
         process.close();
