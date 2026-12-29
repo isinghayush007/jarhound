@@ -1,4 +1,4 @@
-package io.github.isinghayush007.jarhound.diagnostics;
+package io.github.isinghayush007.jarhound.common.diagnostics;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
