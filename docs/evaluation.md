@@ -78,6 +78,35 @@ rate-limited attempts kept apart. Medians cover runs that wrote a diagnostics li
 _No results recorded yet._
 <!-- evals-results:end -->
 
+## Measure the cache
+
+`evals/cache_bench.py` measures what the host's cache and the servers' change notices save. It needs
+no API key: a small scripted LLM answers, so the numbers don't depend on a model.
+
+```sh
+python3 evals/cache_bench.py
+```
+
+It asks 20 questions that attach the same three resources, once with the cache off and once with it
+on. Then it saves a changed `pom.xml` and measures how long the LLM still gets the old text. With
+`--time-limit-alone` it repeats the second part without change notices, which takes 10 minutes,
+because that is the `ttlMs` of a `pom.xml`.
+
+Measured on 2026-12-30 on a Mac, medians of five runs (the 598 s were measured once):
+
+| 20 questions about the same three resources | Server calls | Total time |
+| --- | ---: | ---: |
+| Cache off | 140 | 29.0 s |
+| Cache on | 7 | 1.6 s |
+
+| After saving a `pom.xml` | Old text used for |
+| --- | ---: |
+| Time limit alone | 598 s |
+| With change notices | 2.0 s |
+
+The scripted LLM answers at once, so the time saved is only the time spent waiting for the servers.
+Almost all of the 2 seconds is macOS: Java looks at the watched folders every 2 seconds there.
+
 ## What the numbers do not say
 
 - The samples are six tiny services with fourteen questions (nineteen with
