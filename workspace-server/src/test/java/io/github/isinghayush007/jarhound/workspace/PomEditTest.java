@@ -2,7 +2,6 @@ package io.github.isinghayush007.jarhound.workspace;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -280,6 +279,122 @@ class PomEditTest {
         assertThat(result.changedIn()).isEqualTo("dependencyManagement");
         assertThat(result.text()).isEqualTo(pom.replace(
                 "<version>2.9.10</version>", "<version>2.25.4</version>"));
+    }
+
+
+    @Test
+    void addedEntryCopiesTheIndentationOfItsNeighbours() throws Exception {
+        String pom = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <project xmlns="http://maven.apache.org/POM/4.0.0">
+                  <modelVersion>4.0.0</modelVersion>
+                  <groupId>com.example</groupId>
+                  <artifactId>svc</artifactId>
+                  <version>1.0.0</version>
+                  <dependencyManagement>
+                    <dependencies>
+                        <dependency>
+                              <groupId>other</groupId>
+                              <artifactId>thing</artifactId>
+                              <version>1.0</version>
+                        </dependency>
+                    </dependencies>
+                  </dependencyManagement>
+                </project>
+                """;
+        String expected = pom.replace("    </dependencies>",
+                "        <dependency>\n"
+                        + "              <groupId>com.fasterxml.jackson.core</groupId>\n"
+                        + "              <artifactId>jackson-databind</artifactId>\n"
+                        + "              <version>2.25.4</version>\n"
+                        + "        </dependency>\n"
+                        + "    </dependencies>");
+
+        PomEdit.Result result = PomEdit.apply(pom, JACKSON, "2.9.10", "2.25.4");
+
+        assertThat(result.text()).isEqualTo(expected);
+    }
+
+    @Test
+    void listsAPluginUsingTheSamePropertyInAlsoChanges() throws Exception {
+        String pom = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <project xmlns="http://maven.apache.org/POM/4.0.0">
+                  <modelVersion>4.0.0</modelVersion>
+                  <groupId>com.example</groupId>
+                  <artifactId>svc</artifactId>
+                  <version>1.0.0</version>
+                  <properties>
+                    <jackson.version>2.9.10</jackson.version>
+                  </properties>
+                  <dependencies>
+                    <dependency>
+                      <groupId>com.fasterxml.jackson.core</groupId>
+                      <artifactId>jackson-databind</artifactId>
+                      <version>${jackson.version}</version>
+                    </dependency>
+                    <dependency>
+                      <groupId>com.fasterxml.jackson.core</groupId>
+                      <artifactId>jackson-core</artifactId>
+                      <version>${jackson.version}</version>
+                    </dependency>
+                  </dependencies>
+                  <build>
+                    <plugins>
+                      <plugin>
+                        <groupId>org.example</groupId>
+                        <artifactId>example-plugin</artifactId>
+                        <version>${jackson.version}</version>
+                        <dependencies>
+                          <dependency>
+                            <groupId>com.example</groupId>
+                            <artifactId>plugin-dep</artifactId>
+                            <version>${jackson.version}</version>
+                          </dependency>
+                        </dependencies>
+                      </plugin>
+                    </plugins>
+                  </build>
+                </project>
+                """;
+
+        PomEdit.Result result = PomEdit.apply(pom, JACKSON, "2.9.10", "2.25.4");
+
+        assertThat(result.changedIn()).isEqualTo("property");
+        assertThat(result.alsoChanges()).containsExactly(
+                "com.fasterxml.jackson.core:jackson-core",
+                "org.example:example-plugin",
+                "com.example:plugin-dep");
+        assertThat(result.text()).contains("<jackson.version>2.25.4</jackson.version>");
+    }
+
+    @Test
+    void addsTheEntryToAnEmptyDependenciesElement() throws Exception {
+        String pom = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <project xmlns="http://maven.apache.org/POM/4.0.0">
+                  <modelVersion>4.0.0</modelVersion>
+                  <groupId>com.example</groupId>
+                  <artifactId>svc</artifactId>
+                  <version>1.0.0</version>
+                  <dependencyManagement>
+                    <dependencies>
+                    </dependencies>
+                  </dependencyManagement>
+                </project>
+                """;
+        String expected = pom.replace("    </dependencies>",
+                "      <dependency>\n"
+                        + "        <groupId>com.fasterxml.jackson.core</groupId>\n"
+                        + "        <artifactId>jackson-databind</artifactId>\n"
+                        + "        <version>2.25.4</version>\n"
+                        + "      </dependency>\n"
+                        + "    </dependencies>");
+
+        PomEdit.Result result = PomEdit.apply(pom, JACKSON, "2.9.10", "2.25.4");
+
+        assertThat(result.changedIn()).isEqualTo("dependencyManagement");
+        assertThat(result.text()).isEqualTo(expected);
     }
 
     @Test
@@ -574,6 +689,14 @@ class PomEditTest {
                 """, JACKSON))
                 .isInstanceOf(EditException.class)
                 .hasMessageContaining("unresolved property");
+        assertThat(PomEdit.setsVersion("""
+                <project>
+                  <profiles><profile><dependencies><dependency>
+                    <groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId>
+                    <version>2.9.10</version>
+                  </dependency></dependencies></profile></profiles>
+                </project>
+                """, JACKSON)).isTrue();
         assertThat(PomEdit.modules("<project></project>")).isEmpty();
         assertThat(PomEdit.setsVersion("""
                 <project><dependencies><dependency>

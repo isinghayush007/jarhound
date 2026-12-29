@@ -604,7 +604,7 @@ class ApplyUpgradeToolTest {
                     "Pass `version`");
             assertRefused(call(client, Map.of("service", "svc", "package", JACKSON, "options", List.of("${x}"))),
                     "plain version");
-            assertRefused(call(client, Map.of("service", "svc", "package", JACKSON, "options", List.of("姠"))),
+            assertRefused(call(client, Map.of("service", "svc", "package", JACKSON, "options", List.of("bad version"))),
                     "plain version");
             assertRefused(call(client, Map.of(
                     "service", "svc", "package", JACKSON, "options", List.of("2.15.0", "1.0"))),
@@ -818,6 +818,45 @@ class ApplyUpgradeToolTest {
             assertRefused(call(server.client(), Map.of("service", "svc", "package", JACKSON, "version", "2.15.0")),
                     "managed entry");
             assertThat(Files.readString(pom)).isEqualTo(managedWithoutVersion);
+        }
+    }
+
+
+    @Test
+    void doesNotAskAQuestionWhenTheEditWouldBeRefused() throws Exception {
+        Path workspace = workspaceWith("svc", """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <project xmlns="http://maven.apache.org/POM/4.0.0">
+                  <modelVersion>4.0.0</modelVersion>
+                  <groupId>com.example</groupId>
+                  <artifactId>svc</artifactId>
+                  <version>1.0.0</version>
+                  <dependencies>
+                    <dependency>
+                      <groupId>com.fasterxml.jackson.core</groupId>
+                      <artifactId>jackson-databind</artifactId>
+                      <version>${missing.version}</version>
+                    </dependency>
+                  </dependencies>
+                </project>
+                """);
+        byte[] before = Files.readAllBytes(workspace.resolve("svc/pom.xml"));
+        Path config = enabledConfig();
+        Path bin = fakeMvn(this.tempDir.resolve("bin"), JACKSON + ":2.9.10");
+
+        try (var server = McpWorkspaceServer.start(workspace, config, withPath(bin), List.of())) {
+            AtomicInteger asked = new AtomicInteger();
+            McpSyncElicitationHandler<ElicitFormRequest> handler = form -> {
+                asked.incrementAndGet();
+                return ElicitResult.cancel();
+            };
+
+            assertRefused(call(server.client(), Map.of(
+                    "service", "svc", "package", JACKSON, "version", "3.0.0"), handler), "not defined");
+            assertRefused(call(server.client(), Map.of(
+                    "service", "svc", "package", JACKSON, "options", List.of("2.15.0", "3.0.0")), handler), "not defined");
+            assertThat(asked.get()).isZero();
+            assertThat(Files.readAllBytes(workspace.resolve("svc/pom.xml"))).isEqualTo(before);
         }
     }
 
