@@ -13,8 +13,10 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import org.jline.reader.Completer;
@@ -42,6 +44,9 @@ final class Terminal {
     private final PrintStream err;
     private final boolean systemStreams;
     private final ReentrantLock interactionLock = new ReentrantLock();
+    private final ReentrantLock inputLock = new ReentrantLock();
+    private final Condition inputChanged = inputLock.newCondition();
+    private final StringBuilder pendingInput = new StringBuilder();
     private final Object printLock = new Object();
     private final AtomicReference<Thread> workingThread = new AtomicReference<>();
     private final AtomicBoolean stopped = new AtomicBoolean();
@@ -50,6 +55,9 @@ final class Terminal {
     private volatile LineReader lineReader;
     private volatile LineReader answerReader;
     private volatile ExecutorService answerExecutor;
+    private volatile Attributes originalAttributes;
+    private volatile Thread inputWatcher;
+    private volatile boolean closed;
     private long lastEmptyInterruptNanos;
 
     Terminal(InputStream in, PrintStream out, PrintStream err) {
@@ -113,6 +121,18 @@ final class Terminal {
             }
         });
         this.jline = terminal;
+        Attributes original = terminal.getAttributes();
+        this.originalAttributes = original;
+        Attributes session = new Attributes(original);
+        session.setLocalFlag(Attributes.LocalFlag.ISIG, false);
+        session.setLocalFlag(Attributes.LocalFlag.ICANON, false);
+        session.setLocalFlag(Attributes.LocalFlag.ECHO, false);
+        session.setLocalFlag(Attributes.LocalFlag.IEXTEN, false);
+        terminal.setAttributes(session);
+        inputWatcher = Thread.ofPlatform()
+                .daemon(true)
+                .name("jarhound-terminal-input")
+                .start(this::watchInput);
     }
 
     // Handles Ctrl-C as a key while reading a line so JLine never races an OS signal with its input reader.
@@ -123,15 +143,78 @@ final class Terminal {
         reader.getKeyMaps().get(LineReader.MAIN).bind(new Reference(INTERRUPT_WIDGET), "\u0003");
     }
 
-    private <T> T withInterruptAsKey(Supplier<T> read) {
-        Attributes original = jline.getAttributes();
-        Attributes quiet = new Attributes(original);
-        quiet.setLocalFlag(Attributes.LocalFlag.ISIG, false);
-        jline.setAttributes(quiet);
+    // The session keeps signals off, so while work runs this watcher turns a typed ^C into an interrupt
+    // and keeps any other typed keys for the next prompt.
+    private void watchInput() {
+        while (true) {
+            inputLock.lock();
+            try {
+                while (!closed && !watchingInput()) {
+                    inputChanged.await();
+                }
+                if (closed) {
+                    return;
+                }
+                int character;
+                try {
+                    character = jline.reader().read(25L);
+                } catch (IOException | RuntimeException e) {
+                    if (closed) {
+                        return;
+                    }
+                    inputChanged.await(25, TimeUnit.MILLISECONDS);
+                    continue;
+                }
+                if (closed) {
+                    return;
+                }
+                if (character == 3) {
+                    Thread worker = workingThread.get();
+                    if (worker != null) {
+                        stopped.set(true);
+                        worker.interrupt();
+                    } else {
+                        pendingInput.appendCodePoint(character);
+                    }
+                } else if (character >= 0) {
+                    pendingInput.appendCodePoint(character);
+                } else if (character == -1) {
+                    inputChanged.await(25, TimeUnit.MILLISECONDS);
+                }
+            } catch (InterruptedException e) {
+                if (closed) {
+                    return;
+                }
+            } finally {
+                inputLock.unlock();
+            }
+        }
+    }
+
+    private boolean watchingInput() {
+        return workingThread.get() != null && !questionOpen;
+    }
+
+    private void signalInputChanged() {
+        inputLock.lock();
         try {
+            inputChanged.signalAll();
+        } finally {
+            inputLock.unlock();
+        }
+    }
+
+    private <T> T readLineWithInputLock(LineReader reader, Supplier<T> read) {
+        inputLock.lock();
+        try {
+            if (pendingInput.length() > 0) {
+                String pending = pendingInput.toString();
+                pendingInput.setLength(0);
+                reader.runMacro(pending);
+            }
             return read.get();
         } finally {
-            jline.setAttributes(original);
+            inputLock.unlock();
         }
     }
 
@@ -162,7 +245,7 @@ final class Terminal {
         while (true) {
             String line;
             try {
-                line = withInterruptAsKey(() -> lineReader.readLine(PROMPT));
+                line = readLineWithInputLock(lineReader, () -> lineReader.readLine(PROMPT));
             } catch (UserInterruptException e) {
                 Thread.interrupted();
                 String partial = e.getPartialLine();
@@ -193,11 +276,13 @@ final class Terminal {
         Thread.interrupted();
         stopped.set(false);
         workingThread.set(Thread.currentThread());
+        signalInputChanged();
     }
 
     void endWork() {
         workingThread.set(null);
         Thread.interrupted();
+        signalInputChanged();
     }
 
     boolean wasStopped() {
@@ -208,10 +293,12 @@ final class Terminal {
     void beginQuestion() {
         interactionLock.lock();
         questionOpen = true;
+        signalInputChanged();
     }
 
     void endQuestion() {
         questionOpen = false;
+        signalInputChanged();
         interactionLock.unlock();
     }
 
@@ -245,7 +332,7 @@ final class Terminal {
     private Optional<String> readAnswerLine() {
         Future<Optional<String>> future = answerExecutor.submit(() -> {
             try {
-                return withInterruptAsKey(() -> Optional.of(answerReader.readLine("")));
+                return readLineWithInputLock(answerReader, () -> Optional.of(answerReader.readLine("")));
             } catch (UserInterruptException e) {
                 Thread.interrupted();
                 return Optional.of("/cancel");
@@ -309,12 +396,38 @@ final class Terminal {
     }
 
     void close() {
+        Thread watcher;
+        inputLock.lock();
+        try {
+            closed = true;
+            inputChanged.signalAll();
+            watcher = inputWatcher;
+            inputWatcher = null;
+        } finally {
+            inputLock.unlock();
+        }
+        if (watcher != null) {
+            watcher.interrupt();
+            try {
+                watcher.join(200);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
         synchronized (printLock) {
             org.jline.terminal.Terminal terminal = jline;
+            Attributes original = originalAttributes;
             jline = null;
             lineReader = null;
             answerReader = null;
             if (terminal != null) {
+                if (original != null) {
+                    try {
+                        terminal.setAttributes(original);
+                    } catch (RuntimeException ignored) {
+                        // The terminal is already gone.
+                    }
+                }
                 try {
                     terminal.close();
                 } catch (IOException ignored) {
