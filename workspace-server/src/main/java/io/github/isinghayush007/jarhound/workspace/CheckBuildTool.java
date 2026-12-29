@@ -99,29 +99,28 @@ final class CheckBuildTool {
             return McpSyncResponse.<CallToolOutcome>result(error(e.getMessage()));
         }
         Path directory = scanner.directory(service);
-        if (!running.add(directory)) {
-            return McpSyncResponse.<CallToolOutcome>result(
-                    error("A build is already running for service " + service.name() + ". Wait for it to finish."));
+        if (running.contains(directory)) {
+            return McpSyncResponse.<CallToolOutcome>result(error(runningError(service)));
         }
         long timeoutMs = settings.buildTimeoutMs();
         if (context.progressToken() == null) {
-            try {
-                return McpSyncResponse.<CallToolOutcome>result(build(service, directory, timeoutMs, diagnostics, null));
-            } finally {
-                running.remove(directory);
-            }
+            return McpSyncResponse.<CallToolOutcome>result(build(service, directory, timeoutMs, diagnostics, null));
         }
-        // The SDK lets a sync handler run on when the client gives up. That is acceptable here
-        // because the build timeout limits how long it runs.
+        // A cancelled streaming call interrupts this body and stops Maven; a non-streaming sync
+        // handler runs on after the client gives up, which is acceptable because the build timeout
+        // limits it.
         return McpSyncResponse.streaming(notifier -> {
             BuildProgress progress = new BuildProgress(notifier);
             try {
                 return build(service, directory, timeoutMs, diagnostics, progress);
             } finally {
                 progress.finish();
-                running.remove(directory);
             }
         });
+    }
+
+    private static String runningError(ServiceInfo service) {
+        return "A build is already running for service " + service.name() + ". Wait for it to finish.";
     }
 
     private CallToolOutcome build(
@@ -130,29 +129,40 @@ final class CheckBuildTool {
             long timeoutMs,
             DiagnosticContext diagnostics,
             BuildProgress progress) {
-        BuildOutput output =
-                new BuildOutput(scanner.root(), service.name(), progress == null ? null : progress::goalStarted);
-        BuildResult result = MavenInterceptor.wrap(maven, diagnostics)
-                .build(COMMAND, directory, timeoutMs, output::accept);
-        if (result.status() == BuildResult.Status.START_FAILED) {
-            return error(output.clean(result.error()));
+        if (!running.add(directory)) {
+            return error(runningError(service));
         }
-        boolean passed = result.status() == BuildResult.Status.PASSED;
-        String status = switch (result.status()) {
-            case PASSED -> "passed";
-            case FAILED -> "failed";
-            case TIMED_OUT -> "timed_out";
-            case START_FAILED -> throw new IllegalStateException("Start failure was already handled");
-        };
-        diagnostics.add("outcome", status);
-        Map<String, Object> content = new LinkedHashMap<>();
-        content.put("service", service.name());
-        content.put("status", status);
-        content.put("durationMs", result.durationMs());
-        content.put("failedStep", passed ? null : output.failedStep());
-        content.put("errors", passed ? List.of() : output.errors());
-        content.put("warnings", result.warnings().stream().map(output::clean).toList());
-        return CallToolResult.builder().structuredContent(content).build();
+        try {
+            BuildOutput output =
+                    new BuildOutput(scanner.root(), service.name(), progress == null ? null : progress::goalStarted);
+            BuildResult result = MavenInterceptor.wrap(maven, diagnostics)
+                    .build(COMMAND, directory, timeoutMs, output::accept);
+            if (result.status() == BuildResult.Status.START_FAILED) {
+                return error(output.clean(result.error()));
+            }
+            boolean passed = result.status() == BuildResult.Status.PASSED;
+            String status = switch (result.status()) {
+                case PASSED -> "passed";
+                case FAILED -> "failed";
+                case TIMED_OUT -> "timed_out";
+                case START_FAILED -> throw new IllegalStateException("Start failure was already handled");
+            };
+            diagnostics.add("outcome", status);
+            List<String> errors = passed ? List.of() : output.errors();
+            if (result.status() == BuildResult.Status.FAILED && errors.isEmpty()) {
+                errors = output.fallbackErrors(result.error());
+            }
+            Map<String, Object> content = new LinkedHashMap<>();
+            content.put("service", service.name());
+            content.put("status", status);
+            content.put("durationMs", result.durationMs());
+            content.put("failedStep", passed ? null : output.failedStep());
+            content.put("errors", errors);
+            content.put("warnings", result.warnings().stream().map(output::clean).toList());
+            return CallToolResult.builder().structuredContent(content).build();
+        } finally {
+            running.remove(directory);
+        }
     }
 
     private static CallToolResult error(String message) {

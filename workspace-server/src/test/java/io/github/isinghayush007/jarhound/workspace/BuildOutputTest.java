@@ -145,4 +145,70 @@ class BuildOutputTest {
         assertThat(output.errors().stream().mapToInt(String::length).sum()).isLessThanOrEqualTo(4_000);
         assertThat(String.join("", output.errors())).contains("line 0");
     }
+
+    @Test
+    void collectsAllAssertJMessageLinesAndDropsTheBareSummaryLine() {
+        BuildOutput output = new BuildOutput(Path.of("/home/user/workspace"), "assertj-fail", null);
+
+        output.accept("[INFO] --- surefire:3.2.5:test (default-test) @ assertj-fail ---");
+        output.accept("[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.083 s "
+                + "<<< FAILURE! -- in demo.SumTest");
+        output.accept("[ERROR] demo.SumTest.assertjFails -- Time elapsed: 0.054 s <<< FAILURE!");
+        output.accept("org.opentest4j.AssertionFailedError: ");
+        output.accept("");
+        output.accept("expected: 6");
+        output.accept(" but was: 4");
+        output.accept("\tat demo.SumTest.assertjFails(SumTest.java:4)");
+        output.accept("[INFO] ");
+        output.accept("[INFO] Results:");
+        output.accept("[ERROR] Failures: ");
+        output.accept("[ERROR]   SumTest.assertjFails:4 ");
+        output.accept("expected: 6");
+        output.accept(" but was: 4");
+        output.accept("[INFO] ");
+        output.accept("[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0");
+        output.accept("[INFO] BUILD FAILURE");
+        output.accept("[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.5:test "
+                + "(default-test) on project assertj-fail: There are test failures.");
+
+        assertThat(output.errors()).containsExactly(
+                "demo.SumTest.assertjFails: org.opentest4j.AssertionFailedError: expected: 6 but was: 4",
+                "Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.5:test "
+                        + "(default-test) on project assertj-fail: There are test failures.");
+    }
+
+    @Test
+    void limitsTheMessageOfOneFailedTestToAboutThreeHundredCharacters() {
+        BuildOutput output = new BuildOutput(Path.of("/home/user/workspace"), "long", null);
+
+        output.accept("[ERROR] demo.LongTest.fails -- Time elapsed: 0.054 s <<< FAILURE!");
+        for (int i = 0; i < 20; i++) {
+            output.accept("message line number " + i + " " + "x".repeat(40));
+        }
+        output.accept("\tat demo.LongTest.fails(LongTest.java:4)");
+
+        assertThat(output.errors()).singleElement().asString()
+                .startsWith("demo.LongTest.fails: message line number 0 ")
+                .hasSizeLessThanOrEqualTo("demo.LongTest.fails: ".length() + 300)
+                .doesNotContain("\tat ");
+    }
+
+    @Test
+    void fallsBackToTheLastOutputLinesWhenMavenPrintedNoErrorLine() {
+        BuildOutput output = new BuildOutput(Path.of("/home/user/workspace"), "jvmconfig", null);
+
+        output.accept("Unrecognized VM option 'NoSuchOption'");
+        output.accept("Error: Could not create the Java Virtual Machine.");
+        output.accept("Error: A fatal exception has occurred. Program will exit.");
+
+        assertThat(output.fallbackErrors("Maven exited with code 1.")).containsExactly(
+                "Unrecognized VM option 'NoSuchOption'",
+                "Error: Could not create the Java Virtual Machine.",
+                "Error: A fatal exception has occurred. Program will exit.");
+
+        BuildOutput quiet = new BuildOutput(Path.of("/home/user/workspace"), "quiet", null);
+        quiet.accept("[INFO] --- compiler:3.13.0:compile (default-compile) @ quiet ---");
+        assertThat(quiet.fallbackErrors("Maven exited with code 137."))
+                .containsExactly("Maven exited with code 137.");
+    }
 }

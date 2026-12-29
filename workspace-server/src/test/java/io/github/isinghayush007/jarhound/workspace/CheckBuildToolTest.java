@@ -528,6 +528,8 @@ class CheckBuildToolTest {
         writePom(workspace.resolve("signal"), pom("com.example", "signal", "1.0.0", ""));
         writePom(workspace.resolve("control"), pom("com.example", "control", "1.0.0", ""));
         writePom(workspace.resolve("big"), pom("com.example", "big", "1.0.0", ""));
+        writePom(workspace.resolve("badopt"), pom("com.example", "badopt", "1.0.0", ""));
+        writePom(workspace.resolve("nooutput"), pom("com.example", "nooutput", "1.0.0", ""));
         Path bin = fakeMvn(
                 """
                 #!/bin/sh
@@ -547,6 +549,13 @@ class CheckBuildToolTest {
                     awk 'BEGIN { s=""; for (j=0;j<300;j++) s=s "x"; for (i=0;i<200000;i++) print "[ERROR] " s " line " i }'
                     exit 1
                     ;;
+                  badopt)
+                    echo "Unrecognized VM option 'NoSuchOption'"
+                    echo "Error: Could not create the Java Virtual Machine."
+                    echo "Error: A fatal exception has occurred. Program will exit."
+                    exit 1
+                    ;;
+                  nooutput) exit 1 ;;
                 esac
                 """);
 
@@ -566,7 +575,7 @@ class CheckBuildToolTest {
                     .containsEntry("service", "signal")
                     .containsEntry("status", "failed")
                     .containsEntry("failedStep", "compiler:compile");
-            assertThat(errors(signal)).isEmpty();
+            assertThat(errors(signal)).singleElement().asString().startsWith("Maven exited with code ");
 
             Map<String, Object> control = content(checkBuild(client, "control"));
             assertThat(control)
@@ -585,14 +594,84 @@ class CheckBuildToolTest {
             assertThat(errors(big)).isNotEmpty().hasSizeLessThanOrEqualTo(20);
             assertThat(errors(big).stream().mapToInt(String::length).sum()).isLessThanOrEqualTo(4_000);
 
+            Map<String, Object> badopt = content(checkBuild(client, "badopt"));
+            assertThat(badopt)
+                    .containsEntry("service", "badopt")
+                    .containsEntry("status", "failed")
+                    .containsEntry("failedStep", null);
+            assertThat(errors(badopt)).containsExactly(
+                    "Unrecognized VM option 'NoSuchOption'",
+                    "Error: Could not create the Java Virtual Machine.",
+                    "Error: A fatal exception has occurred. Program will exit.");
+
+            Map<String, Object> nooutput = content(checkBuild(client, "nooutput"));
+            assertThat(nooutput)
+                    .containsEntry("service", "nooutput")
+                    .containsEntry("status", "failed")
+                    .containsEntry("failedStep", null);
+            assertThat(errors(nooutput)).containsExactly("Maven exited with code 1.");
+
             assertThat(server.stderrLines()).noneMatch(line -> line.contains("xxxx"));
             assertThat(server.stdoutLines()).allMatch(line -> line.startsWith("{") && line.endsWith("}"));
-            List<String> diagnostics = server.awaitDiagnosticLines(4);
-            assertThat(diagnostics).hasSize(4);
+            List<String> diagnostics = server.awaitDiagnosticLines(6);
+            assertThat(diagnostics).hasSize(6);
             assertThat(diagnostics.get(0)).contains("outcome=\"passed\"");
             assertThat(diagnostics.get(1)).contains("outcome=\"failed\"");
             assertThat(diagnostics.get(2)).contains("outcome=\"failed\"");
             assertThat(diagnostics.get(3)).contains("outcome=\"failed\"");
+            assertThat(diagnostics.get(4)).contains("outcome=\"failed\"");
+            assertThat(diagnostics.get(5)).contains("outcome=\"failed\"");
+        }
+    }
+
+
+    @Test
+    void cancellingABuildStopsMavenAndItsChildren() throws Exception {
+        Path workspace = tempDir.resolve("workspace");
+        writePom(workspace.resolve("orders-service"), pom("com.example", "orders-service", "1.0.0", ""));
+        Path parentPid = tempDir.resolve("parent.pid");
+        Path childPid = tempDir.resolve("child.pid");
+        Path bin = fakeMvn(
+                """
+                #!/bin/sh
+                echo $$ > '%s'
+                sleep 120 &
+                echo $! > '%s'
+                echo "[INFO] --- compiler:3.13.0:compile (default-compile) @ orders-service ---"
+                wait
+                """
+                        .formatted(parentPid, childPid));
+
+        try (var server = McpWorkspaceServer.start(
+                workspace, enabledConfig(60_000), withPath(bin), List.of(), params -> {
+                })) {
+            CompletableFuture<Throwable> failed = new CompletableFuture<>();
+            Thread call = Thread.ofVirtual().start(() -> {
+                try {
+                    checkBuild(server.client(), "orders-service");
+                    failed.complete(null);
+                } catch (Throwable e) {
+                    failed.complete(e);
+                }
+            });
+            awaitFile(parentPid, 5_000);
+            awaitFile(childPid, 5_000);
+            long parent = Long.parseLong(Files.readString(parentPid).strip());
+            long child = Long.parseLong(Files.readString(childPid).strip());
+
+            call.interrupt();
+            call.join(5_000);
+            assertThat(failed.get(5, TimeUnit.SECONDS)).isNotNull();
+
+            awaitDead(parent, 5_000);
+            awaitDead(child, 5_000);
+            List<String> diagnostics = server.awaitDiagnosticLines(1);
+            assertThat(diagnostics).hasSize(1);
+            assertThat(diagnostics.get(0))
+                    .contains("tool=\"check_build\"")
+                    .contains("downstream-maven-calls=\"1\"")
+                    .contains("downstream-maven-failures=\"1\"")
+                    .contains("Maven was interrupted.");
         }
     }
 

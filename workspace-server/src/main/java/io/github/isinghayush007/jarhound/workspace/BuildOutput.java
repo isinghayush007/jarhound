@@ -1,7 +1,9 @@
 package io.github.isinghayush007.jarhound.workspace;
 
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -14,6 +16,10 @@ final class BuildOutput {
 
     private static final int MAX_ERROR_LINES = 20;
     private static final int MAX_ERROR_CHARS = 4_000;
+    private static final int MAX_TEST_MESSAGE_CHARS = 300;
+    private static final int MAX_RECENT_LINES = 20;
+    private static final int MAX_FALLBACK_LINES = 5;
+    private static final int MAX_FALLBACK_LINE_CHARS = 500;
     private static final Pattern ANSI = Pattern.compile("\\x1B\\[[0-9;?]*[ -/]*[@-~]");
     private static final Pattern CONTROLS = Pattern.compile("\\p{Cntrl}");
     private static final Pattern REACTOR =
@@ -25,7 +31,8 @@ final class BuildOutput {
             "^([\\w$]+)\\(([\\w$.]+)\\)\\s+(?:--\\s+)?Time elapsed:.*<<<\\s*(?:FAILURE|ERROR)!.*$");
     private static final Pattern REACTOR_SUMMARY = Pattern.compile(
             "^.*\\.{4,}\\s+(?:SUCCESS|FAILURE|SKIPPED)(?:\\s+\\[[^]]*])?\\s*$");
-    private static final Pattern SUMMARY_LINE = Pattern.compile("^([\\w$.]+)\\.([\\w$]+):(\\d+)\\s+(.*)$");
+    private static final Pattern SUMMARY_LINE = Pattern.compile("^([\\w$.]+)\\.([\\w$]+):(\\d+)(?:\\s+(.*))?$");
+    private static final Pattern LEVEL = Pattern.compile("^\\[[A-Z]+]");
     private static final Pattern STACK_FRAME = Pattern.compile("^at\\s+[\\w$.<>]+\\(.*\\)$");
 
     private final Path workspaceRoot;
@@ -34,6 +41,8 @@ final class BuildOutput {
     private final List<String> errors = new ArrayList<>();
     private final Set<String> seenErrors = new HashSet<>();
     private final Set<String> emittedTests = new HashSet<>();
+    private final Deque<String> recentOutput = new ArrayDeque<>();
+    private final StringBuilder pendingTestMessage = new StringBuilder();
     private int errorChars;
     private String lastGoal;
     private String reactorPosition;
@@ -49,7 +58,13 @@ final class BuildOutput {
     synchronized void accept(String rawLine) {
         String line = rawLine.indexOf('\u001B') >= 0 ? ANSI.matcher(rawLine).replaceAll("") : rawLine;
         String trimmed = line.strip();
-        if (handlePendingTest(line, trimmed)) {
+        if (!trimmed.isEmpty()) {
+            if (recentOutput.size() == MAX_RECENT_LINES) {
+                recentOutput.removeFirst();
+            }
+            recentOutput.addLast(trimmed);
+        }
+        if (pendingTest != null && handlePendingTest(line, trimmed)) {
             return;
         }
         if (trimmed.startsWith("[INFO]")) {
@@ -70,6 +85,30 @@ final class BuildOutput {
 
     synchronized List<String> errors() {
         return List.copyOf(errors);
+    }
+
+    /** Returns the last short output lines when Maven failed without printing an error line. */
+    synchronized List<String> fallbackErrors(String error) {
+        List<String> fallback = new ArrayList<>();
+        for (String line : recentOutput) {
+            if (line.startsWith("[INFO]")
+                    || line.startsWith("[WARNING]")
+                    || line.startsWith("[ERROR]")
+                    || line.startsWith("[FATAL]")) {
+                continue;
+            }
+            String cleaned = clean(line);
+            if (cleaned.isEmpty() || isNoise(cleaned)) {
+                continue;
+            }
+            fallback.add(cleaned.length() <= MAX_FALLBACK_LINE_CHARS
+                    ? cleaned
+                    : cleaned.substring(0, MAX_FALLBACK_LINE_CHARS));
+        }
+        if (fallback.size() > MAX_FALLBACK_LINES) {
+            fallback = fallback.subList(fallback.size() - MAX_FALLBACK_LINES, fallback.size());
+        }
+        return fallback.isEmpty() ? List.of(clean(error)) : List.copyOf(fallback);
     }
 
     /** Makes workspace paths relative, shortens the home folder to ~ and removes control characters. */
@@ -149,30 +188,34 @@ final class BuildOutput {
     }
 
     private boolean handlePendingTest(String line, String trimmed) {
-        if (pendingTest == null) {
-            return false;
-        }
         if (trimmed.isEmpty()) {
             return true;
         }
         if (isStackFrame(line)) {
-            addError(pendingTest);
-            emittedTests.add(testKey(pendingTest));
-            pendingTest = null;
+            finishPendingTest();
             return true;
         }
-        if (trimmed.startsWith("[ERROR]") || trimmed.startsWith("[FATAL]") || trimmed.startsWith("[INFO]")
-                || trimmed.startsWith("[WARNING]")) {
-            addError(pendingTest);
-            emittedTests.add(testKey(pendingTest));
-            pendingTest = null;
+        if (LEVEL.matcher(trimmed).find()) {
+            finishPendingTest();
             return false;
         }
-        String message = clean(trimmed);
-        addError(message.isEmpty() ? pendingTest : pendingTest + ": " + message);
-        emittedTests.add(testKey(pendingTest));
-        pendingTest = null;
+        if (pendingTestMessage.length() < MAX_TEST_MESSAGE_CHARS) {
+            if (!pendingTestMessage.isEmpty()) {
+                pendingTestMessage.append(' ');
+            }
+            int remaining = MAX_TEST_MESSAGE_CHARS - pendingTestMessage.length();
+            pendingTestMessage.append(trimmed.length() <= remaining ? trimmed : trimmed.substring(0, remaining));
+        }
         return true;
+    }
+
+    private void finishPendingTest() {
+        String test = pendingTest;
+        pendingTest = null;
+        String message = pendingTestMessage.toString().strip();
+        pendingTestMessage.setLength(0);
+        addError(message.isEmpty() ? test : test + ": " + message);
+        emittedTests.add(testKey(test));
     }
 
     private void handleError(String message) {
@@ -200,7 +243,8 @@ final class BuildOutput {
                 String key = simpleName(summary.group(1)) + "." + summary.group(2);
                 if (!emittedTests.contains(key)) {
                     emittedTests.add(key);
-                    addError(key + ": " + summary.group(4).strip());
+                    String detail = summary.group(4) == null ? "" : summary.group(4).strip();
+                    addError(detail.isEmpty() ? key : key + ": " + detail);
                 }
                 return;
             }
