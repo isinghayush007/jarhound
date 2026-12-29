@@ -49,7 +49,7 @@ final class WorkspaceScanner {
         return root.resolve(service.path()).normalize();
     }
 
-    /** Records a pom.xml in this folder as a service, or else visits its non-hidden child folders. */
+    /** Records a pom.xml in this folder as a service or a problem, or else visits its non-hidden child folders. */
     private void walk(Path directory, Path relative, List<ServiceInfo> services, List<Problem> problems) {
         Path pom = directory.resolve(POM);
         String pomPath = displayPath(relative.resolve(POM));
@@ -149,7 +149,6 @@ final class WorkspaceScanner {
         return builder;
     }
 
-    /** Returns the first direct child element with the given local name, or null. */
     private static Element child(Element parent, String name) {
         for (Node node = parent.getFirstChild(); node != null; node = node.getNextSibling()) {
             if (node instanceof Element element && name.equals(localName(element))) {
@@ -159,7 +158,6 @@ final class WorkspaceScanner {
         return null;
     }
 
-    /** Returns the trimmed text of a child element, or null when it is missing or blank. */
     private static String text(Element parent, String name) {
         Element element = child(parent, name);
         if (element == null) {
@@ -182,7 +180,6 @@ final class WorkspaceScanner {
         return first != null ? first : second;
     }
 
-    /** Names a service after its folder, or after the workspace root when the pom sits at the root. */
     private String serviceName(Path relative) {
         return ".".equals(displayPath(relative)) ? rootName() : relative.getFileName().toString();
     }
@@ -192,7 +189,6 @@ final class WorkspaceScanner {
         return fileName != null && !fileName.toString().isEmpty() ? fileName.toString() : root.toString();
     }
 
-    /** Returns a display path with forward slashes, using '.' for the root itself. */
     private static String displayPath(Path relative) {
         if (relative.toString().isEmpty()) {
             return ".";
@@ -200,7 +196,6 @@ final class WorkspaceScanner {
         return relative.toString().replace(File.separatorChar, '/');
     }
 
-    /** Turns an exception message into one line, falling back to its class name when there is none. */
     private static String message(Throwable failure) {
         String message = failure.getMessage();
         if (message == null || message.isBlank()) {

@@ -146,8 +146,8 @@ final class McpWorkspaceServer implements AutoCloseable {
         }
     }
 
-    @Override
     /** Closes the transport, stops the server process and waits for the output pumps to finish. */
+    @Override
     public void close() throws InterruptedException {
         transport.close();
         if (!process.waitFor(5, TimeUnit.SECONDS)) {
