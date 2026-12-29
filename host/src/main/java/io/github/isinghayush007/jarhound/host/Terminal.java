@@ -317,6 +317,14 @@ final class Terminal {
         return stopped.get();
     }
 
+    boolean usesJLine() {
+        return lineReader != null;
+    }
+
+    boolean inQuestion() {
+        return questionOpen;
+    }
+
     /** Begins one question to the user; a second question waits until this one ends. */
     void beginQuestion() {
         interactionLock.lock();
@@ -415,10 +423,10 @@ final class Terminal {
     }
 
     /** Prints a line above the one being typed; question lines and open questions stay in its way. */
-    void notice(String line) {
+    boolean notice(String line) {
         synchronized (printLock) {
             if (questionOpen) {
-                return;
+                return false;
             }
             if (lineReader != null) {
                 lineReader.printAbove(withoutControl(line));
@@ -426,6 +434,7 @@ final class Terminal {
                 err.println(withoutControl(line));
                 err.flush();
             }
+            return true;
         }
     }
 

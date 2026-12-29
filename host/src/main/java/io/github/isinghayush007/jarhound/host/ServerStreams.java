@@ -37,16 +37,19 @@ final class ServerStreams {
 
     private final ServerConnections connections;
     private final ResultCache cache;
+    private final Terminal terminal;
     private final DiagnosticLogger diagnostics = new DiagnosticLogger();
     private final Object lock = new Object();
     private final Map<String, ServerStream> streams = new LinkedHashMap<>();
     private final Set<String> askedUris = new LinkedHashSet<>();
-    private boolean closed;
+    private volatile boolean closed;
     private final List<PendingChange> pending = new ArrayList<>();
+    private Thread flusher;
 
-    ServerStreams(ServerConnections connections, ResultCache cache) {
+    ServerStreams(ServerConnections connections, ResultCache cache, Terminal terminal) {
         this.connections = connections;
         this.cache = cache;
+        this.terminal = terminal;
     }
 
     void start(List<Target> targets) {
@@ -58,19 +61,31 @@ final class ServerStreams {
                 streams.put(target.name(), new ServerStream(target, connections, cache, this));
             }
             streams.values().forEach(ServerStream::start);
+            flusher = Thread.ofPlatform().daemon(true).name("jarhound-notices").start(this::flushLoop);
         }
     }
 
     void close() {
         List<ServerStream> toClose;
+        Thread toStop;
         synchronized (lock) {
             if (closed) {
                 return;
             }
             closed = true;
             toClose = List.copyOf(streams.values());
+            toStop = flusher;
+            flusher = null;
         }
         toClose.forEach(ServerStream::close);
+        if (toStop != null && toStop != Thread.currentThread()) {
+            toStop.interrupt();
+            try {
+                toStop.join(2000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
     }
 
     void attach(String server, String uri) {
@@ -102,13 +117,75 @@ final class ServerStreams {
                 PendingChange change = batch.get(start++);
                 byServer.computeIfAbsent(change.server, ignored -> new LinkedHashSet<>()).add(change.text);
             }
-            byServer.forEach((server, texts) -> terminal.status(server + ": " + String.join("; ", texts)));
+            byServer.forEach((server, texts) -> terminal.notice(server + ": " + String.join("; ", texts)));
+        }
+    }
+
+    // Prints a closed one-second window while the user is typing, so change lines show above the prompt.
+    private void flushLoop() {
+        while (!closed) {
+            try {
+                synchronized (pending) {
+                    if (!terminal.usesJLine() || terminal.inQuestion()) {
+                        pending.wait(200);
+                        continue;
+                    }
+                    if (pending.isEmpty()) {
+                        pending.wait(1000);
+                        continue;
+                    }
+                    long wait = pending.get(0).atMillis + 1000 - System.currentTimeMillis();
+                    if (wait > 0) {
+                        pending.wait(wait);
+                        continue;
+                    }
+                }
+                flushReadyWindow();
+            } catch (InterruptedException e) {
+                return;
+            } catch (RuntimeException e) {
+                LOG.warn("Could not print change notices", e);
+            }
+        }
+    }
+
+    private void flushReadyWindow() {
+        synchronized (pending) {
+            if (pending.isEmpty() || !terminal.usesJLine() || terminal.inQuestion()) {
+                return;
+            }
+            long windowStart = pending.get(0).atMillis;
+            if (System.currentTimeMillis() - windowStart < 1000) {
+                return;
+            }
+            int end = 0;
+            while (end < pending.size() && pending.get(end).atMillis - windowStart < 1000) {
+                end++;
+            }
+            Map<String, List<PendingChange>> byServer = new LinkedHashMap<>();
+            for (int index = 0; index < end; index++) {
+                PendingChange change = pending.get(index);
+                byServer.computeIfAbsent(change.server, ignored -> new ArrayList<>()).add(change);
+            }
+            List<PendingChange> keep = new ArrayList<>();
+            for (Map.Entry<String, List<PendingChange>> entry : byServer.entrySet()) {
+                Set<String> texts = new LinkedHashSet<>();
+                entry.getValue().forEach(change -> texts.add(change.text));
+                if (!terminal.notice(entry.getKey() + ": " + String.join("; ", texts))) {
+                    keep.addAll(entry.getValue());
+                }
+            }
+            pending.subList(0, end).clear();
+            if (!keep.isEmpty()) {
+                pending.addAll(0, keep);
+            }
         }
     }
 
     private void queueChange(String server, String text) {
         synchronized (pending) {
             pending.add(new PendingChange(System.currentTimeMillis(), server, text));
+            pending.notifyAll();
         }
     }
 

@@ -192,7 +192,7 @@ final class ServerConnections implements AutoCloseable {
         instructions = List.copyOf(serverInstructions);
         serverDescriptions = List.copyOf(descriptions);
         if (noticesEnabled) {
-            ServerStreams started = new ServerStreams(this, cache);
+            ServerStreams started = new ServerStreams(this, cache, terminal);
             boolean startStreams;
             synchronized (lock) {
                 startStreams = !closed;
