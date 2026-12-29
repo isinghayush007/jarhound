@@ -13,6 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - run: ./scripts/check-docs.sh
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
