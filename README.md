@@ -2,7 +2,7 @@
 
 JarHound is a Java agent that finds and fixes vulnerable Maven dependencies. It is built on MCP.
 
-Status: the workspace server, the raw client and the host chat work today. The host does not use MCP yet.
+Status: the workspace server, the raw client and the host work today. The host calls the workspace server's read-only tools.
 
 ## Modules
 
@@ -76,12 +76,15 @@ mvn --batch-mode --no-transfer-progress verify
 
 ## Ask a question
 
-The host needs an API key for a remote LLM. Get a free Gemini key from Google AI Studio (https://aistudio.google.com/apikey) and export it:
+Build the jars first, then ask a question about the sample workspace:
 
 ```sh
+mvn --batch-mode --no-transfer-progress verify
 export GEMINI_API_KEY=your-key
-java -jar host/target/host.jar "Which dependencies does this project use?"
+java -jar host/target/host.jar "What does orders-service depend on?"
 ```
+
+Get a free Gemini key from Google AI Studio (https://aistudio.google.com/apikey). The host starts the MCP servers from its configuration and offers the LLM only the tools listed as read-only. By default it starts the workspace server on the `samples` folder (or `JARHOUND_WORKSPACE`) and offers `list_services` and `list_dependencies`; the LLM cannot call any other tool. Each tool call prints one short line on stderr.
 
 Without a question it reads one question per line until `exit` or end of input, and keeps the conversation between questions:
 
@@ -101,10 +104,10 @@ JARHOUND_LLM_MODEL=llama3.2 \
 java -jar host/target/host.jar
 ```
 
-The configuration lives in `host/src/main/resources/application.yaml` under `jarhound.llm` (`base-url`, `api-key`, `model`, `timeout` in milliseconds). Environment variables such as `JARHOUND_LLM_BASE_URL` or system properties override it. If the default model is overloaded, pick another one, for example:
+The configuration lives in `host/src/main/resources/application.yaml` under `jarhound.llm` (`base-url`, `api-key`, `model`, `timeout` in milliseconds). Environment variables such as `JARHOUND_LLM_BASE_URL` or system properties override it. The rest of the configuration is under `jarhound`: `servers` (each with `command` and `read-only-tools`), `tool-timeout`, `max-rounds` and `max-tokens-per-question`. If the default model is overloaded, pick another one, for example:
 
 ```sh
-JARHOUND_LLM_MODEL=gemini-3.5-flash-lite java -jar host/target/host.jar "Which dependencies does this project use?"
+JARHOUND_LLM_MODEL=gemini-3.5-flash-lite java -jar host/target/host.jar "What does orders-service depend on?"
 ```
 
 ## Try it
