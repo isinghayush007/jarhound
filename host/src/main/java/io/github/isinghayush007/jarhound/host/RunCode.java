@@ -36,14 +36,17 @@ final class RunCode {
         return new HostTool(definition(), this::call);
     }
 
-    // Rebuilds the definition from the current read-only tools, including their signatures and an example.
+    // Builds the definition from the always-loaded tools, including their signatures and an example.
     Tool definition() {
-        String signatures = Signatures.of(tools.readOnlyFunctions()).text();
+        String signatures = Signatures.of(tools.signatureFunctions()).text();
         String description = "Run a Python program in a sandbox. The program can call the MCP tools listed below "
-                + "as Python functions. Use run_code instead of direct tool calls when a question needs many "
+                + "as Python functions. The servers are ready to use as objects; no import is needed. "
+                + "Use run_code instead of direct tool calls when a question needs many "
                 + "similar calls, filtering, counting or combining results. Each call returns the tool's "
                 + "structured result as Python data, or its text when there is no structured result. A failed "
-                + "tool call raises ToolError. Only what the program prints is returned.\n\nTools:\n"
+                + "tool call raises ToolError. Only what the program prints is returned.\n"
+                + "Tools found with search_tools can be called in a program the same way, as server.tool(...), "
+                + "for example github.get_commit(...).\n\nTools:\n"
                 + (signatures.isEmpty() ? "(no tools available)" : signatures)
                 + "\n\nExample:\n"
                 + "for service in workspace.list_services()[\"services\"]:\n"
