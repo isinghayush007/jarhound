@@ -1131,7 +1131,9 @@ class HostCliTest {
         assertThat(result.stderr().lines().toList())
                 .singleElement()
                 .asString()
-                .contains("Server workspace did not answer:");
+                .contains("Server workspace did not answer:")
+                .contains("timeout")
+                .doesNotContain("exited with code");
         assertThat(result.elapsedMs()).isLessThan(10_000);
         assertThat(seen).hasSize(1);
         List<String> startup = startupDiagnosticLines(result.log());

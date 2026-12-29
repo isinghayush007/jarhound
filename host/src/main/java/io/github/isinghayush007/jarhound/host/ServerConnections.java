@@ -247,10 +247,11 @@ final class ServerConnections implements AutoCloseable {
                     server.readOnlyTools() == null ? List.of() : server.readOnlyTools(),
                     discovered.instructions());
         } catch (RuntimeException e) {
+            String failureMessage = describeFailure(process, stderrPump, e);
             closeQuietly(transport, process);
             startup.markPartial();
             if (!isClosed()) {
-                terminal.status("Server " + name + " did not answer: " + describeFailure(process, stderrPump, e));
+                terminal.status("Server " + name + " did not answer: " + failureMessage);
             }
             return null;
         }

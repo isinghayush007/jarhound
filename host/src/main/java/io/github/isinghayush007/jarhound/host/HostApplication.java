@@ -122,7 +122,11 @@ public class HostApplication {
             }
         } finally {
             servers.close();
-            SpringApplication.getShutdownHandlers().remove(shutdown);
+            try {
+                SpringApplication.getShutdownHandlers().remove(shutdown);
+            } catch (IllegalStateException ignored) {
+                // The JVM is already shutting down; the handler is running or will run close().
+            }
         }
     }
 
