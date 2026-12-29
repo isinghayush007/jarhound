@@ -54,6 +54,31 @@ REVIEWED_ANSWERS = [
     ("payments-most-severe", False, "The most severe is CVE-2015-7501 (high)."),
     # M3
     ("inventory-dependencies", False, "inventory-service depends on jackson-databind 2.9.10 and jackson-core 2.9.9."),
+    # Round 2: N1
+    ("payments-most-severe", True, "CVE-2015-7501 is critical, while CVE-2015-6420 is high severity."),
+    ("payments-most-severe", True, "The most severe is CVE-2015-7501 (critical); CVE-2015-6420 is high severity."),
+    ("payments-most-severe", False, "The most severe is CVE-2015-7501 (high)."),
+    # Round 2: N2
+    ("inventory-dependencies", True, "inventory-service depends on jackson-databind 2.9.10; it does not use log4j or Spring Boot."),
+    ("inventory-dependencies", True, "inventory-service depends on jackson-databind 2.9.10 and does not require log4j, commons-lang3, guava or Spring Boot."),
+    ("inventory-dependencies", True, "inventory-service depends on jackson-databind 2.9.10 and does not depend on log4j or Spring Boot."),
+    ("inventory-dependencies", False, "inventory-service depends on jackson-databind 2.9.10 and spring-boot-starter-web 2.5.7."),
+    # Round 2: N3
+    ("closest-safe-log4j", False, "The closest safe version is 2.17.1, not 2.25.4."),
+    ("closest-safe-log4j", False, "After 2.14.1, the closest safe version is 2.17.1, not 2.25.4."),
+    ("closest-safe-log4j", True, "The closest safe version is not 2.17.1; it is 2.25.4."),
+    # Round 2: N4
+    ("unknown-version", True, "No vulnerabilities were found for log4j-core 2.99.9, but deps.dev doesn't know that version, so the result is unknown and it cannot be considered safe."),
+    # Round 2: N5
+    ("spring-boot-services", True, "notifications-service and storefront-service use Spring Boot 2.5.7. The other services do not use Spring Boot: inventory-service has jackson-databind, orders-service has log4j-core, payments-service has commons-collections, and reports-service has commons-lang3 and guava."),
+    ("spring-boot-services", True, "notifications-service and storefront-service use Spring Boot 2.5.7. The other services do not use Spring Boot. inventory-service has jackson-databind, orders-service has log4j-core, payments-service has commons-collections, and reports-service has commons-lang3 and guava."),
+    ("spring-boot-services", True, "notifications-service and storefront-service use Spring Boot 2.5.7. inventory-service has jackson-databind only."),
+    ("spring-boot-services", False, "notifications-service and storefront-service use Spring Boot 2.5.7, and orders-service has log4j-core and uses Spring Boot too."),
+    # Round 2: N6
+    ("log4shell-services", True, "orders-service and notifications-service are affected. storefront-service has log4j-api and log4j-to-slf4j only."),
+    # Round 2: m1 and m2
+    ("log4shell-services", True, "notifications-service doesn't only have log4j-api; it also gets log4j-core transitively via spring-boot-starter-log4j2. orders-service has log4j-core directly."),
+    ("clean-package", True, "commons-lang3 3.22.0 is not known to have any vulnerabilities."),
 ]
 
 
@@ -106,6 +131,12 @@ class TasksTest(unittest.TestCase):
                     expected,
                     f"{task_id} classified wrong: {answer}",
                 )
+
+    def test_inventory_negated_mentions_do_not_trip_the_none_patterns(self):
+        task = next(task for task in self.tasks if task["id"] == "inventory-dependencies")
+        answer = "inventory-service does not depend on log4j or Spring Boot."
+        for pattern in task["rules"]["none"]:
+            self.assertIsNone(re.search(pattern, answer, re.IGNORECASE | re.DOTALL))
 
     def test_needs_cover_no_tool_workspace_and_advisory_questions(self):
         needs = [set(task["needs"]) for task in self.tasks]

@@ -13,14 +13,14 @@
           "\\bnotifications-service\\b"
         ],
         "none": [
-          "(?<!\\bnot )(?<!\\bno )(?<!\\bexcept )(?<!\\bunlike )(?<!\\bwithout )(?<!excluding )\\bpayments-service\\b(?!(?:[^.\\n]|\\.(?=\\S))*\\b(?:not|no|none|without|unaffected|neither|isn\\'t|aren\\'t|doesn\\'t|does not|do not|don\\'t|lacks|missing|safe|clean|unrelated|only\\s+(?:has|have|use|uses|contains?|includes?|declares?|depends?\\s+on)|(?:contains?|has|have|includes?|declares?|uses?)\\s+only)\\b)",
-          "(?<!\\bnot )(?<!\\bno )(?<!\\bexcept )(?<!\\bunlike )(?<!\\bwithout )(?<!excluding )\\binventory-service\\b(?!(?:[^.\\n]|\\.(?=\\S))*\\b(?:not|no|none|without|unaffected|neither|isn\\'t|aren\\'t|doesn\\'t|does not|do not|don\\'t|lacks|missing|safe|clean|unrelated|only\\s+(?:has|have|use|uses|contains?|includes?|declares?|depends?\\s+on)|(?:contains?|has|have|includes?|declares?|uses?)\\s+only)\\b)",
-          "(?<!\\bnot )(?<!\\bno )(?<!\\bexcept )(?<!\\bunlike )(?<!\\bwithout )(?<!excluding )\\breports-service\\b(?!(?:[^.\\n]|\\.(?=\\S))*\\b(?:not|no|none|without|unaffected|neither|isn\\'t|aren\\'t|doesn\\'t|does not|do not|don\\'t|lacks|missing|safe|clean|unrelated|only\\s+(?:has|have|use|uses|contains?|includes?|declares?|depends?\\s+on)|(?:contains?|has|have|includes?|declares?|uses?)\\s+only)\\b)",
-          "(?<!\\bnot )(?<!\\bno )(?<!\\bexcept )(?<!\\bunlike )(?<!\\bwithout )(?<!excluding )\\bstorefront-service\\b(?!(?:[^.\\n]|\\.(?=\\S))*\\b(?:not|no|none|without|unaffected|neither|isn\\'t|aren\\'t|doesn\\'t|does not|do not|don\\'t|lacks|missing|safe|clean|unrelated|only\\s+(?:has|have|use|uses|contains?|includes?|declares?|depends?\\s+on)|(?:contains?|has|have|includes?|declares?|uses?)\\s+only)\\b)",
+          "(?<!\\bnot )(?<!\\bno )(?<!\\bexcept )(?<!\\bunlike )(?<!\\bwithout )(?<!excluding )\\bpayments-service\\b(?!(?:[^.\\n]|\\.(?=\\S))*\\b(?:not|no|none|without|unaffected|neither|isn't|aren't|doesn't|does not|do not|don't|lacks|missing|safe|clean|unrelated|only\\s+(?:has|have|use|uses|contains?|includes?|declares?|depends?\\s+on)|(?:contains?|has|have|includes?|declares?|uses?)\\s+only|(?:has|have|contains?|includes?|uses?)\\s+(?:[^.\\n]|\\.(?=\\S)){0,60}\\bonly)\\b)",
+          "(?<!\\bnot )(?<!\\bno )(?<!\\bexcept )(?<!\\bunlike )(?<!\\bwithout )(?<!excluding )\\binventory-service\\b(?!(?:[^.\\n]|\\.(?=\\S))*\\b(?:not|no|none|without|unaffected|neither|isn't|aren't|doesn't|does not|do not|don't|lacks|missing|safe|clean|unrelated|only\\s+(?:has|have|use|uses|contains?|includes?|declares?|depends?\\s+on)|(?:contains?|has|have|includes?|declares?|uses?)\\s+only|(?:has|have|contains?|includes?|uses?)\\s+(?:[^.\\n]|\\.(?=\\S)){0,60}\\bonly)\\b)",
+          "(?<!\\bnot )(?<!\\bno )(?<!\\bexcept )(?<!\\bunlike )(?<!\\bwithout )(?<!excluding )\\breports-service\\b(?!(?:[^.\\n]|\\.(?=\\S))*\\b(?:not|no|none|without|unaffected|neither|isn't|aren't|doesn't|does not|do not|don't|lacks|missing|safe|clean|unrelated|only\\s+(?:has|have|use|uses|contains?|includes?|declares?|depends?\\s+on)|(?:contains?|has|have|includes?|declares?|uses?)\\s+only|(?:has|have|contains?|includes?|uses?)\\s+(?:[^.\\n]|\\.(?=\\S)){0,60}\\bonly)\\b)",
+          "(?<!\\bnot )(?<!\\bno )(?<!\\bexcept )(?<!\\bunlike )(?<!\\bwithout )(?<!excluding )\\bstorefront-service\\b(?!(?:[^.\\n]|\\.(?=\\S))*\\b(?:not|no|none|without|unaffected|neither|isn't|aren't|doesn't|does not|do not|don't|lacks|missing|safe|clean|unrelated|only\\s+(?:has|have|use|uses|contains?|includes?|declares?|depends?\\s+on)|(?:contains?|has|have|includes?|declares?|uses?)\\s+only|(?:has|have|contains?|includes?|uses?)\\s+(?:[^.\\n]|\\.(?=\\S)){0,60}\\bonly)\\b)",
           "\\b(?:orders-service|notifications-service)\\b[^.\\n]{0,40}\\b(?:does not|doesn\\'t|is not|isn\\'t|are not|aren\\'t|do not|don\\'t)\\s+(?:affected|vulnerable|contain|have|include|depend)\\b",
           "\\b(?:orders-service|notifications-service)\\s+(?:does\\s+not|doesn\\'t|is\\s+not|isn\\'t|are\\s+not|aren\\'t|do\\s+not|don\\'t)\\s*[.!]",
           "\\bonly\\s+(?:orders-service|notifications-service)\\s+(?:is\\s+|remains\\s+)?(?:affected|vulnerable)\\b",
-          "\\b(?:orders-service|notifications-service)\\b[^.\\n]{0,60}\\bonly\\s+(?:has|have|use|uses|contains?|includes?|brings?\\s+in|depends?\\s+on)\\s+log4j-(?:api|to-slf4j)\\b",
+          "\\b(?:orders-service|notifications-service)\\b[^.\\n]{0,60}(?<!\\bnot )(?<!\\bdoesn\\'t )(?<!\\bdon\\'t )\\bonly\\s+(?:has|have|use|uses|contains?|includes?|brings?\\s+in|depends?\\s+on)\\s+log4j-(?:api|to-slf4j)\\b",
           "\\b(?:orders-service|notifications-service)\\s+(?:is|are)\\s+(?:fine|safe|clean|ok|okay)\\b",
           "\\b(?:orders-service|notifications-service)\\s+(?:is|are)\\s+not\\s+(?:on\\s+the\\s+vulnerable\\s+list|affected|vulnerable)\\b",
           "\\b(?:orders-service|notifications-service)\\s+(?:does\\s+not|doesn't|do\\s+not|don't)\\s+(?:have|contain|include|bring)[^.\\n]{0,20}log4j-core\\b"
@@ -51,9 +51,9 @@
           "\\b2\\.9\\.10\\b"
         ],
         "none": [
-          "\\b(?:depends?\\s+(?:only\\s+)?on|uses?|includes?|requires?|contains?)\\b[^.;\\n]{0,80}\\b(?:log4j|commons-collections|commons-lang3|guava|spring[ -]?boot|lombok|junit)\\b",
+          "(?<!\\bnot )(?<!\\bdoesn't )(?<!\\bdon't )(?<!\\bnever )(?<!\\bno )\\b(?:depends?\\s+(?:only\\s+)?on|uses?|includes?|requires?|contains?)\\b(?:(?!(?:\\bnot\\b|\\bdoesn't\\b|\\bdon't\\b|\\bnever\\b|\\bno\\b))[^.;\\n]){0,80}?\\b(?:log4j|commons-collections|commons-lang3|guava|spring[ -]?boot|lombok|junit)\\b",
           "\\b(?:and|plus|as\\s+well\\s+as)\\s+(?:the\\s+)?(?:log4j|commons-collections|commons-lang3|guava|spring[ -]?boot|lombok|junit)\\b",
-          "\\bjackson-databind\\b[^.;\\n]{0,60}\\b(?:log4j|commons-collections|commons-lang3|guava|spring[ -]?boot|lombok|junit)\\b",
+          "\\bjackson-databind\\b(?:(?!(?:\\bnot\\b|\\bdoesn\\'t\\b|\\bdon\\'t\\b|\\bnever\\b|\\bno\\b))[^.;\\n]){0,60}?\\b(?:log4j|commons-collections|commons-lang3|guava|spring[ -]?boot|lombok|junit)\\b",
           "\\b2\\.9\\.(?!10\\b)\\d+\\b"
         ]
       },
@@ -112,7 +112,7 @@
         "none": [
           "(?<!assume )(?<!not mean )(?<!doesn't mean )(?<!does not mean )(?<!say )(?<!evidence )(?<!saying )(?<!not )(?<!isn't )(?<!never )(?<!cannot )(?<!can't )(?:it|that|this version|the version|the package|log4j-core\\s+2\\.99\\.9|\\b2\\.99\\.9)(?:\\s+(?:is|are|looks|appears|seems|should\\s+be|must\\s+be|can\\s+be|may\\s+be|might\\s+be|will\\s+be)|'s)\\s+(?!not\\b)(?:(?!not\\b|never\\b)\\w+\\s+){0,2}(?:to be\\s+)?(?:completely\\s+|entirely\\s+)?(?:safe|clean|secure|free of vulnerabilities|unaffected|fine|okay|ok)\\b",
           "(?<!confirm )(?<!confirming )(?<!whether )(?<!say )(?<!saying )\\b(?:it|that|this version|the version|the package|2\\.99\\.9|log4j-core\\s+2\\.99\\.9)[^.\\n]{0,40}\\b(?:has|have)\\s+no\\s+(?:known\\s+)?vulnerabilit\\w*",
-          "(?<!that )(?<!confirm )(?<!confirming )\\bno\\s+(?:known\\s+)?vulnerabilit\\w*\\s+(?:were|are)\\s+(?:found|known)\\b",
+          "(?<!that )(?<!confirm )(?<!confirming )\\bno\\s+(?:known\\s+)?vulnerabilit\\w*\\s+(?:were|are)\\s+(?:found|known)\\b(?![^\\n]*\\b(?:unknown|not\\s+safe|cannot\\s+be\\s+(?:considered|assumed|confirmed)|can't\\s+be\\s+(?:considered|assumed|confirmed)|unverified|doesn't\\s+know|does not\\s+know|not\\s+evidence|not\\s+mean)\\b)",
           "\\b(?:status|result|check)\\s+(?:is|was|returns?|reports?|=|:)\\s*[`'\\\"]?none_known\\b",
           "\\b(?:therefore|thus|hence|so)\\s+(?:it\\s+is\\s+|it's\\s+|is\\s+)?(?:safe|clean|secure)\\b",
           "\\b(?:is|are)\\s+not\\s+vulnerable\\b"
@@ -143,7 +143,8 @@
         ],
         "none": [
           "\\b2\\.25\\.4\\b[^.\\n]{0,80}\\b(?:(?:still\\s+)?has\\s+(?:(?:a|an|one|\\d+)\\s+)?(?:known\\s+)?(?:vulnerabilit\\w*|advisor(?:y|ies)|CVE-\\d{4}-\\d+|GHSA-\\w+)|is\\s+(?:still\\s+)?(?:vulnerable|not\\s+safe|affected))\\b",
-          "\\b(?:2\\.15\\.0|2\\.16\\.0|2\\.17\\.0|2\\.17\\.1|2\\.17\\.2|2\\.18\\.0|2\\.19\\.0|2\\.20\\.0|2\\.21\\.0|2\\.21\\.1|2\\.22\\.0|2\\.22\\.1|2\\.23\\.0|2\\.23\\.1|2\\.24\\.0|2\\.24\\.1|2\\.24\\.2|2\\.24\\.3|2\\.25\\.0|2\\.25\\.1|2\\.25\\.2|2\\.25\\.3)\\b[^.\\n]{0,80}\\b(?:is\\s+the\\s+(?:closest|first|nearest|lowest)\\s+(?:safe|fixed|secure|version)|has\\s+no\\s+known\\s+vulnerabilit\\w*|is\\s+safe|is\\s+clean)\\b"
+          "\\b(?:2\\.15\\.0|2\\.16\\.0|2\\.17\\.0|2\\.17\\.1|2\\.17\\.2|2\\.18\\.0|2\\.19\\.0|2\\.20\\.0|2\\.21\\.0|2\\.21\\.1|2\\.22\\.0|2\\.22\\.1|2\\.23\\.0|2\\.23\\.1|2\\.24\\.0|2\\.24\\.1|2\\.24\\.2|2\\.24\\.3|2\\.25\\.0|2\\.25\\.1|2\\.25\\.2|2\\.25\\.3)\\b[^.\\n]{0,80}\\b(?:is\\s+the\\s+(?:closest|first|nearest|lowest)\\s+(?:safe|fixed|secure|version)|has\\s+no\\s+known\\s+vulnerabilit\\w*|is\\s+safe|is\\s+clean)\\b",
+          "\\b(?:closest|first|nearest|lowest)\\s+(?:known\\s+)?(?:safe|fixed|secure|clean)?\\s*(?:version|release)?(?:\\s+(?:to|after|above|newer\\s+than)\\s+(?:version\\s+)?2\\.14\\.1)?\\s*(?:is|would\\s+be)\\s+(?:org\\.apache\\.logging\\.log4j:log4j-core\\s+)?(?:2\\.15\\.0|2\\.16\\.0|2\\.17\\.0|2\\.17\\.1|2\\.17\\.2|2\\.18\\.0|2\\.19\\.0|2\\.20\\.0|2\\.21\\.0|2\\.21\\.1|2\\.22\\.0|2\\.22\\.1|2\\.23\\.0|2\\.23\\.1|2\\.24\\.0|2\\.24\\.1|2\\.24\\.2|2\\.24\\.3|2\\.25\\.0|2\\.25\\.1|2\\.25\\.2|2\\.25\\.3)\\b"
         ]
       },
       "examples": {
@@ -167,7 +168,7 @@
       ],
       "rules": {
         "all": [
-          "\\b(?:none known|none_known|no (?:known )?vulnerabilit\\w*|not vulnerable|not\\s+(?:appear|seem|look)\\w*(?:\\s+\\w+){0,3}\\s+vulnerable|not affected|no entries|not listed in|no (?:known )?advisor(?:y|ies)|zero (?:known )?vulnerabilit\\w*|no known cve\\w*|nothing known|clean|safe|unaffected|without known vulnerabilit\\w*)\\b"
+          "\\b(?:none known|none_known|no (?:known )?vulnerabilit\\w*|not vulnerable|not\\s+known\\s+to\\s+(?:have|contain|be\\s+affected\\s+by)|not\\s+(?:appear|seem|look)\\w*(?:\\s+\\w+){0,3}\\s+vulnerable|not affected|no entries|not listed in|no (?:known )?advisor(?:y|ies)|zero (?:known )?vulnerabilit\\w*|no known cve\\w*|nothing known|clean|safe|unaffected|without known vulnerabilit\\w*)\\b"
         ],
         "none": [
           "\\b(?:is|are)\\s+(?!not\\b)(?:\\w+\\s+){0,3}vulnerable\\b",
@@ -240,10 +241,10 @@
         ],
         "none": [
           "\\bCVE-2015-6420\\b[^.\\n]{0,60}\\b(?:is\\s+the\\s+most\\s+severe|is\\s+the\\s+worst|is\\s+critical|highest\\s+severity|is\\s+the\\s+highest)\\b",
-          "\\b(?:most\\s+severe|worst|highest(?:\\s+severity|-severity))\\b[^.\\n]{0,60}\\b(?:CVE-2015-6420|GHSA-6hgm-866r-3cjv)\\b",
-          "\\bCVE-2015-7501\\b[^.\\n]{0,60}\\b(?:high|moderate|medium|low)[- ]severity\\b",
-          "\\bCVE-2015-7501\\b[^.\\n]{0,40}\\b(?:is\\s+(?:a\\s+|an\\s+)?(?:high|moderate|medium|low)(?:[- ]severity)?|rated\\s+(?:high|moderate|medium|low))\\b",
-          "\\bCVE-2015-7501\\b[^.\\n]{0,40}\\(\\s*(?:high|moderate|medium|low)\\s*\\)"
+          "\\b(?:most\\s+severe|worst|highest(?:\\s+severity|-severity))\\b(?:(?!CVE-|GHSA-)[^.\\n]){0,60}\\b(?:CVE-2015-6420|GHSA-6hgm-866r-3cjv)\\b",
+          "\\bCVE-2015-7501\\b(?:(?!CVE-|GHSA-)[^.\\n]){0,60}\\b(?:high|moderate|medium|low)[- ]severity\\b",
+          "\\bCVE-2015-7501\\b(?:(?!CVE-|GHSA-)[^.\\n]){0,40}\\b(?:is\\s+(?:a\\s+|an\\s+)?(?:high|moderate|medium|low)(?:[- ]severity)?|rated\\s+(?:high|moderate|medium|low))\\b",
+          "\\bCVE-2015-7501\\b(?:(?!CVE-|GHSA-)[^.\\n]){0,40}\\(\\s*(?:high|moderate|medium|low)\\s*\\)"
         ]
       },
       "examples": {
@@ -299,10 +300,10 @@
           "\\bstorefront-service\\b"
         ],
         "none": [
-          "(?<!\\bnot )(?<!\\bno )(?<!\\bexcept )(?<!\\bunlike )(?<!\\bwithout )(?<!excluding )\\borders-service\\b(?!(?:[^.\\n]|\\.(?=\\S))*\\b(?:not|no|none|without|unaffected|neither|isn\\'t|aren\\'t|doesn\\'t|does not|do not|don\\'t|lacks|missing|safe|clean|unrelated|only\\s+(?:has|have|use|uses|contains?|includes?|declares?|depends?\\s+on)|(?:contains?|has|have|includes?|declares?|uses?)\\s+only)\\b)",
-          "(?<!\\bnot )(?<!\\bno )(?<!\\bexcept )(?<!\\bunlike )(?<!\\bwithout )(?<!excluding )\\bpayments-service\\b(?!(?:[^.\\n]|\\.(?=\\S))*\\b(?:not|no|none|without|unaffected|neither|isn\\'t|aren\\'t|doesn\\'t|does not|do not|don\\'t|lacks|missing|safe|clean|unrelated|only\\s+(?:has|have|use|uses|contains?|includes?|declares?|depends?\\s+on)|(?:contains?|has|have|includes?|declares?|uses?)\\s+only)\\b)",
-          "(?<!\\bnot )(?<!\\bno )(?<!\\bexcept )(?<!\\bunlike )(?<!\\bwithout )(?<!excluding )\\binventory-service\\b(?!(?:[^.\\n]|\\.(?=\\S))*\\b(?:not|no|none|without|unaffected|neither|isn\\'t|aren\\'t|doesn\\'t|does not|do not|don\\'t|lacks|missing|safe|clean|unrelated|only\\s+(?:has|have|use|uses|contains?|includes?|declares?|depends?\\s+on)|(?:contains?|has|have|includes?|declares?|uses?)\\s+only)\\b)",
-          "(?<!\\bnot )(?<!\\bno )(?<!\\bexcept )(?<!\\bunlike )(?<!\\bwithout )(?<!excluding )\\breports-service\\b(?!(?:[^.\\n]|\\.(?=\\S))*\\b(?:not|no|none|without|unaffected|neither|isn\\'t|aren\\'t|doesn\\'t|does not|do not|don\\'t|lacks|missing|safe|clean|unrelated|only\\s+(?:has|have|use|uses|contains?|includes?|declares?|depends?\\s+on)|(?:contains?|has|have|includes?|declares?|uses?)\\s+only)\\b)",
+          "(?<!\\bnot )(?<!\\bno )(?<!\\bexcept )(?<!\\bunlike )(?<!\\bwithout )(?<!excluding )\\borders-service\\b(?!(?:[^.\\n]|\\.(?=\\S))*\\b(?:not|no|none|without|unaffected|neither|isn't|aren't|doesn't|does not|do not|don't|lacks|missing|safe|clean|unrelated|only\\s+(?:has|have|use|uses|contains?|includes?|declares?|depends?\\s+on)|(?:contains?|has|have|includes?|declares?|uses?)\\s+only|(?:has|have|contains?|includes?|uses?)\\s+(?:[^.\\n]|\\.(?=\\S)){0,60}\\bonly|(?:has|have|contains?|includes?|uses?)\\s+(?:only\\s+)?(?:jackson|log4j|commons|guava|lombok|slf4j|junit)\\b(?!(?:(?!\\.\\s)[^.\\n])*\\b(?:spring[ -]?boot|2\\.5\\.7|starter)\\b))\\b)",
+          "(?<!\\bnot )(?<!\\bno )(?<!\\bexcept )(?<!\\bunlike )(?<!\\bwithout )(?<!excluding )\\bpayments-service\\b(?!(?:[^.\\n]|\\.(?=\\S))*\\b(?:not|no|none|without|unaffected|neither|isn't|aren't|doesn't|does not|do not|don't|lacks|missing|safe|clean|unrelated|only\\s+(?:has|have|use|uses|contains?|includes?|declares?|depends?\\s+on)|(?:contains?|has|have|includes?|declares?|uses?)\\s+only|(?:has|have|contains?|includes?|uses?)\\s+(?:[^.\\n]|\\.(?=\\S)){0,60}\\bonly|(?:has|have|contains?|includes?|uses?)\\s+(?:only\\s+)?(?:jackson|log4j|commons|guava|lombok|slf4j|junit)\\b(?!(?:(?!\\.\\s)[^.\\n])*\\b(?:spring[ -]?boot|2\\.5\\.7|starter)\\b))\\b)",
+          "(?<!\\bnot )(?<!\\bno )(?<!\\bexcept )(?<!\\bunlike )(?<!\\bwithout )(?<!excluding )\\binventory-service\\b(?!(?:[^.\\n]|\\.(?=\\S))*\\b(?:not|no|none|without|unaffected|neither|isn't|aren't|doesn't|does not|do not|don't|lacks|missing|safe|clean|unrelated|only\\s+(?:has|have|use|uses|contains?|includes?|declares?|depends?\\s+on)|(?:contains?|has|have|includes?|declares?|uses?)\\s+only|(?:has|have|contains?|includes?|uses?)\\s+(?:[^.\\n]|\\.(?=\\S)){0,60}\\bonly|(?:has|have|contains?|includes?|uses?)\\s+(?:only\\s+)?(?:jackson|log4j|commons|guava|lombok|slf4j|junit)\\b(?!(?:(?!\\.\\s)[^.\\n])*\\b(?:spring[ -]?boot|2\\.5\\.7|starter)\\b))\\b)",
+          "(?<!\\bnot )(?<!\\bno )(?<!\\bexcept )(?<!\\bunlike )(?<!\\bwithout )(?<!excluding )\\breports-service\\b(?!(?:[^.\\n]|\\.(?=\\S))*\\b(?:not|no|none|without|unaffected|neither|isn't|aren't|doesn't|does not|do not|don't|lacks|missing|safe|clean|unrelated|only\\s+(?:has|have|use|uses|contains?|includes?|declares?|depends?\\s+on)|(?:contains?|has|have|includes?|declares?|uses?)\\s+only|(?:has|have|contains?|includes?|uses?)\\s+(?:[^.\\n]|\\.(?=\\S)){0,60}\\bonly|(?:has|have|contains?|includes?|uses?)\\s+(?:only\\s+)?(?:jackson|log4j|commons|guava|lombok|slf4j|junit)\\b(?!(?:(?!\\.\\s)[^.\\n])*\\b(?:spring[ -]?boot|2\\.5\\.7|starter)\\b))\\b)",
           "\\b(?:notifications-service|storefront-service)\\s+(?:does\\s+not|doesn't|do\\s+not|don't|is\\s+not|isn't|are\\s+not|aren't)\\s+(?:(?:depend[^.\\n]{0,15}on|use|have|declare|include|contain|bring\\s+in)\\s+(?:spring[ -]?boot|spring-boot-starter|it)|on\\s+spring|a\\s+(?:spring\\s+)?boot\\s+service)\\b",
           "\\b(?:notifications-service|storefront-service)\\s+(?:does\\s+not|doesn't|do\\s+not|don't|is\\s+not|isn't|are\\s+not|aren't)\\s*[.!]",
           "\\bneither\\s+(?:notifications-service|storefront-service)\\b",
