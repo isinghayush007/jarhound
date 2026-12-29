@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import org.springframework.boot.system.ApplicationHome;
 
 /** Starts, waits for and cleans up the Docker container that runs one untrusted Python program. */
 final class SandboxSession {
@@ -168,22 +169,17 @@ final class SandboxSession {
     }
 
     // Finds sandbox/run.sh in the working folder or up from where the classes or jar live.
-    private static Path findRunScript() {
+    static Path findRunScript() {
         Path direct = Path.of("sandbox", "run.sh");
         if (Files.isRegularFile(direct)) {
             return direct.toAbsolutePath().normalize();
         }
-        try {
-            Path location = Path.of(
-                    SandboxSession.class.getProtectionDomain().getCodeSource().getLocation().toURI());
-            for (Path dir = location; dir != null; dir = dir.getParent()) {
-                Path candidate = dir.resolve("sandbox/run.sh");
-                if (Files.isRegularFile(candidate)) {
-                    return candidate.toAbsolutePath().normalize();
-                }
+        Path location = new ApplicationHome(SandboxSession.class).getPath();
+        for (Path dir = location; dir != null; dir = dir.getParent()) {
+            Path candidate = dir.resolve("sandbox/run.sh");
+            if (Files.isRegularFile(candidate)) {
+                return candidate.toAbsolutePath().normalize();
             }
-        } catch (Exception ignored) {
-            // Fall through to the clear error below.
         }
         throw new IllegalStateException("Could not find sandbox/run.sh; run JarHound from its repository");
     }

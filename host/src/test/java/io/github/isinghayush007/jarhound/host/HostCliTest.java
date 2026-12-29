@@ -3056,6 +3056,8 @@ class HostCliTest {
 
         assertThat(result.exitCode()).isZero();
         assertThat(result.stdout()).isEqualTo("Recovered.\n");
+        assertThat(result.stderr())
+                .contains("run_code failed after 0 calls: ValueError: boom (line 3)");
         assertThat(seen).hasSize(3);
         assertThat(JSON.readTree(seen.get(1).body()).path("messages").get(3).path("content").stringValue())
                 .isEqualTo("caught: server failure text\n");
@@ -3118,11 +3120,11 @@ class HostCliTest {
                 .contains("(line 3)");
         assertThat(finalMessages.get(9).path("content").stringValue())
                 .contains("direct tool calls");
-        long summaries = result.stderr()
+        long failures = result.stderr()
                 .lines()
-                .filter(line -> line.startsWith("run_code: ") && line.contains(" in "))
+                .filter(line -> line.startsWith("run_code failed after "))
                 .count();
-        assertThat(summaries).isEqualTo(3);
+        assertThat(failures).isEqualTo(3);
         List<String> lines = questionDiagnosticLines(result.log());
         assertThat(lines).hasSize(1);
         assertThat(lines.get(0))
@@ -3166,11 +3168,11 @@ class HostCliTest {
         }
         assertThat(failed).isEqualTo(3);
         assertThat(refused).isEqualTo(1);
-        long summaries = result.stderr()
+        long failures = result.stderr()
                 .lines()
-                .filter(line -> line.startsWith("run_code: ") && line.contains(" in "))
+                .filter(line -> line.startsWith("run_code failed after "))
                 .count();
-        assertThat(summaries).isEqualTo(3);
+        assertThat(failures).isEqualTo(3);
         List<String> lines = questionDiagnosticLines(result.log());
         assertThat(lines).hasSize(1);
         assertThat(lines.get(0))
@@ -3178,6 +3180,50 @@ class HostCliTest {
                 .contains("code-errors=\"3\"")
                 .contains("code-calls=\"0\"")
                 .contains("tool-calls=\"4\"");
+    }
+
+    @Test
+    void runCodeTellsTheLlmOnceWhenTheSandboxCannotStart() throws Exception {
+        Path bin = Files.createDirectories(workDir.resolve("failing-bin"));
+        Path docker = bin.resolve("docker");
+        Files.writeString(docker, "#!/bin/sh\necho 'Cannot connect to the Docker daemon' >&2\nexit 1\n");
+        assertThat(docker.toFile().setExecutable(true)).isTrue();
+        String firstProgram = "print('first')";
+        String secondProgram = "print('second')";
+        List<Seen> seen = replyWith(n -> switch (n) {
+            case 0 -> jsonResponse(
+                    200, toolCallsAnswer("[" + runCodeCall("call_first", firstProgram) + "]", 10, 2));
+            case 1 -> jsonResponse(
+                    200, toolCallsAnswer("[" + runCodeCall("call_second", secondProgram) + "]", 10, 2));
+            default -> jsonResponse(200, chatAnswer("Using direct calls.", 20, 4, null));
+        });
+        Map<String, String> props = withRunCode(mockProps(), "on");
+
+        Result result = run(List.of("Run code without Docker"), "", props, Map.of("PATH", bin.toString()));
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Using direct calls.\n");
+        assertThat(result.stderr())
+                .contains(firstProgram)
+                .contains("run_code failed after 0 calls: Could not start sandbox container with Docker: "
+                        + "Cannot connect to the Docker daemon")
+                .doesNotContain(secondProgram);
+        JsonNode firstMessages = JSON.readTree(seen.get(1).body()).path("messages");
+        assertThat(firstMessages.get(3).path("content").stringValue())
+                .contains("cannot run programs in this question")
+                .contains("Cannot connect to the Docker daemon")
+                .contains("direct tool calls");
+        JsonNode finalMessages = JSON.readTree(seen.get(2).body()).path("messages");
+        assertThat(finalMessages.get(5).path("content").stringValue())
+                .contains("cannot run programs in this question")
+                .contains("direct tool calls");
+        List<String> lines = questionDiagnosticLines(result.log());
+        assertThat(lines).hasSize(1);
+        assertThat(lines.get(0))
+                .contains("code-runs=\"1\"")
+                .contains("code-errors=\"1\"")
+                .contains("code-calls=\"0\"")
+                .contains("tool-calls=\"2\"");
     }
 
     @Test

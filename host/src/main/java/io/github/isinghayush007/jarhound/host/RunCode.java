@@ -20,6 +20,7 @@ final class RunCode {
     private final Terminal terminal;
     private final SandboxSession session = new SandboxSession();
     private DiagnosticContext current;
+    private String unavailable;
     private int runs;
     private int errors;
     private int calls;
@@ -59,17 +60,20 @@ final class RunCode {
         String code = String.valueOf(arguments.get("code"));
         if (diagnostics != current) {
             current = diagnostics;
+            unavailable = null;
             runs = 0;
             errors = 0;
             calls = 0;
             publish(diagnostics);
+        }
+        if (unavailable != null) {
+            return HostTool.Result.error(unavailableMessage());
         }
         if (errors >= MAX_FAILED_PROGRAMS) {
             return HostTool.Result.error("Error: run_code failed " + MAX_FAILED_PROGRAMS
                     + " times in this question. Use the direct tool calls instead.");
         }
         showProgram(code);
-        long started = System.nanoTime();
         SandboxSession.Result result;
         try {
             result = session.run(code, tools.readOnlyFunctions(), (server, tool, callArguments) -> {
@@ -80,11 +84,12 @@ final class RunCode {
                 return outcome.value();
             });
         } catch (RuntimeException e) {
-            terminal.status(summary(0, (System.nanoTime() - started) / 1_000_000L));
+            unavailable = shortReason(message(e));
             runs++;
             errors++;
             publish(diagnostics);
-            return HostTool.Result.error("Error: " + message(e));
+            terminal.status(failureSummary(0, unavailable));
+            return HostTool.Result.error(unavailableMessage());
         }
         boolean failed = result.status() != SandboxSession.Status.FINISHED;
         runs++;
@@ -93,9 +98,18 @@ final class RunCode {
         }
         calls += result.calls();
         publish(diagnostics);
-        terminal.status(summary(result.calls(), result.elapsedMs()));
+        if (failed) {
+            terminal.status(failureSummary(result.calls(), shortReason(result.reason())));
+        } else {
+            terminal.status(summary(result.calls(), result.elapsedMs()));
+        }
         String content = resultText(result);
         return failed ? HostTool.Result.error(content) : HostTool.Result.ok(content);
+    }
+
+    private String unavailableMessage() {
+        return "Error: run_code cannot run programs in this question: " + unavailable
+                + ". Use the direct tool calls instead.";
     }
 
     private void showProgram(String code) {
@@ -113,6 +127,27 @@ final class RunCode {
                 callCount,
                 callCount == 1 ? "call" : "calls",
                 elapsedMs / 1000.0);
+    }
+
+    private static String failureSummary(int callCount, String reason) {
+        return String.format(
+                Locale.ROOT,
+                "run_code failed after %d %s: %s",
+                callCount,
+                callCount == 1 ? "call" : "calls",
+                reason);
+    }
+
+    private static String shortReason(String text) {
+        String line = text == null ? "" : text.replaceAll("\\s+", " ").strip();
+        if (line.length() <= 120) {
+            return line;
+        }
+        int end = 117;
+        if (Character.isHighSurrogate(line.charAt(end - 1))) {
+            end--;
+        }
+        return line.substring(0, end) + "...";
     }
 
     private void publish(DiagnosticContext diagnostics) {

@@ -109,8 +109,8 @@ What protects the user:
 
 - The program runs in the container described under [Sandbox](#sandbox): no network, no host files, 256 MB of memory, one CPU, a 60 s program limit, 180 s in total and at most 300 tool calls. The host stops the container when a limit is reached.
 - The program sees only the read-only tools configured for each server. The host checks every call again: the tool is known, allowed by `read-only-tools`, and the arguments match its schema, then it goes through the same `tools/call` path and diagnostics as a direct call. A refused or failed call raises `ToolError` in Python.
-- The program is shown on stderr before it runs, because it is code that runs with the user's data. The calls inside are not printed one by one. After the program ends, one line says how many calls it made and how long it took.
-- The LLM sees what the program printed, and for a failure the reason with the line number. After three failed programs in one question, `run_code` tells the LLM to use direct calls.
+- The program is shown on stderr before it runs, because it is code that runs with the user's data. The calls inside are not printed one by one. A finished program gets one line with its call count and time; a failed program gets `run_code failed after N calls:` and the reason in short.
+- The LLM sees what the program printed, and for a failure the reason with the line number. After three failed programs in one question, `run_code` tells the LLM to use direct calls. If the sandbox itself cannot start, the first result tells the LLM to use direct calls and further programs in that question are refused.
 - Diagnostics record `code-runs`, `code-errors` and `code-calls`, never the program or its output. Calls inside the program count as downstream calls of their server.
 
 ## Build
@@ -328,7 +328,8 @@ an LLM, and hold for the recorded OSV.dev and deps.dev answers in `evals/recorde
 A run stopped by a rate limit or an overloaded model is not counted as a wrong answer: it is
 kept apart, retried, and counted in its own column. A crash, timeout or other host error is
 recorded as an error and counts as not solved. A run whose answer has no diagnostics line is
-recorded as an error and left out of the medians.
+recorded as an error and left out of the medians. A run that is not solved also keeps the last
+4,000 characters of the host's stderr in its saved record, so failures can be read afterwards.
 
 ### Run the evaluation
 
