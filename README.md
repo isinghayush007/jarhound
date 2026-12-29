@@ -6,7 +6,7 @@ JarHound is a Java agent that finds and fixes vulnerable Maven dependencies. It 
 
 ## Try it
 
-You need Java 21, Maven and a free Gemini key from [Google AI Studio](https://aistudio.google.com/apikey). Docker is needed only for generated code and GitHub. From the repository folder:
+You need Java 21, Maven and a free Gemini key from [Google AI Studio](https://aistudio.google.com/apikey). Docker is needed only for generated code and GitHub. Clone it and run:
 
 ```sh
 git clone https://github.com/isinghayush007/jarhound.git && cd jarhound
@@ -56,7 +56,7 @@ One real question, `Which services in the workspace are affected by Log4Shell (C
 | Prompts and completion | `plan_upgrades`, `explain_advisory` and prompt files in `prompts/*.md`; service names, advisory ids, packages and versions are completed as you type. | [WorkspacePromptRepository](workspace-server/src/main/java/io/github/isinghayush007/jarhound/workspace/WorkspacePromptRepository.java), [ServiceCompletion](workspace-server/src/main/java/io/github/isinghayush007/jarhound/workspace/ServiceCompletion.java), [PromptFolder](workspace-server/src/main/java/io/github/isinghayush007/jarhound/workspace/PromptFolder.java), [AdvisoryPromptRepository](advisory-server/src/main/java/io/github/isinghayush007/jarhound/advisory/AdvisoryPromptRepository.java), [RecentQueries](advisory-server/src/main/java/io/github/isinghayush007/jarhound/advisory/RecentQueries.java) |
 | Elicitation with `requestState` | `apply_upgrade` asks *Which version?* and *Continue?* as MCP form elicitation; the signed `requestState` carries state between rounds and expires after 10 minutes. The host shows the form and confirms the answers. | [ApplyUpgradeTool](workspace-server/src/main/java/io/github/isinghayush007/jarhound/workspace/ApplyUpgradeTool.java), [Form](host/src/main/java/io/github/isinghayush007/jarhound/host/Form.java) |
 | Progress | `check_build` sends progress notifications as Maven goals start; the host prints them at most once a second while the tool runs. | [CheckBuildTool](workspace-server/src/main/java/io/github/isinghayush007/jarhound/workspace/CheckBuildTool.java), [ServerConnections](host/src/main/java/io/github/isinghayush007/jarhound/host/ServerConnections.java) |
-| Caching with `ttlMs` | Resources carry `ttlMs` hints: `600000` for a `pom.xml` and a dependency list, `300000` for lists, with `cacheScope` `private`. | [WorkspaceResourceRepository](workspace-server/src/main/java/io/github/isinghayush007/jarhound/workspace/WorkspaceResourceRepository.java), [AdvisoryResourceRepository](advisory-server/src/main/java/io/github/isinghayush007/jarhound/advisory/AdvisoryResourceRepository.java) |
+| Caching with `ttlMs` | The workspace server sets `ttlMs` `600000` for a `pom.xml` and a dependency list and `300000` for lists, with `cacheScope` `private`; the advisory server sets `300000` for lists and `3600000` for a resource read, with `cacheScope` `public`. | [WorkspaceResourceRepository](workspace-server/src/main/java/io/github/isinghayush007/jarhound/workspace/WorkspaceResourceRepository.java), [AdvisoryResourceRepository](advisory-server/src/main/java/io/github/isinghayush007/jarhound/advisory/AdvisoryResourceRepository.java) |
 | Change notices that clear the cache | Servers send `resources/updated`, `resources/list_changed`, `tools/list_changed` and `prompts/list_changed` over `subscriptions/listen`; the workspace server watches files and the advisory server rechecks `vulns` URIs. | [WorkspaceNotices](workspace-server/src/main/java/io/github/isinghayush007/jarhound/workspace/WorkspaceNotices.java), [AdvisoryMonitor](advisory-server/src/main/java/io/github/isinghayush007/jarhound/advisory/AdvisoryMonitor.java) |
 | Tool search | `search_tools` is an in-memory Lucene index over tool names, descriptions and parameters; it returns the five best matches and adds their full definitions to the next request. `auto` turns it on when the definitions exceed 5% of the context budget. | [ToolSearch](host/src/main/java/io/github/isinghayush007/jarhound/host/ToolSearch.java), [ToolIndex](host/src/main/java/io/github/isinghayush007/jarhound/host/ToolIndex.java) |
 | Generated code | `run_code` runs one Python program in a Docker container with no network and no host files; the program calls allowed read-only MCP tools as Python functions, and only what it prints reaches the LLM. | [RunCode](host/src/main/java/io/github/isinghayush007/jarhound/host/RunCode.java), [SandboxSession](host/src/main/java/io/github/isinghayush007/jarhound/host/SandboxSession.java), [runner.py](sandbox/runner.py) |
@@ -65,7 +65,6 @@ One real question, `Which services in the workspace are affected by Log4Shell (C
 
 <!-- orchestrator: replace this table with the last evaluation numbers when they are ready -->
 
-<!-- evals-results:start -->
 | What | Model | Date (UTC) | Runs | Solved | Median tokens | Median LLM requests | Median time |
 | --- | --- | --- | --- | ---: | ---: | ---: | ---: |
 | 10 questions, direct calls | `gemini-3.5-flash-lite` | 2026-12-29 | 3 each | 28 of 30 | 4,693 | 3 | 13.7 s |
@@ -73,8 +72,7 @@ One real question, `Which services in the workspace are affected by Log4Shell (C
 | 4 audit questions, direct calls | Gemini | 2026-12-29 | 3 each | 6 of 12 | 22,822 | 4 | 32.2 s |
 | The same 4 with `run_code` | Gemini | 2026-12-29 | 3 each | 12 of 12 | 5,137 | 2 | 17.9 s |
 | The same 4 with `run_code`, on Groq | `openai/gpt-oss-120b` | 2026-12-29 | 1 each | 4 of 4 | 5,152 | 2 | 8.7 s |
-| Tool search: the right tool first / in the first five, 30 questions | — | 2026-12-29 | — | 26 / 29 | — | — | — |
-<!-- evals-results:end -->
+| Tool search, 30 questions: right tool first 26, in the first five 29 | — | 2026-12-29 | — | — | — | — | — |
 
 - **10 questions, direct calls, `gemini-3.5-flash-lite`:** says the ten short questions are mostly solved with few tokens; it does not say the harder audit questions follow, and with direct calls half of them fail.
 - **The same 10 on Groq:** says a second model solved all ten once; one run each does not show variance or other models.
@@ -95,5 +93,5 @@ These rows measure one model on one date each, on six tiny sample services, so t
 ## Limits
 
 - It works on Maven services only; `apply_upgrade` edits a version in a service's own `pom.xml` and refuses forms it cannot change safely with a message to change the file by hand. See [docs/servers.md](docs/servers.md#switch-edits-on).
-- Notices and resource subscriptions live in one process; the advisory server sends notices only to its own clients, and several instances would need a shared message channel.
+- Resource subscriptions and rechecking have in-process limits; see [docs/servers.md](docs/servers.md#resource-subscriptions-and-rechecking).
 - Generated code needs Docker; the sandbox's limits and what it does not prevent are in [docs/sandbox.md](docs/sandbox.md#sandbox).

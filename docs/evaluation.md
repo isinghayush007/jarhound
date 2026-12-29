@@ -72,7 +72,11 @@ solved percent, median tokens (input plus output), median LLM requests, median t
 median time in milliseconds, the number of runs without an `ANSWER` line and the number of
 rate-limited attempts kept apart. Medians cover runs that wrote a diagnostics line.
 `--update-readme` replaces the table between the `evals-results:start` and
-`evals-results:end` comments in [README.md](../README.md).
+`evals-results:end` comments in this file.
+
+<!-- evals-results:start -->
+_No results recorded yet._
+<!-- evals-results:end -->
 
 ## What the numbers do not say
 

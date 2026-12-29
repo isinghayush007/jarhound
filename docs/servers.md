@@ -84,7 +84,7 @@ Press Ctrl-C to stop listening.
 
 ### Switch edits on
 
-`apply_upgrade` changes a file and `check_build` runs the project's code, so both are off by default. To switch them on, start the server with a second argument: a config folder whose `workspace.properties` contains `edits=on`. Change `edits=off` to `edits=on` in `config/workspace/workspace.properties` (or copy the folder and change the copy), then run:
+`apply_upgrade` changes a file and `check_build` runs the project's code, so both are off by default. To switch them on, start the server with a second argument: a config folder whose `workspace.properties` contains `edits=on`. Change `edits=off` to `edits=on` in `config/workspace/workspace.properties` (or copy the folder, change the copy, and pass it as the second argument), then run:
 
 ```sh
 java -jar workspace-server/target/workspace-server.jar samples config/workspace
