@@ -37,7 +37,7 @@ MAX_CONSECUTIVE_RATE_LIMITS = 3
 ANSWER_INSTRUCTION = (
     "End with one line in the form `ANSWER: ...`. If it can't be determined, write `ANSWER: unknown`."
 )
-ANSWER_LINE = re.compile(r"^\s*ANSWER\s*:\s*(.*?)\s*$", re.IGNORECASE)
+ANSWER_LINE = re.compile(r"^[\s>*+_`#-]*ANSWER[\s*_`]*:[\s*_`]*(.*?)\s*$", re.IGNORECASE)
 ANSWER_STRIP = "`*\"'\u201c\u201d\u2018\u2019"
 
 DIAGNOSTIC_LINE = re.compile(r" - diagnostics(?:\s|$)")
@@ -82,11 +82,14 @@ def parse_answer_line(output):
             found = match
     if found is None:
         return None
-    return frozenset(
+    values = [
         value
         for value in (normalize_answer_value(part) for part in found.group(1).split(","))
         if value
-    )
+    ]
+    if not values:
+        return None
+    return frozenset(values)
 
 
 def accepted_answers(task):

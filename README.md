@@ -288,6 +288,8 @@ rate-limited attempts kept apart. Medians cover runs that wrote a diagnostics li
   without a diagnostics line are not in the token and time medians.
 - Only the last `ANSWER` line is judged. A right answer written only in prose, or with an extra
   value on the line, counts as not solved.
+- Two of the ten questions accept `unknown`, so an agent that always answers `ANSWER: unknown`
+  solves 2 of 10; read the table with that baseline in mind.
 - The host cannot use the advisory server yet. Questions whose `needs` includes `advisory` only
   work once the host can, and then only from the recorded answers in `evals/recorded/`.
 

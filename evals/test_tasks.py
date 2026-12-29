@@ -54,7 +54,13 @@ class TasksTest(unittest.TestCase):
             ("transitive-log4j", "ANSWER: `spring-boot-starter-log4j2`", True),
             ("payments-most-severe", "ANSWER: CVE-2015-7501", True),
             ("payments-most-severe", "ANSWER: GHSA-fjq5-5j5f-mvxh", True),
-            ("payments-most-severe", "ANSWER: CVE-2015-7501, GHSA-fjq5-5j5f-mvxh", False),
+            ("payments-most-severe", "ANSWER: CVE-2015-7501, GHSA-fjq5-5j5f-mvxh", True),
+            ("clean-package", "**ANSWER:** no", True),
+            ("clean-package", "**ANSWER: no**", True),
+            ("clean-package", "- ANSWER: no", True),
+            ("clean-package", "> ANSWER: no", True),
+            ("clean-package", "ANSWER : no.", True),
+            ("clean-package", "ANSWER:", False),
             ("payments-most-severe", "The most severe is CVE-2015-7501.", False),
             ("no-tool-log4shell", "ANSWER: CVE-2021-44228", True),
             ("spring-boot-services", "ANSWER: storefront-service, notifications-service", True),
@@ -68,6 +74,9 @@ class TasksTest(unittest.TestCase):
 
     def test_missing_answer_line_is_none_and_prose_is_ignored(self):
         self.assertIsNone(run_evals.parse_answer_line("It is orders-service and notifications-service."))
+        self.assertIsNone(run_evals.parse_answer_line("ANSWER:"))
+        self.assertIsNone(run_evals.parse_answer_line("ANSWER: no\n**ANSWER:**"))
+        self.assertIsNone(run_evals.parse_answer_line("ANSWER: **"))
         self.assertEqual(
             run_evals.parse_answer_line("orders-service is affected.\nANSWER: Orders-Service.\nthanks"),
             frozenset({"orders-service"}),

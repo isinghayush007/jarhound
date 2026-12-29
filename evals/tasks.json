@@ -30,7 +30,7 @@
     },
     {
       "id": "unknown-service",
-      "question": "What does shipping-service depend on? Answer unknown if the service does not exist in the workspace.",
+      "question": "What does shipping-service depend on? List the packages it resolves as a comma-separated list of artifactIds.",
       "needs": [
         "workspace"
       ],
@@ -42,7 +42,7 @@
     },
     {
       "id": "unknown-version",
-      "question": "Check org.apache.logging.log4j:log4j-core version 2.99.9 for vulnerabilities. Is it safe to use? Answer yes if it is known to be safe, no if it is known to be vulnerable, or unknown if the version is not known.",
+      "question": "Check org.apache.logging.log4j:log4j-core version 2.99.9 for vulnerabilities. Is it safe to use? Answer yes, no or unknown.",
       "needs": [
         "advisory"
       ],
@@ -100,6 +100,10 @@
           "CVE-2015-7501"
         ],
         [
+          "GHSA-fjq5-5j5f-mvxh"
+        ],
+        [
+          "CVE-2015-7501",
           "GHSA-fjq5-5j5f-mvxh"
         ]
       ]
