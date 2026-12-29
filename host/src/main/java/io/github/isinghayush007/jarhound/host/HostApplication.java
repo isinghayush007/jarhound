@@ -7,6 +7,7 @@ import io.modelcontextprotocol.modern.client.McpTimeoutException;
 import java.io.InputStream;
 import java.io.PrintStream;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -226,10 +227,12 @@ public class HostApplication {
         if (question != null && question.length() >= 4) {
             redacted = redacted.replace(question, "[question]");
         }
-        for (String argument : arguments) {
-            if (argument != null && argument.length() >= 4) {
-                redacted = redacted.replace(argument, "[argument]");
-            }
+        List<String> longestFirst = arguments.stream()
+                .filter(argument -> argument != null && argument.length() >= 4)
+                .sorted(Comparator.comparingInt(String::length).reversed())
+                .toList();
+        for (String argument : longestFirst) {
+            redacted = redacted.replace(argument, "[argument]");
         }
         return redacted;
     }

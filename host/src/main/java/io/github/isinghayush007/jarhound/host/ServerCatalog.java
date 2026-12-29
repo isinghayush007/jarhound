@@ -219,10 +219,7 @@ final class ServerCatalog {
                 .filter(message -> message.content() instanceof ResourceLink
                         || message.content() instanceof EmbeddedResource)
                 .count();
-        if (attachmentMessages > MAX_ATTACHMENTS) {
-            throw new IllegalStateException("Too many attachments: a prompt can bring at most "
-                    + MAX_ATTACHMENTS + ", but this one has " + attachmentMessages + ".");
-        }
+        checkAttachmentCount("a prompt", (int) attachmentMessages);
         List<LlmMessages.Turn> turns = new ArrayList<>();
         int attachments = 0;
         for (PromptMessage message : messages) {
@@ -236,6 +233,7 @@ final class ServerCatalog {
                 turns.add(new LlmMessages.Turn(role, "[audio left out]", List.of()));
             } else if (content instanceof EmbeddedResource embedded) {
                 List<LlmMessages.Attachment> links = attachmentsFrom(resolved.server(), embedded.resource());
+                checkAttachmentCount("a prompt", attachments + links.size());
                 attachments += links.size();
                 diagnostics.add("attachments", attachments);
                 turns.add(new LlmMessages.Turn(role, null, links));
@@ -243,6 +241,7 @@ final class ServerCatalog {
                 ReadResourceResult read = readResource(resolved.server(), link.uri(), diagnostics);
                 List<LlmMessages.Attachment> links =
                         attachmentsFrom(resolved.server(), read.contents(), link.uri());
+                checkAttachmentCount("a prompt", attachments + links.size());
                 attachments += links.size();
                 diagnostics.add("attachments", attachments);
                 turns.add(new LlmMessages.Turn(role, null, links));
@@ -261,17 +260,24 @@ final class ServerCatalog {
             ResolvedResource resolved = resolveResource(reference, diagnostics);
             unique.putIfAbsent(resolved.server() + "\u0000" + resolved.uri(), resolved);
         }
-        if (unique.size() > MAX_ATTACHMENTS) {
-            throw new IllegalStateException("Too many attachments: a question can have at most "
-                    + MAX_ATTACHMENTS + ", but this one has " + unique.size() + ".");
-        }
+        checkAttachmentCount("a question", unique.size());
         List<LlmMessages.Attachment> attachments = new ArrayList<>();
         for (ResolvedResource resolved : unique.values()) {
             ReadResourceResult read = readResource(resolved.server(), resolved.uri(), diagnostics);
-            attachments.addAll(attachmentsFrom(resolved.server(), read.contents(), resolved.uri()));
+            List<LlmMessages.Attachment> readAttachments =
+                    attachmentsFrom(resolved.server(), read.contents(), resolved.uri());
+            checkAttachmentCount("a question", attachments.size() + readAttachments.size());
+            attachments.addAll(readAttachments);
             diagnostics.add("attachments", attachments.size());
         }
         return attachments;
+    }
+
+    private static void checkAttachmentCount(String subject, int count) {
+        if (count > MAX_ATTACHMENTS) {
+            throw new IllegalStateException("Too many attachments: " + subject + " can have at most "
+                    + MAX_ATTACHMENTS + ", but this one has " + count + ".");
+        }
     }
 
     // Names the resource and server when a read fails so one line says which attachment went wrong.

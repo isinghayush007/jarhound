@@ -2527,4 +2527,73 @@ class HostCliTest {
                 .doesNotContain("SECRET-PROVIDER")
                 .doesNotContain("First @fake://hello");
     }
+
+    @Test
+    void overlappingPromptArgumentsAreRedactedLongestFirstOnStderr() throws Exception {
+        List<Seen> seen = replyWith(n -> jsonResponse(
+                400, "{\"error\":{\"message\":\"Bad argument secret-extra and secret\"}}"));
+
+        Result result = run(List.of("/two secret secret-extra"), "", contentProps(), Map.of());
+
+        assertThat(result.exitCode()).isEqualTo(1);
+        assertThat(result.stdout()).isEmpty();
+        assertThat(seen).hasSize(1);
+        assertThat(result.stderr().lines().toList())
+                .singleElement()
+                .asString()
+                .contains("Bad argument [argument] and [argument]")
+                .doesNotContain("secret")
+                .doesNotContain("-extra");
+        List<String> lines = questionDiagnosticLines(result.log());
+        assertThat(lines).hasSize(1);
+        assertThat(lines.get(0))
+                .contains("status=\"Failure\"")
+                .contains("prompt=\"workspace:two\"")
+                .contains("error=\"LLM request failed: HTTP 400\"")
+                .doesNotContain("secret")
+                .doesNotContain("Bad argument");
+    }
+
+    @Test
+    void resourceReturningTooManyContentsIsRefusedAfterTheRead() throws Exception {
+        List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("Double ok.", 20, 5, null)));
+
+        Result result = run(
+                List.of(),
+                "Check @fake://item/eleven\nCheck @fake://item/double\nexit\n",
+                contentProps(),
+                Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Double ok.\n");
+        assertThat(result.stderr().lines().toList())
+                .singleElement()
+                .asString()
+                .contains("Too many attachments")
+                .contains("at most 10")
+                .contains("11");
+        assertThat(seen).hasSize(1);
+        JsonNode messages = JSON.readTree(seen.get(0).body()).path("messages");
+        assertThat(messages.size()).isEqualTo(2);
+        String content = messages.get(1).path("content").stringValue();
+        String marker = markerOf(content);
+        assertThat(content)
+                .isEqualTo("Check @fake://item/double\n\n"
+                        + attachmentBlock(marker, "workspace", "fake://item/double", "first part")
+                        + "\n\n"
+                        + attachmentBlock(marker, "workspace", "fake://item/double", "second part"));
+        List<String> lines = questionDiagnosticLines(result.log());
+        assertThat(lines).hasSize(2);
+        assertThat(lines.get(0))
+                .contains("status=\"Failure\"")
+                .contains("attachments=\"0\"")
+                .contains("error=\"Request failed\"")
+                .contains("downstream-workspace-calls=\"5\"")
+                .contains("downstream-workspace-failures=\"0\"");
+        assertThat(lines.get(1))
+                .contains("status=\"Success\"")
+                .contains("attachments=\"2\"")
+                .contains("downstream-workspace-calls=\"1\"")
+                .contains("downstream-workspace-failures=\"0\"");
+    }
 }

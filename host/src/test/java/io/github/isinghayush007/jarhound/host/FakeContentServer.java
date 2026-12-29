@@ -365,32 +365,42 @@ public final class FakeContentServer {
 
         private ReadResourceResult read(ReadResourceRequest request) {
             String uri = request.uri();
-            ResourceContents contents;
+            List<ResourceContents> contents;
             if (uri.equals("fake://hello")) {
-                contents = text(uri, "Hello from fake resource");
+                contents = List.of(text(uri, "Hello from fake resource"));
             } else if (uri.equals("fake://control")) {
-                contents = text(uri, "before \u001b[31mred\u001b[0m\u0007 after\nsecond line");
+                contents = List.of(text(uri, "before \u001b[31mred\u001b[0m\u0007 after\nsecond line"));
             } else if (uri.equals("fake://huge")) {
-                contents = text(uri, "z".repeat(3_000_000));
+                contents = List.of(text(uri, "z".repeat(3_000_000)));
             } else if (uri.equals("fake://binary")) {
-                contents = BlobResourceContents.builder(uri, "AAECAw==")
+                contents = List.of(BlobResourceContents.builder(uri, "AAECAw==")
                         .mimeType("application/octet-stream")
-                        .build();
+                        .build());
             } else if (uri.equals("fake://error")) {
                 throw McpException.invalidParams("resource failed to load");
             } else if (uri.equals("fake://slow")) {
                 sleep(60_000);
-                contents = text(uri, "late");
+                contents = List.of(text(uri, "late"));
             } else if (uri.equals("fake://shared")) {
-                contents = text(uri, "shared from " + label);
+                contents = List.of(text(uri, "shared from " + label));
             } else if (uri.startsWith("fake://item/")) {
-                contents = text(uri, "item " + uri.substring("fake://item/".length()));
+                String id = uri.substring("fake://item/".length());
+                if (id.equals("eleven")) {
+                    contents = new ArrayList<>();
+                    for (int i = 0; i < 11; i++) {
+                        contents.add(text(uri, "part " + i));
+                    }
+                } else if (id.equals("double")) {
+                    contents = List.of(text(uri, "first part"), text(uri, "second part"));
+                } else {
+                    contents = List.of(text(uri, "item " + id));
+                }
             } else if (uri.startsWith("fake://pair/")) {
-                contents = text(uri, "pair " + uri.substring("fake://pair/".length()));
+                contents = List.of(text(uri, "pair " + uri.substring("fake://pair/".length())));
             } else {
                 throw McpException.invalidParams("Unknown resource URI \"" + uri + "\"");
             }
-            return ReadResourceResult.builder(List.<ResourceContents>of(contents))
+            return ReadResourceResult.builder(contents)
                     .ttlMs(0)
                     .cacheScope(CacheScope.PRIVATE)
                     .build();
