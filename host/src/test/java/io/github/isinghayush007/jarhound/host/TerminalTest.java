@@ -82,22 +82,40 @@ class TerminalTest {
 
     @Test
     void questionReaderKeepsNoHistoryAndCtrlDIsEndOfInput() throws Exception {
+        PipedOutputStream input = new PipedOutputStream();
+        PipedInputStream jlineInput = new PipedInputStream(input, 4096);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         org.jline.terminal.Terminal jline = TerminalBuilder.builder()
-                .streams(input("secret\n\u001b[A\n\u0004"), out)
+                .streams(jlineInput, out)
                 .type("ansi")
                 .build();
         Terminal terminal = new Terminal(jline, null);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
             terminal.beginQuestion();
-            assertThat(terminal.readLine()).contains("secret");
-            assertThat(terminal.readLine()).contains("");
+            Future<Optional<String>> first = executor.submit(terminal::readLine);
+            Thread.sleep(250);
+            input.write("secret\r".getBytes(StandardCharsets.UTF_8));
+            input.flush();
+            assertThat(first.get(3, TimeUnit.SECONDS)).contains("secret");
+
+            Future<Optional<String>> second = executor.submit(terminal::readLine);
+            Thread.sleep(250);
+            input.write("\u001b[A\r".getBytes(StandardCharsets.UTF_8));
+            input.flush();
+            assertThat(second.get(3, TimeUnit.SECONDS)).contains("");
             terminal.endQuestion();
+
             terminal.beginQuestion();
-            assertThat(terminal.readLine()).isEmpty();
+            Future<Optional<String>> third = executor.submit(terminal::readLine);
+            Thread.sleep(250);
+            input.write("\u0004".getBytes(StandardCharsets.UTF_8));
+            input.flush();
+            assertThat(third.get(3, TimeUnit.SECONDS)).isEmpty();
             terminal.endQuestion();
         } finally {
             terminal.close();
+            executor.shutdownNow();
         }
     }
 
@@ -188,7 +206,7 @@ class TerminalTest {
             DiagnosticContext diagnostics = new DiagnosticContext();
             Future<Approval.Decision> decision = executor.submit(() ->
                     new Approval(terminal).decide("workspace", "apply_upgrade", Map.of("a", "b"), diagnostics));
-            Thread.sleep(150);
+            Thread.sleep(300);
             approvalTerminal.raise(org.jline.terminal.Terminal.Signal.INT);
             assertThat(decision.get(3, TimeUnit.SECONDS)).isEqualTo(Approval.Decision.DENY);
             assertThat(approvalOut.toString(StandardCharsets.UTF_8)).contains("Allow this? [y/N]");
@@ -210,7 +228,7 @@ class TerminalTest {
                         .build();
                 Future<ElicitResult> answer =
                         executor.submit(() -> new Form(formQuestions).ask("workspace", request, new DiagnosticContext()));
-                Thread.sleep(150);
+                Thread.sleep(300);
                 formTerminal.raise(org.jline.terminal.Terminal.Signal.INT);
                 assertThat(answer.get(3, TimeUnit.SECONDS).action()).isEqualTo(ElicitResult.Action.CANCEL);
                 assertThat(formOut.toString(StandardCharsets.UTF_8)).contains("workspace asks: Fill");
@@ -258,6 +276,67 @@ class TerminalTest {
             input.write("c\n".getBytes(StandardCharsets.UTF_8));
             input.flush();
             assertThat(next.get(3, TimeUnit.SECONDS)).contains("abc");
+        } finally {
+            terminal.close();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void keysTypedWhileWorkingNeverAnswerAnApproval() throws Exception {
+        PipedOutputStream input = new PipedOutputStream();
+        PipedInputStream jlineInput = new PipedInputStream(input, 4096);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        org.jline.terminal.Terminal jline = TerminalBuilder.builder()
+                .streams(jlineInput, out)
+                .type("ansi")
+                .build();
+        Terminal terminal = new Terminal(jline, null);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            terminal.beginWork();
+            input.write("y\r".getBytes(StandardCharsets.UTF_8));
+            input.flush();
+            Thread.sleep(150);
+            DiagnosticContext diagnostics = new DiagnosticContext();
+            Future<Approval.Decision> decision = executor.submit(() ->
+                    new Approval(terminal).decide("workspace", "apply_upgrade", Map.of("a", "b"), diagnostics));
+            Thread.sleep(300);
+            assertThat(decision.isDone()).isFalse();
+            input.write("n\r".getBytes(StandardCharsets.UTF_8));
+            input.flush();
+            assertThat(decision.get(3, TimeUnit.SECONDS)).isEqualTo(Approval.Decision.DENY);
+            assertThat(diagnostics.snapshot()).containsEntry("approvals-denied", "1");
+            terminal.endWork();
+        } finally {
+            terminal.close();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void keysAlreadyWaitingInTheTerminalNeverAnswerAnApproval() throws Exception {
+        PipedOutputStream input = new PipedOutputStream();
+        PipedInputStream jlineInput = new PipedInputStream(input, 4096);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        org.jline.terminal.Terminal jline = TerminalBuilder.builder()
+                .streams(jlineInput, out)
+                .type("ansi")
+                .build();
+        Terminal terminal = new Terminal(jline, null);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            input.write("y\r".getBytes(StandardCharsets.UTF_8));
+            input.flush();
+            DiagnosticContext diagnostics = new DiagnosticContext();
+            Future<Approval.Decision> decision = executor.submit(() ->
+                    new Approval(terminal).decide("workspace", "apply_upgrade", Map.of("a", "b"), diagnostics));
+            Thread.sleep(250);
+            assertThat(decision.isDone()).isFalse();
+            input.write("n\r".getBytes(StandardCharsets.UTF_8));
+            input.flush();
+            assertThat(decision.get(3, TimeUnit.SECONDS)).isEqualTo(Approval.Decision.DENY);
+            assertThat(diagnostics.snapshot()).containsEntry("approvals-denied", "1");
         } finally {
             terminal.close();
             executor.shutdownNow();
