@@ -79,7 +79,7 @@ final class WorkspaceScanner {
         }
     }
 
-    /** Reads a pom.xml's coordinates into a service or a problem, taking groupId and version from the parent. */
+    /** Reads a pom.xml into a service or a problem; a missing groupId or version comes from its parent section. */
     private void readPom(
             Path directory, Path relative, Path pom, List<ServiceInfo> services, List<Problem> problems) {
         String pomPath = displayPath(relative.resolve(POM));
@@ -158,6 +158,7 @@ final class WorkspaceScanner {
         return null;
     }
 
+    /** Returns the trimmed text of a direct child element, or null when it is missing or blank. */
     private static String text(Element parent, String name) {
         Element element = child(parent, name);
         if (element == null) {

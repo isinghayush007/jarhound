@@ -50,6 +50,10 @@ final class WorkspaceToolRepository implements McpSyncToolRepository {
         return new ToolsPage(definitions, null, TOOL_LIST_TTL_MS, CacheScope.PRIVATE);
     }
 
+    /**
+     * Returns the tool wrapped so that every call is recorded in the diagnostics. An unknown name is
+     * logged here, because the SDK answers it without calling any tool.
+     */
     @Override
     public McpSyncTool find(McpRequestContext context, String name) {
         WorkspaceTool tool = tools.get(name);
@@ -91,6 +95,7 @@ final class WorkspaceToolRepository implements McpSyncToolRepository {
         }
     }
 
+    /** Returns the first text of a failed result, which becomes the error in the diagnostic line. */
     private static String errorMessage(CallToolResult result) {
         if (result.content() != null) {
             return result.content().stream()
