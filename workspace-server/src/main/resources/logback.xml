@@ -1,0 +1,12 @@
+<configuration>
+  <appender name="STDERR" class="ch.qos.logback.core.ConsoleAppender">
+    <!-- On stdio, stdout belongs to the MCP protocol. Every log line goes to stderr. -->
+    <target>System.err</target>
+    <encoder>
+      <pattern>%d{ISO8601} %-5level %logger{36} - %msg %kvp%n</pattern>
+    </encoder>
+  </appender>
+  <root level="INFO">
+    <appender-ref ref="STDERR"/>
+  </root>
+</configuration>
