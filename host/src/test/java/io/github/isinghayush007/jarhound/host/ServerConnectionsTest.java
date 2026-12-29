@@ -73,6 +73,51 @@ class ServerConnectionsTest {
     }
 
     @Test
+    void silentServerDoesNotHoldStartupPastTheStartupLimitAndOtherServersStay() throws Exception {
+        try (FakeHttpMcpServer silent = new FakeHttpMcpServer(
+                        List.of(FakeHttpMcpServer.Tool.noArgs("echo", "Silent echo", () -> "silent echo")),
+                        "Silent instructions.");
+                FakeHttpMcpServer fast = new FakeHttpMcpServer(
+                        List.of(FakeHttpMcpServer.Tool.noArgs("echo", "Fast echo", () -> "fast echo")),
+                        "Fast instructions.")) {
+            silent.delayEveryRequest(60_000);
+            Map<String, HostConfig.Server> servers = new LinkedHashMap<>();
+            servers.put("silent", new HostConfig.Server(null, silent.url(), List.of("echo")));
+            servers.put("fast", new HostConfig.Server(null, fast.url(), List.of("echo")));
+            HostConfig config = new HostConfig(
+                    new HostConfig.Llm("http://localhost:1", "", "model", 1000), servers, 120_000, 10, 200000);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            ByteArrayOutputStream err = new ByteArrayOutputStream();
+            DiagnosticContext diagnostics = new DiagnosticContext();
+            long started = System.nanoTime();
+
+            try (ServerConnections connections = new ServerConnections(500)) {
+                connections.connect(config, terminal(out, err), diagnostics);
+                long elapsedMs = (System.nanoTime() - started) / 1_000_000;
+
+                assertThat(ServerConnections.DEFAULT_STARTUP_TIMEOUT_MS).isEqualTo(20_000);
+                assertThat(elapsedMs).isGreaterThanOrEqualTo(400L).isLessThan(5000L);
+                assertThat(connections.tools())
+                        .extracting(ServerConnections.ExposedTool::qualifiedName)
+                        .containsExactly("fast__echo");
+                assertThat(connections.instructions())
+                        .extracting(ServerConnections.ServerInstructions::server)
+                        .containsExactly("fast");
+            }
+
+            assertThat(err.toString(StandardCharsets.UTF_8).lines().toList())
+                    .singleElement()
+                    .asString()
+                    .startsWith("Server silent did not answer:")
+                    .contains("timeout");
+            assertThat(diagnostics.snapshot())
+                    .containsEntry("status", "Partial Success")
+                    .containsEntry("downstream-silent-failures", "1")
+                    .containsEntry("downstream-fast-failures", "0");
+        }
+    }
+
+    @Test
     void serverWithInvalidNameIsRefusedWithOneClearLineAndLeftOut() throws Exception {
         try (FakeHttpMcpServer server = new FakeHttpMcpServer(
                 List.of(FakeHttpMcpServer.Tool.noArgs("echo", "Echo", () -> "echo")), "Instructions.")) {

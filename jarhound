@@ -18,30 +18,27 @@ java_major() {
 
 # Finds Java 21 or later: JAVA_HOME, then the macOS java_home helper, then java on the PATH.
 find_java() {
-  if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ]; then
-    if [ "$(java_major "$JAVA_HOME/bin/java")" -ge 21 ] 2>/dev/null; then
-      printf '%s\n' "$JAVA_HOME/bin/java"
-      return 0
-    fi
+  local from_home=""
+  if [ -n "${JAVA_HOME:-}" ]; then
+    from_home="$JAVA_HOME/bin/java"
   fi
+  local from_mac=""
   if [ "$(uname -s)" = "Darwin" ] && [ -x /usr/libexec/java_home ]; then
-    local mac_home
-    mac_home="$(/usr/libexec/java_home -v 21 2>/dev/null)" || mac_home=""
-    if [ -n "$mac_home" ] && [ -x "$mac_home/bin/java" ]; then
-      if [ "$(java_major "$mac_home/bin/java")" -ge 21 ] 2>/dev/null; then
-        printf '%s\n' "$mac_home/bin/java"
-        return 0
-      fi
+    from_mac="$(/usr/libexec/java_home -v 21+ 2>/dev/null)" || from_mac=""
+    if [ -n "$from_mac" ]; then
+      from_mac="$from_mac/bin/java"
     fi
   fi
-  local on_path
-  on_path="$(command -v java 2>/dev/null)" || on_path=""
-  if [ -n "$on_path" ] && [ -x "$on_path" ]; then
-    if [ "$(java_major "$on_path")" -ge 21 ] 2>/dev/null; then
-      printf '%s\n' "$on_path"
+  local from_path
+  from_path="$(command -v java 2>/dev/null)" || from_path=""
+  local candidate
+  for candidate in "$from_home" "$from_mac" "$from_path"; do
+    [ -n "$candidate" ] && [ -x "$candidate" ] || continue
+    if [ "$(java_major "$candidate")" -ge 21 ] 2>/dev/null; then
+      printf '%s\n' "$candidate"
       return 0
     fi
-  fi
+  done
   return 1
 }
 
@@ -56,7 +53,7 @@ if [ ! -f "$HOST_JAR" ] || [ ! -f "$ADVISORY_JAR" ] || [ ! -f "$WORKSPACE_JAR" ]
     echo "Maven is needed to build the missing jars. Install Maven and run ./jarhound again." >&2
     exit 1
   fi
-  if ! mvn --batch-mode --no-transfer-progress -DskipTests package >&2; then
+  if ! mvn --batch-mode --no-transfer-progress -q -DskipTests package >&2; then
     echo "Could not build the JarHound jars." >&2
     exit 1
   fi
@@ -78,34 +75,29 @@ advisory_answers() {
 
 starting_advisory=0
 advisory_pid=""
-host_pid=""
 
-stop_process() {
-  local pid="$1"
-  [ -n "$pid" ] || return 0
-  kill -0 "$pid" 2>/dev/null || return 0
-  kill -TERM "$pid" 2>/dev/null
-  local waited=0
-  while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt 100 ]; do
-    sleep 0.1
-    waited=$((waited + 1))
-  done
-  if kill -0 "$pid" 2>/dev/null; then
-    kill -KILL "$pid" 2>/dev/null
+stop_advisory() {
+  [ -n "$advisory_pid" ] || return 0
+  if kill -0 "$advisory_pid" 2>/dev/null; then
+    kill -TERM "$advisory_pid" 2>/dev/null
+    local waited=0
+    while kill -0 "$advisory_pid" 2>/dev/null && [ "$waited" -lt 100 ]; do
+      sleep 0.1
+      waited=$((waited + 1))
+    done
+    if kill -0 "$advisory_pid" 2>/dev/null; then
+      kill -KILL "$advisory_pid" 2>/dev/null
+    fi
   fi
-  wait "$pid" 2>/dev/null
+  wait "$advisory_pid" 2>/dev/null
+  advisory_pid=""
+  starting_advisory=0
   return 0
 }
 
 cleanup() {
-  if [ -n "$host_pid" ]; then
-    stop_process "$host_pid"
-    host_pid=""
-  fi
   if [ "$starting_advisory" = 1 ]; then
-    stop_process "$advisory_pid"
-    advisory_pid=""
-    starting_advisory=0
+    stop_advisory
   fi
 }
 
@@ -138,9 +130,6 @@ if ! advisory_answers; then
   esac
 fi
 
-"$JAVA_BIN" -jar "$HOST_JAR" "$@" &
-host_pid=$!
-wait "$host_pid"
+"$JAVA_BIN" -jar "$HOST_JAR" "$@"
 host_code=$?
-host_pid=""
 exit "$host_code"

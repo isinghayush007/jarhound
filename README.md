@@ -119,11 +119,13 @@ JARHOUND_LLM_MODEL=gemini-3.5-flash-lite java -jar host/target/host.jar "What do
 
 ## Try it
 
-With `GEMINI_API_KEY` exported (see [Ask a question](#ask-a-question)), run the script from any folder:
+With `GEMINI_API_KEY` exported (see [Ask a question](#ask-a-question)), run the script from the repository folder:
 
 ```sh
 ./jarhound "What does orders-service depend on?"
 ```
+
+From another folder, use the path to the script, for example `/path/to/jarhound/jarhound "What does orders-service depend on?"`.
 
 Or without a question, to ask several questions in one session:
 
