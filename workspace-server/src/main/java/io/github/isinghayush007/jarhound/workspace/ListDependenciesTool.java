@@ -84,7 +84,10 @@ final class ListDependenciesTool {
 
     /** Finds the requested service, asks Maven for its dependency trees and returns the merged list. */
     private static CallToolResult call(
-            WorkspaceScanner scanner, MavenCommand maven, Map<String, Object> arguments, DiagnosticContext diagnostics) {
+            WorkspaceScanner scanner,
+            MavenCommand maven,
+            Map<String, Object> arguments,
+            DiagnosticContext diagnostics) {
         String requested = String.valueOf(arguments.get("service"));
         ScanResult scan;
         try {

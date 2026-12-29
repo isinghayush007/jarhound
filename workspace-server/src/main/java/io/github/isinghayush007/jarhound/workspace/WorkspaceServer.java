@@ -27,6 +27,7 @@ public final class WorkspaceServer {
         new StdioMcpTransport(server, McpJsonDefaults.getMapper()).start().block();
     }
 
+    /** Builds the MCP server with the workspace tools and the configured Maven timeout. */
     static McpServer createServer(Path folder) {
         var scanner = new WorkspaceScanner(folder);
         // Tests shorten the timeout through this property to exercise a hanging Maven quickly.
@@ -41,6 +42,7 @@ public final class WorkspaceServer {
                 .build();
     }
 
+    /** Checks the single folder argument and returns its real path, or exits with a clear message. */
     private static Path parseFolder(String[] args) {
         if (args.length != 1) {
             return fail("Usage: java -jar workspace-server.jar <folder>");

@@ -42,6 +42,7 @@ final class McpWorkspaceServer implements AutoCloseable {
         return new McpWorkspaceServer(folder, environment, jvmOptions);
     }
 
+    /** Starts the server process with the given environment and JVM options, then connects the stdio client. */
     private McpWorkspaceServer(Path folder, Map<String, String> environment, List<String> jvmOptions)
             throws IOException {
         List<String> command = new ArrayList<>();
@@ -98,6 +99,7 @@ final class McpWorkspaceServer implements AutoCloseable {
         }
     }
 
+    /** Waits up to five seconds for the expected number of diagnostic lines and returns those that arrived. */
     List<String> awaitDiagnosticLines(int expected) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (System.nanoTime() < deadline) {
@@ -110,6 +112,7 @@ final class McpWorkspaceServer implements AutoCloseable {
         return diagnosticLines();
     }
 
+    /** Copies the server's stdout to the client while keeping every line for assertions. */
     private void pumpStdout(PipedOutputStream toClient) {
         try (var reader = new BufferedReader(
                 new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
@@ -130,6 +133,7 @@ final class McpWorkspaceServer implements AutoCloseable {
         }
     }
 
+    /** Keeps every line the server writes to stderr so tests can inspect diagnostics. */
     private void pumpStderr() {
         try (var reader = new BufferedReader(
                 new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
@@ -143,6 +147,7 @@ final class McpWorkspaceServer implements AutoCloseable {
     }
 
     @Override
+    /** Closes the transport, stops the server process and waits for the output pumps to finish. */
     public void close() throws InterruptedException {
         transport.close();
         if (!process.waitFor(5, TimeUnit.SECONDS)) {

@@ -398,7 +398,8 @@ class ListDependenciesToolTest {
                 yes "noise on stdout padding padding padding padding padding padding" | head -n 20000
                 yes "noise on stderr padding padding padding padding padding padding" | head -n 20000 >&2
                 cat > "$out" <<'JSON'
-                {"groupId":"com.example","artifactId":"big","version":"1.0.0","children":[{"groupId":"org.example","artifactId":"from-fake","version":"2.0.0","scope":"compile"}]}
+                {"groupId":"com.example","artifactId":"big","version":"1.0.0",
+                 "children":[{"groupId":"org.example","artifactId":"from-fake","version":"2.0.0","scope":"compile"}]}
                 JSON
                 exit 0
                 """);
