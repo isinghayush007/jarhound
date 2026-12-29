@@ -1,13 +1,18 @@
 package io.github.isinghayush007.jarhound.advisory;
 
 import io.github.isinghayush007.jarhound.common.diagnostics.RestClientInterceptor;
+import io.modelcontextprotocol.common.McpTransportContext;
+import io.modelcontextprotocol.modern.server.McpServer;
 import io.modelcontextprotocol.modern.server.feature.McpSyncTool;
 import io.modelcontextprotocol.modern.server.feature.McpSyncToolRepository;
+import io.modelcontextprotocol.server.McpTransportContextExtractor;
 import io.modelcontextprotocol.server.transport.DefaultServerTransportSecurityValidator;
 import io.modelcontextprotocol.server.transport.ServerHttpHeaderValidator;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
+import org.springframework.ai.mcp.customizer.McpServerCustomizer;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.SpringApplication;
@@ -15,6 +20,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.servlet.function.ServerRequest;
 import tools.jackson.databind.json.JsonMapper;
 
 @SpringBootApplication
@@ -37,9 +43,23 @@ public class AdvisoryServer {
     @Bean
     OsvClient osvClient(
             JsonMapper jsonMapper,
+            RecordedAdvisories recorded,
             @Value("${jarhound.advisory.osv-url}") String baseUrl,
             @Value("${jarhound.advisory.timeout}") long timeoutMs) {
-        return new OsvClient(restClient(timeoutMs), jsonMapper, baseUrl, timeoutMs);
+        return new OsvClient(restClient(timeoutMs), jsonMapper, baseUrl, timeoutMs, recorded);
+    }
+
+    @Bean
+    McpTransportContextExtractor<ServerRequest> subscriptionRequestTokens() {
+        return request -> McpTransportContext.create(Map.of(AdvisoryMonitor.REQUEST_TOKEN_KEY, new Object()));
+    }
+
+    @Bean
+    McpServerCustomizer<McpServer.Builder> advisorySubscriptions(AdvisoryMonitor monitor) {
+        return builder -> {
+            builder.subscriptions(monitor.changePublisher());
+            builder.restrictSubscriptions(monitor.subscriptionRestriction());
+        };
     }
 
     @Bean

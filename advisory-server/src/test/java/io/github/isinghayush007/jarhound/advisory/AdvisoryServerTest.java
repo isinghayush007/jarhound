@@ -487,7 +487,8 @@ class AdvisoryServerTest {
                 restClient,
                 mapper,
                 "http://127.0.0.1:" + SOURCE.getPort(),
-                1_000);
+                1_000,
+                new RecordedAdvisories(mapper, ""));
         DepsDevClient depsDev = new DepsDevClient(
                 restClient,
                 mapper,

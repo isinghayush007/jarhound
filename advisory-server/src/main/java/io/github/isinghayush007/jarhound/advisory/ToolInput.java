@@ -9,7 +9,7 @@ final class ToolInput {
     private static final int MAX_ID_LENGTH = 64;
     private static final Pattern PACKAGE_PART = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]*");
     private static final Pattern VERSION = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._+~-]*");
-    private static final Pattern ADVISORY_ID = Pattern.compile("[A-Z][A-Z0-9]*-[a-z0-9._-]+");
+    private static final Pattern ADVISORY_ID = Pattern.compile("[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[a-z0-9][a-z0-9._-]*");
 
     private ToolInput() {
     }

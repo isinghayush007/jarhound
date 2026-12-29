@@ -45,11 +45,13 @@ final class VersionTools {
     private final DepsDevClient depsDev;
     private final OsvClient osv;
     private final RecentQueries recent;
+    private final RecordedAdvisories recorded;
 
-    VersionTools(DepsDevClient depsDev, OsvClient osv, RecentQueries recent) {
+    VersionTools(DepsDevClient depsDev, OsvClient osv, RecentQueries recent, RecordedAdvisories recorded) {
         this.depsDev = depsDev;
         this.osv = osv;
         this.recent = recent;
+        this.recorded = recorded;
     }
 
     @McpTool(
@@ -191,6 +193,10 @@ final class VersionTools {
             return new SafeVersionReport(packageName, version, SafeStatus.already_safe, null, null, newestSafe,
                     "Version " + version + " has no known vulnerability.");
         }
+        String recordedNote = recorded.affecting(packageName, version).stream()
+                .anyMatch(advisory -> !advisory.isWithdrawn())
+                ? " A recorded demo advisory is among them, not a real vulnerability."
+                : "";
         if (safeAbove.isEmpty()) {
             String reason = "No stable version above " + version + " in the same line of builds is known to be safe.";
             if (!safeOtherLines.isEmpty()) {
@@ -198,13 +204,14 @@ final class VersionTools {
                         + safeOtherLines.get(safeOtherLines.size() - 1)
                         + ", from another line of builds, is safe.";
             }
-            return new SafeVersionReport(packageName, version, SafeStatus.no_safe_version, null, null, null, reason);
+            return new SafeVersionReport(
+                    packageName, version, SafeStatus.no_safe_version, null, null, null, reason + recordedNote);
         }
         String safeVersion = safeAbove.get(0);
         return new SafeVersionReport(packageName, version, SafeStatus.upgrade_available, safeVersion,
                 VersionRules.majorChange(version, safeVersion), newestSafe,
                 "Version " + version + " has known vulnerabilities; " + safeVersion
-                        + " is the closest safe stable version above it.");
+                        + " is the closest safe stable version above it." + recordedNote);
     }
 
     enum VersionStatus {

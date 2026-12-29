@@ -23,8 +23,9 @@ final class QueryVulnerabilitiesTool {
                     + "version and no advisory matches, or `unknown` when deps.dev does not know the "
                     + "version. `unknown` means a typo or a private package, not that the package is safe. "
                     + "Each advisory has id, aliases, severity (LOW to CRITICAL, or UNKNOWN), a short "
-                    + "summary, and fixedIn: the version that fixes the range containing the requested "
-                    + "version, or null when that range has no fix.";
+                    + "summary, fixedIn: the version that fixes the range containing the requested "
+                    + "version, or null when that range has no fix, and recorded: true when it comes from "
+                    + "the local recorded demo file instead of OSV.dev.";
 
     private final VulnerabilityLookup lookup;
 
