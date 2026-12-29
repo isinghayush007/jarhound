@@ -145,7 +145,7 @@ public final class StdioConnection implements RequestSender, AutoCloseable {
     }
 
     // Drains server output until the pipe closes, then ends the connection with why it ended.
-    // Nothing else ends it, so an answer written just before the server exits is still delivered.
+    // The server's exit alone does not end it, so an answer written just before the exit is still delivered.
     private void readLoop() {
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
@@ -221,7 +221,7 @@ public final class StdioConnection implements RequestSender, AutoCloseable {
         }
     }
 
-    // Records why the server stopped and fails every still-open request once. Only the first
+    // Records why the connection ended and fails every still-open request once. Only the first
     // reason counts, so a later close or end keeps the original one.
     private void endServer(String reason) {
         if (!ended.compareAndSet(null, reason)) {

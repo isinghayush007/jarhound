@@ -41,7 +41,7 @@ public final class FakeMcpServer {
     }
 
     // Answers each request according to the scenario, with paged tools by default; a few
-    // scenarios add a notification or an error before the normal answer.
+    // scenarios send a notification first or answer tools/call with an error or input_required instead.
     private static void serve(String scenario) throws IOException {
         if (scenario.equals("stderr")) {
             System.err.println("fake-server-stderr-marker");
