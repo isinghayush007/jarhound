@@ -146,7 +146,7 @@ final class ToolCalls {
         return new ToolResult(id, limitText(content), error);
     }
 
-    private static String limitText(String text) {
+    static String limitText(String text) {
         if (text == null || text.length() <= TOOL_RESULT_LIMIT) {
             return text;
         }

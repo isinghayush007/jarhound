@@ -21,8 +21,8 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Small modern MCP server over HTTP in the test process. It answers server/discover, tools/list
- * and tools/call, can be stopped and started on the same port, and can answer with a raw HTTP
- * response, a dropped connection or a delay for failure tests.
+ * and tools/call, optionally prompts and resources too, can be stopped and started on the same
+ * port, and can answer with a raw HTTP response, a dropped connection or a delay for failure tests.
  */
 final class FakeHttpMcpServer implements AutoCloseable {
 
@@ -60,6 +60,7 @@ final class FakeHttpMcpServer implements AutoCloseable {
 
     private final List<Tool> tools;
     private final String instructions;
+    private final boolean withContent;
     private final int port;
     private HttpServer server;
     private ExecutorService executor;
@@ -72,8 +73,13 @@ final class FakeHttpMcpServer implements AutoCloseable {
     private volatile long firstRequestAt;
 
     FakeHttpMcpServer(List<Tool> tools, String instructions) {
+        this(tools, instructions, false);
+    }
+
+    FakeHttpMcpServer(List<Tool> tools, String instructions, boolean withContent) {
         this.tools = List.copyOf(tools);
         this.instructions = instructions;
+        this.withContent = withContent;
         try {
             HttpServer created = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             this.port = created.getAddress().getPort();
@@ -179,6 +185,11 @@ final class FakeHttpMcpServer implements AutoCloseable {
                 case "server/discover" -> sendResult(exchange, id, discoverResult());
                 case "tools/list" -> sendResult(exchange, id, toolsResult());
                 case "tools/call" -> callTool(exchange, request, id);
+                case "prompts/list" -> sendResult(exchange, id, promptsResult());
+                case "prompts/get" -> getPrompt(exchange, request, id);
+                case "resources/list" -> sendResult(exchange, id, resourcesResult());
+                case "resources/templates/list" -> sendResult(exchange, id, templatesResult());
+                case "resources/read" -> readResource(exchange, request, id);
                 default -> sendError(exchange, id, -32601, "Method not found");
             }
         } catch (IOException | RuntimeException ignored) {
@@ -209,13 +220,85 @@ final class FakeHttpMcpServer implements AutoCloseable {
     private Map<String, Object> discoverResult() {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("supportedVersions", List.of("2026-07-28"));
-        result.put("capabilities", Map.of("tools", Map.of()));
+        Map<String, Object> capabilities = new LinkedHashMap<>();
+        capabilities.put("tools", Map.of());
+        if (withContent) {
+            capabilities.put("prompts", Map.of());
+            capabilities.put("resources", Map.of());
+        }
+        result.put("capabilities", capabilities);
         if (instructions != null) {
             result.put("instructions", instructions);
         }
         result.put("ttlMs", 0);
         result.put("cacheScope", "private");
         return result;
+    }
+
+    private Map<String, Object> promptsResult() {
+        Map<String, Object> prompt = new LinkedHashMap<>();
+        prompt.put("name", "advisory_prompt");
+        prompt.put("description", "HTTP prompt.");
+        prompt.put("arguments", List.of(Map.of(
+                "name", "package",
+                "description", "The package to check.",
+                "required", true)));
+        return Map.of("prompts", List.of(prompt), "ttlMs", 0, "cacheScope", "private");
+    }
+
+    private void getPrompt(HttpExchange exchange, JsonNode request, JsonNode id) throws IOException {
+        String name = request.path("params").path("name").stringValue();
+        if (!name.equals("advisory_prompt")) {
+            sendError(exchange, id, -32602, "Unknown prompt: " + name);
+            return;
+        }
+        String pkg = request.path("params").path("arguments").path("package").stringValue();
+        Map<String, Object> message = Map.of(
+                "role", "user",
+                "content", Map.of("type", "text", "text", "Check package " + pkg));
+        sendResult(
+                exchange,
+                id,
+                Map.of("description", "HTTP prompt.", "messages", List.of(message), "resultType", "complete"));
+    }
+
+    private Map<String, Object> resourcesResult() {
+        Map<String, Object> resource = new LinkedHashMap<>();
+        resource.put("uri", "advisory://notice");
+        resource.put("name", "notice");
+        resource.put("description", "HTTP notice.");
+        resource.put("mimeType", "text/plain");
+        return Map.of("resources", List.of(resource), "ttlMs", 0, "cacheScope", "private");
+    }
+
+    private Map<String, Object> templatesResult() {
+        Map<String, Object> template = new LinkedHashMap<>();
+        template.put("uriTemplate", "advisory://item/{id}");
+        template.put("name", "item");
+        template.put("description", "HTTP item.");
+        template.put("mimeType", "text/plain");
+        return Map.of("resourceTemplates", List.of(template), "ttlMs", 0, "cacheScope", "private");
+    }
+
+    private void readResource(HttpExchange exchange, JsonNode request, JsonNode id) throws IOException {
+        String uri = request.path("params").path("uri").stringValue();
+        String text;
+        if (uri.equals("advisory://notice")) {
+            text = "advisory notice";
+        } else if (uri.startsWith("advisory://item/")) {
+            text = "advisory item " + uri.substring("advisory://item/".length());
+        } else {
+            sendError(exchange, id, -32602, "Unknown resource URI: " + uri);
+            return;
+        }
+        Map<String, Object> contents = new LinkedHashMap<>();
+        contents.put("uri", uri);
+        contents.put("mimeType", "text/plain");
+        contents.put("text", text);
+        sendResult(
+                exchange,
+                id,
+                Map.of("contents", List.of(contents), "ttlMs", 0, "cacheScope", "private"));
     }
 
     private Map<String, Object> toolsResult() {

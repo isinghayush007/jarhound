@@ -2,8 +2,13 @@ package io.github.isinghayush007.jarhound.host;
 
 import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticContext;
 import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticLogger;
+import io.modelcontextprotocol.modern.McpException;
+import io.modelcontextprotocol.modern.client.McpTimeoutException;
 import java.io.InputStream;
 import java.io.PrintStream;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.springframework.boot.Banner;
@@ -92,31 +97,48 @@ public class HostApplication {
                     Conversation.systemPrompt(servers.instructions(), servers.serverCount()),
                     config.maxRounds(),
                     config.maxTokensPerQuestion());
+            ServerCatalog catalog = new ServerCatalog(servers);
+            LlmMessages messages = new LlmMessages();
             if (args.length > 0) {
-                String question = String.join(" ", args);
-                if (question.isBlank()) {
+                String line = String.join(" ", args);
+                if (line.isBlank()) {
                     terminal.status("No question given.");
                     return 1;
                 }
-                return ask(question, conversation, terminal, apiKey) ? 0 : 1;
+                TypedLine.Input input = TypedLine.parse(line);
+                if (input instanceof TypedLine.Exit) {
+                    return 0;
+                }
+                if (input instanceof TypedLine.Help) {
+                    return printHelp(catalog, terminal, apiKey) ? 0 : 1;
+                }
+                return ask(input, conversation, catalog, messages, terminal, apiKey) ? 0 : 1;
             }
 
             boolean asked = false;
             boolean answered = false;
             while (true) {
-                Optional<String> question;
+                Optional<String> line;
                 try {
-                    question = terminal.nextQuestion();
+                    line = terminal.nextQuestion();
                 } catch (RuntimeException e) {
                     terminal.status("Could not read input: "
                             + LlmErrors.oneLine(LlmErrors.redactedRootCause(e, apiKey)));
                     return 1;
                 }
-                if (question.isEmpty()) {
+                if (line.isEmpty()) {
                     return asked && !answered ? 1 : 0;
                 }
+                TypedLine.Input input = TypedLine.parse(line.get());
+                if (input instanceof TypedLine.Exit) {
+                    return asked && !answered ? 1 : 0;
+                }
+                if (input instanceof TypedLine.Help) {
+                    printHelp(catalog, terminal, apiKey);
+                    continue;
+                }
                 asked = true;
-                if (ask(question.get(), conversation, terminal, apiKey)) {
+                if (ask(input, conversation, catalog, messages, terminal, apiKey)) {
                     answered = true;
                 }
             }
@@ -130,34 +152,89 @@ public class HostApplication {
         }
     }
 
-    // One question gets one DiagnosticContext and one diagnostic line, whatever happens.
-    private static boolean ask(String question, Conversation conversation, Terminal terminal, String apiKey) {
+    // One typed question gets one DiagnosticContext and one diagnostic line, whatever happens.
+    private static boolean ask(
+            TypedLine.Input input,
+            Conversation conversation,
+            ServerCatalog catalog,
+            LlmMessages messages,
+            Terminal terminal,
+            String apiKey) {
         DiagnosticContext diagnostics = new DiagnosticContext();
+        String question = input instanceof TypedLine.Question typed ? typed.text() : null;
+        List<String> arguments = new ArrayList<>();
+        boolean hideProviderText = hidesProviderText(input);
         try {
-            String answer = conversation.ask(question, diagnostics);
+            diagnostics.add("attachments", 0);
+            String answer =
+                    conversation.ask(messages.prepare(input, catalog, diagnostics, arguments), diagnostics);
             terminal.answer(answer);
             return true;
         } catch (RuntimeException e) {
-            String raw = e.getMessage() == null ? e.getClass().getName() : e.getMessage();
-            String message = LlmErrors.oneLine(redactQuestion(LlmErrors.redact(raw, apiKey), question));
-            String diagnosticSource = e instanceof LlmException llm ? llm.diagnosticMessage() : raw;
-            String diagnostic = LlmErrors.oneLine(
-                    redactQuestion(LlmErrors.redact(diagnosticSource, apiKey), question));
-            diagnostics.fail(new LlmException(diagnostic));
-            terminal.status(message);
+            String raw = failureText(e);
+            String diagnosticSource = e instanceof LlmException llm
+                    ? llm.diagnosticMessage()
+                    : (hideProviderText ? safeDiagnostic(e) : raw);
+            diagnostics.fail(new LlmException(
+                    LlmErrors.oneLine(redactTyped(diagnosticSource, apiKey, question, arguments))));
+            terminal.status(LlmErrors.oneLine(LlmErrors.redact(raw, apiKey)));
             return false;
         } finally {
             DIAGNOSTICS.log(diagnostics);
         }
     }
 
-    // Provider error text can echo anything it received; never let the question appear in output or logs.
-    // Skip very short questions because replacing them would mangle ordinary words in the message.
-    private static String redactQuestion(String message, String question) {
-        if (question == null || question.length() < 4) {
-            return message;
+    private static boolean hidesProviderText(TypedLine.Input input) {
+        return input instanceof TypedLine.PromptCommand
+                || (input instanceof TypedLine.Question question && !question.resources().isEmpty());
+    }
+
+    private static String safeDiagnostic(RuntimeException e) {
+        if (e instanceof McpTimeoutException) {
+            return "Server timed out";
         }
-        return message.replace(question, "[question]");
+        if (e instanceof McpException) {
+            return "Server returned an error";
+        }
+        return "Request failed";
+    }
+
+    private static boolean printHelp(ServerCatalog catalog, Terminal terminal, String apiKey) {
+        try {
+            terminal.answer(catalog.help(new DiagnosticContext()));
+            return true;
+        } catch (RuntimeException e) {
+            terminal.status(LlmErrors.oneLine(LlmErrors.redact(failureText(e), apiKey)));
+            return false;
+        }
+    }
+
+    private static String failureText(RuntimeException e) {
+        if (e instanceof McpTimeoutException timeout) {
+            return "The server did not answer in time after "
+                    + RetryWait.formatWait(timeout.timeout().toMillis()) + ".";
+        }
+        if (e instanceof McpException mcp && mcp.getMessage() != null && !mcp.getMessage().isBlank()) {
+            return mcp.getMessage();
+        }
+        return e.getMessage() == null ? e.getClass().getName() : e.getMessage();
+    }
+
+    // Logs and diagnostics must never hold what the user typed; the terminal shows it back to the user.
+    // Skip very short values because replacing them would mangle ordinary words in the message.
+    private static String redactTyped(String message, String apiKey, String question, List<String> arguments) {
+        String redacted = LlmErrors.redact(message, apiKey);
+        if (question != null && question.length() >= 4) {
+            redacted = redacted.replace(question, "[question]");
+        }
+        List<String> longestFirst = arguments.stream()
+                .filter(argument -> argument != null && argument.length() >= 4)
+                .sorted(Comparator.comparingInt(String::length).reversed())
+                .toList();
+        for (String argument : longestFirst) {
+            redacted = redacted.replace(argument, "[argument]");
+        }
+        return redacted;
     }
 
     private static HostConfig loadConfig() {

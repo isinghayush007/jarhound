@@ -15,6 +15,7 @@ import io.modelcontextprotocol.modern.McpSchema.Prompt;
 import io.modelcontextprotocol.modern.McpSchema.PromptArgument;
 import io.modelcontextprotocol.modern.McpSchema.PromptMessage;
 import io.modelcontextprotocol.modern.McpSchema.PromptReference;
+import io.modelcontextprotocol.modern.McpSchema.ResourceLink;
 import io.modelcontextprotocol.modern.McpSchema.ResourceReference;
 import io.modelcontextprotocol.modern.McpSchema.Role;
 import io.modelcontextprotocol.modern.McpSchema.TextContent;
@@ -58,20 +59,37 @@ class WorkspacePromptTest {
                     .arguments(Map.of("service", "orders"))
                     .get();
             assertThat(result.description()).isNotBlank();
-            assertThat(result.messages()).hasSize(1);
+            assertThat(result.messages()).hasSize(3);
+            assertThat(result.messages()).allSatisfy(message -> assertThat(message.role()).isEqualTo(Role.USER));
             PromptMessage message = result.messages().get(0);
-            assertThat(message.role()).isEqualTo(Role.USER);
             assertThat(message.content()).isInstanceOf(TextContent.class);
             String text = ((TextContent) message.content()).text();
             assertThat(text)
                     .contains("orders")
-                    .contains("`list_services`")
-                    .contains("`list_dependencies`")
-                    .contains("pom.xml")
+                    .contains("attached")
+                    .contains("available tools")
+                    .contains("known vulnerabilities")
+                    .contains("closest safe version")
+                    .contains("ordered")
                     .contains("new version")
                     .contains("reason")
-                    .contains("Do not change any file");
-            assertThat(text.indexOf("list_services")).isLessThan(text.indexOf("list_dependencies"));
+                    .contains("Do not change any file")
+                    .doesNotContain("list_services")
+                    .doesNotContain("list_dependencies");
+
+            PromptMessage pomMessage = result.messages().get(1);
+            assertThat(pomMessage.content()).isInstanceOf(ResourceLink.class);
+            ResourceLink pomLink = (ResourceLink) pomMessage.content();
+            assertThat(pomLink.uri()).isEqualTo("repo://orders/pom.xml");
+            assertThat(pomLink.name()).isEqualTo("pom.xml");
+            assertThat(pomLink.mimeType()).isEqualTo("application/xml");
+
+            PromptMessage dependenciesMessage = result.messages().get(2);
+            assertThat(dependenciesMessage.content()).isInstanceOf(ResourceLink.class);
+            ResourceLink dependenciesLink = (ResourceLink) dependenciesMessage.content();
+            assertThat(dependenciesLink.uri()).isEqualTo("repo://orders/dependencies");
+            assertThat(dependenciesLink.name()).isEqualTo("dependencies");
+            assertThat(dependenciesLink.mimeType()).isEqualTo("application/json");
             assertStdoutIsOnlyJsonRpc(server);
         }
     }

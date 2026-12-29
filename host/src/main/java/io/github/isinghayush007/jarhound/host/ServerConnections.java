@@ -4,8 +4,14 @@ import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticContext;
 import io.github.isinghayush007.jarhound.common.diagnostics.DownstreamCall;
 import io.modelcontextprotocol.modern.McpSchema.CallToolResult;
 import io.modelcontextprotocol.modern.McpSchema.DiscoverResult;
+import io.modelcontextprotocol.modern.McpSchema.GetPromptResult;
 import io.modelcontextprotocol.modern.McpSchema.Implementation;
+import io.modelcontextprotocol.modern.McpSchema.ListPromptsResult;
+import io.modelcontextprotocol.modern.McpSchema.ListResourceTemplatesResult;
+import io.modelcontextprotocol.modern.McpSchema.ListResourcesResult;
 import io.modelcontextprotocol.modern.McpSchema.ListToolsResult;
+import io.modelcontextprotocol.modern.McpSchema.ReadResourceResult;
+import io.modelcontextprotocol.modern.McpSchema.ServerCapabilities;
 import io.modelcontextprotocol.modern.McpSchema.Tool;
 import io.modelcontextprotocol.modern.client.McpClient;
 import io.modelcontextprotocol.modern.client.McpSyncClient;
@@ -46,6 +52,9 @@ final class ServerConnections implements AutoCloseable {
     record ServerInstructions(String server, String text) {
     }
 
+    record ServerInfo(String name, boolean prompts, boolean resources) {
+    }
+
     private record Running(StdioMcpClientTransport transport, ServerProcess process) {
     }
 
@@ -56,7 +65,8 @@ final class ServerConnections implements AutoCloseable {
             List<Tool> tools,
             List<String> readOnlyTools,
             String instructions,
-            long toolTimeoutMs) {
+            long toolTimeoutMs,
+            ServerCapabilities capabilities) {
     }
 
     private final Object lock = new Object();
@@ -148,13 +158,19 @@ final class ServerConnections implements AutoCloseable {
         return connections.size();
     }
 
+    List<ServerInfo> servers() {
+        return connections.stream()
+                .map(connection -> new ServerInfo(
+                        connection.name(),
+                        connection.capabilities().prompts() != null,
+                        connection.capabilities().resources() != null))
+                .toList();
+    }
+
     /** Runs one read-only tool on its server, recording the exchange under the question's diagnostics. */
     CallToolResult callTool(
             String serverName, String toolName, Map<String, Object> arguments, DiagnosticContext diagnostics) {
-        Connection connection = connections.stream()
-                .filter(candidate -> candidate.name().equals(serverName))
-                .findFirst()
-                .orElseThrow(() -> new IllegalStateException("No connection for server " + serverName));
+        Connection connection = connection(serverName);
         try (DownstreamCall call = diagnostics.downstreamCall(serverName)) {
             try {
                 Duration timeout = Duration.ofMillis(connection.toolTimeoutMs());
@@ -170,6 +186,79 @@ final class ServerConnections implements AutoCloseable {
                     call.fail("Tool returned an error result");
                 }
                 return result;
+            } catch (RuntimeException e) {
+                call.fail(e);
+                throw e;
+            }
+        }
+    }
+
+    ListPromptsResult listPrompts(String serverName, String cursor, DiagnosticContext diagnostics) {
+        Connection connection = connection(serverName);
+        Duration timeout = Duration.ofMillis(connection.toolTimeoutMs());
+        return recorded(connection, diagnostics, () -> connection.client()
+                .prompts()
+                .cursor(cursor)
+                .roundTimeout(timeout)
+                .callTimeout(timeout)
+                .list());
+    }
+
+    ListResourcesResult listResources(String serverName, String cursor, DiagnosticContext diagnostics) {
+        Connection connection = connection(serverName);
+        Duration timeout = Duration.ofMillis(connection.toolTimeoutMs());
+        return recorded(connection, diagnostics, () -> connection.client()
+                .resources()
+                .cursor(cursor)
+                .roundTimeout(timeout)
+                .callTimeout(timeout)
+                .list());
+    }
+
+    ListResourceTemplatesResult listResourceTemplates(String serverName, String cursor, DiagnosticContext diagnostics) {
+        Connection connection = connection(serverName);
+        Duration timeout = Duration.ofMillis(connection.toolTimeoutMs());
+        return recorded(connection, diagnostics, () -> connection.client()
+                .resourceTemplates()
+                .cursor(cursor)
+                .roundTimeout(timeout)
+                .callTimeout(timeout)
+                .list());
+    }
+
+    GetPromptResult getPrompt(
+            String serverName, String name, Map<String, String> arguments, DiagnosticContext diagnostics) {
+        Connection connection = connection(serverName);
+        Duration timeout = Duration.ofMillis(connection.toolTimeoutMs());
+        return recorded(connection, diagnostics, () -> connection.client()
+                .prompt(name)
+                .arguments(arguments)
+                .roundTimeout(timeout)
+                .callTimeout(timeout)
+                .get());
+    }
+
+    ReadResourceResult readResource(String serverName, String uri, DiagnosticContext diagnostics) {
+        Connection connection = connection(serverName);
+        Duration timeout = Duration.ofMillis(connection.toolTimeoutMs());
+        return recorded(connection, diagnostics, () -> connection.client()
+                .resource(uri)
+                .roundTimeout(timeout)
+                .callTimeout(timeout)
+                .read());
+    }
+
+    private Connection connection(String serverName) {
+        return connections.stream()
+                .filter(candidate -> candidate.name().equals(serverName))
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException("No connection for server " + serverName));
+    }
+
+    private static <T> T recorded(Connection connection, DiagnosticContext diagnostics, Supplier<T> work) {
+        try (DownstreamCall call = diagnostics.downstreamCall(connection.name())) {
+            try {
+                return connection.recording().withCall(call, work);
             } catch (RuntimeException e) {
                 call.fail(e);
                 throw e;
@@ -339,7 +428,8 @@ final class ServerConnections implements AutoCloseable {
                 listed.tools() == null ? List.of() : listed.tools(),
                 server.readOnlyTools() == null ? List.of() : server.readOnlyTools(),
                 discovered.instructions(),
-                toolTimeoutMs);
+                toolTimeoutMs,
+                discovered.capabilities());
     }
 
     // Starting has its own limit so a silent server cannot hold the host for the whole tool timeout.

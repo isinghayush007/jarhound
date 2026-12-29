@@ -2,6 +2,7 @@ package io.github.isinghayush007.jarhound.workspace;
 
 import io.github.isinghayush007.jarhound.common.diagnostics.RequestDiagnostics;
 import io.github.isinghayush007.jarhound.workspace.WorkspaceScanner.ScanResult;
+import io.github.isinghayush007.jarhound.workspace.WorkspaceScanner.ServiceInfo;
 import io.modelcontextprotocol.modern.McpException;
 import io.modelcontextprotocol.modern.McpSchema;
 import io.modelcontextprotocol.modern.McpSchema.CacheScope;
@@ -11,6 +12,7 @@ import io.modelcontextprotocol.modern.McpSchema.GetPromptResult;
 import io.modelcontextprotocol.modern.McpSchema.Prompt;
 import io.modelcontextprotocol.modern.McpSchema.PromptArgument;
 import io.modelcontextprotocol.modern.McpSchema.PromptMessage;
+import io.modelcontextprotocol.modern.McpSchema.ResourceLink;
 import io.modelcontextprotocol.modern.McpSchema.Role;
 import io.modelcontextprotocol.modern.McpSchema.TextContent;
 import io.modelcontextprotocol.modern.server.McpRequestContext;
@@ -87,15 +89,33 @@ final class WorkspacePromptRepository implements McpSyncPromptRepository {
             throw new McpException(
                     ErrorCodes.INTERNAL_ERROR, "Could not read the workspace folder: " + e.getMessage());
         }
+        ServiceInfo service;
         try {
-            scan.resolve(requested == null ? "" : requested);
+            service = scan.resolve(requested == null ? "" : requested);
         } catch (ScanResult.UnknownService e) {
             throw McpException.invalidParams(e.getMessage());
         }
-        String text = promptText(requested);
-        return GetPromptResult.builder(List.of(PromptMessage.builder(
-                                Role.USER, TextContent.builder(text).build())
-                        .build()))
+        List<PromptMessage> messages = List.of(
+                PromptMessage.builder(
+                                Role.USER, TextContent.builder(promptText(service.path())).build())
+                        .build(),
+                PromptMessage.builder(
+                                Role.USER,
+                                ResourceLink.builder(WorkspaceResourceRepository.pomUri(service.path()), "pom.xml")
+                                        .description("The raw pom.xml of service " + service.name() + ".")
+                                        .mimeType("application/xml")
+                                        .build())
+                        .build(),
+                PromptMessage.builder(
+                                Role.USER,
+                                ResourceLink.builder(
+                                                WorkspaceResourceRepository.dependenciesUri(service.path()),
+                                                "dependencies")
+                                        .description("The dependency list of service " + service.name() + " as JSON.")
+                                        .mimeType("application/json")
+                                        .build())
+                        .build());
+        return GetPromptResult.builder(messages)
                 .description("Plan Maven dependency upgrades for one service without changing any file.")
                 .build();
     }
@@ -104,17 +124,15 @@ final class WorkspacePromptRepository implements McpSyncPromptRepository {
         return """
                 Plan the Maven dependency upgrades for the service `%s`.
 
-                Use the tools in this order:
-                1. `list_services` to confirm the service exists and read its groupId, artifactId and version.
-                2. `list_dependencies` with service "%s" to list its direct and transitive dependencies.
+                The pom.xml and the dependency list of this service are attached. Use the available tools to find known vulnerabilities and the closest safe version for each dependency that needs an upgrade.
 
-                Write an upgrade plan for the dependencies that need one. For each upgrade, give:
-                - the pom.xml line to change (the dependency's groupId, artifactId and current version),
+                Write an ordered upgrade plan. For each step, give:
+                - the dependency's groupId, artifactId and current version,
                 - the new version,
                 - the reason for the change.
 
                 Do not change any file. Return only the plan.
                 """
-                .formatted(service, service);
+                .formatted(service);
     }
 }

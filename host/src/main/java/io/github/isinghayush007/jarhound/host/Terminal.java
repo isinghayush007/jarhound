@@ -22,7 +22,7 @@ final class Terminal {
         this.err = err;
     }
 
-    /** Reads the next non-blank line, stopping at "exit" or end of input. */
+    /** Reads the next non-blank line, stopping only at end of input. */
     Optional<String> nextQuestion() {
         while (true) {
             String line;
@@ -34,12 +34,8 @@ final class Terminal {
             if (line == null) {
                 return Optional.empty();
             }
-            String trimmed = line.trim();
-            if (trimmed.isEmpty()) {
+            if (line.trim().isEmpty()) {
                 continue;
-            }
-            if (trimmed.equals("exit")) {
-                return Optional.empty();
             }
             return Optional.of(line);
         }
