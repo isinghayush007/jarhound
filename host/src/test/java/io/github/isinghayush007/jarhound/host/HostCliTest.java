@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntFunction;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -154,13 +155,17 @@ class HostCliTest {
     }
 
     private static List<String> workspaceServerCommand() {
+        return workspaceServerCommand(samplesPath());
+    }
+
+    private static List<String> workspaceServerCommand(Path folder) {
         List<String> command = new ArrayList<>();
         command.add(javaExecutable());
         command.addAll(serverJvmArgs());
         command.add("-cp");
         command.add(workspaceServerClasspath());
         command.add("io.github.isinghayush007.jarhound.workspace.WorkspaceServer");
-        command.add(samplesPath().toString());
+        command.add(folder.toString());
         return command;
     }
 
@@ -233,6 +238,12 @@ class HostCliTest {
 
     private static long readPid(Path file) throws IOException {
         return Long.parseLong(Files.readString(file).trim());
+    }
+
+    private static long diagnosticLong(String line, String key) {
+        Matcher matcher = Pattern.compile(Pattern.quote(key) + "=\"(\\d+)\"").matcher(line);
+        assertThat(matcher.find()).as("diagnostic key %s in %s", key, line).isTrue();
+        return Long.parseLong(matcher.group(1));
     }
 
     private static boolean isAlive(long pid) {
@@ -977,6 +988,8 @@ class HostCliTest {
                 .contains("tool-errors=\"0\"")
                 .contains("downstream-workspace-calls=\"2\"")
                 .contains("downstream-workspace-failures=\"0\"");
+        assertThat(diagnosticLong(lines.get(0), "downstream-workspace-max-ms")).isGreaterThanOrEqualTo(2300);
+        assertThat(diagnosticLong(lines.get(0), "downstream-workspace-total-ms")).isGreaterThanOrEqualTo(4600);
         awaitDead(readPid(pidFile));
     }
 
@@ -1079,6 +1092,28 @@ class HostCliTest {
         assertThat(startup.get(0))
                 .contains("status=\"Partial Success\"")
                 .contains("downstream-workspace-failures=\"1\"");
+    }
+
+    @Test
+    void serverThatExitsBeforeAnsweringShowsItsOwnMessageAndExitCode() throws Exception {
+        List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("Still here.", 5, 2, null)));
+        Path missingFolder = workDir.resolve("no-such-workspace");
+        Map<String, String> props = propsWithServer(
+                mockProps(),
+                workspaceServerCommand(missingFolder),
+                List.of("list_services", "list_dependencies"));
+
+        Result result = run(List.of("Ask anyway"), "", props, Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Still here.\n");
+        assertThat(result.stderr().lines().toList())
+                .singleElement()
+                .asString()
+                .contains("Server workspace did not answer:")
+                .contains("Workspace folder does not exist: " + missingFolder)
+                .contains("exited with code 1");
+        assertThat(seen).hasSize(1);
     }
 
     @Test
@@ -1251,7 +1286,8 @@ class HostCliTest {
                 mockProps(), fakeServerCommand("envProbe", envFile.toString()), List.of());
         Map<String, String> env = Map.of(
                 "GEMINI_API_KEY", "SECRET-GEMINI-KEY",
-                "JARHOUND_LLM_API_KEY", "SECRET-JARHOUND-KEY");
+                "JARHOUND_LLM_API_KEY", "SECRET-JARHOUND-KEY",
+                "JARHOUND_LLM_APIKEY", "SECRET-JARHOUND-ALIAS");
 
         Result result = run(List.of("Ask anyway"), "", props, env);
 
@@ -1267,11 +1303,40 @@ class HostCliTest {
                 .contains("PATH=")
                 .doesNotContain("GEMINI_API_KEY=")
                 .doesNotContain("JARHOUND_LLM_API_KEY=")
+                .doesNotContain("JARHOUND_LLM_APIKEY=")
                 .doesNotContain("SECRET-GEMINI-KEY")
-                .doesNotContain("SECRET-JARHOUND-KEY");
+                .doesNotContain("SECRET-JARHOUND-KEY")
+                .doesNotContain("SECRET-JARHOUND-ALIAS");
         List<String> startup = startupDiagnosticLines(result.log());
         assertThat(startup).hasSize(1);
         assertThat(startup.get(0)).contains("status=\"Partial Success\"");
+    }
+
+    @Test
+    void serverDoesNotSeeAnApiKeyConfiguredThroughARelaxedEnvironmentAlias() throws Exception {
+        Path envFile = workDir.resolve("alias-env.txt");
+        List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("No server needed.", 5, 2, null)));
+        Map<String, String> props = new HashMap<>(propsWithServer(
+                mockProps(), fakeServerCommand("envProbe", envFile.toString()), List.of()));
+        props.remove("jarhound.llm.api-key");
+        Map<String, String> env = Map.of(
+                "JARHOUND_LLM_APIKEY", "SECRET-ALIAS-KEY",
+                "OTHER_SECRET", "prefix-SECRET-ALIAS-KEY-suffix",
+                "KEEP_ME", "hello");
+
+        Result result = run(List.of("Ask anyway"), "", props, env);
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("No server needed.\n");
+        assertThat(seen).hasSize(1);
+        assertThat(seen.get(0).authorization()).containsExactly("Bearer SECRET-ALIAS-KEY");
+        String serverEnv = Files.readString(envFile);
+        assertThat(serverEnv)
+                .contains("PATH=")
+                .contains("KEEP_ME=hello")
+                .doesNotContain("JARHOUND_LLM_APIKEY=")
+                .doesNotContain("OTHER_SECRET=")
+                .doesNotContain("SECRET-ALIAS-KEY");
     }
 
     @Test
@@ -1323,6 +1388,43 @@ class HostCliTest {
             process.destroy();
             assertThat(process.waitFor(10, TimeUnit.SECONDS)).isTrue();
             awaitDead(serverPid);
+        } finally {
+            process.getOutputStream().close();
+            if (process.isAlive()) {
+                process.destroyForcibly();
+            }
+        }
+    }
+
+    @Test
+    void noServerProcessIsLeftAfterSigtermDuringStartup() throws Exception {
+        Path pidFile = workDir.resolve("startup.pid");
+        Path log = workDir.resolve("jarhound.log");
+        Map<String, String> props = propsWithServer(
+                mockProps(), fakeServerCommand("neverAnswer", pidFile.toString()), List.of("echo"));
+        props.put("jarhound.tool-timeout", "60000");
+        Path out = workDir.resolve("startup-out.txt");
+        Path err = workDir.resolve("startup-err.txt");
+        ProcessBuilder builder = hostProcess(hostCommand(List.of("Ask anyway"), props), Map.of());
+        builder.redirectOutput(out.toFile());
+        builder.redirectError(err.toFile());
+        Process process = builder.start();
+        try {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            while (System.nanoTime() < deadline) {
+                if (Files.exists(pidFile) && !Files.readString(pidFile).isBlank()) {
+                    break;
+                }
+                Thread.sleep(50);
+            }
+            Thread.sleep(300);
+            assertThat(Files.exists(log) ? Files.readString(log) : "").doesNotContain("phase=\"startup\"");
+            long serverPid = readPid(pidFile);
+            process.destroy();
+            assertThat(process.waitFor(10, TimeUnit.SECONDS)).isTrue();
+            awaitDead(serverPid);
+            String logContent = Files.readString(log);
+            assertThat(startupDiagnosticLines(logContent)).hasSize(1);
         } finally {
             process.getOutputStream().close();
             if (process.isAlive()) {
