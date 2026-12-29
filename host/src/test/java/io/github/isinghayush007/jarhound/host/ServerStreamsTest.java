@@ -69,8 +69,19 @@ class ServerStreamsTest {
                 List<String> readOnlyTools,
                 List<String> approvalTools)
                 throws Exception {
+            return start(directory, cache, notices, readOnlyTools, approvalTools, 0);
+        }
+
+        static ControlledServer start(
+                Path directory,
+                boolean cache,
+                boolean notices,
+                List<String> readOnlyTools,
+                List<String> approvalTools,
+                long initialSubscribeDelayMs)
+                throws Exception {
             Path portFile = directory.resolve("control-port-" + System.nanoTime());
-            List<String> command = command(portFile, directory);
+            List<String> command = command(portFile, directory, initialSubscribeDelayMs);
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             ByteArrayOutputStream err = new ByteArrayOutputStream();
             Terminal terminal = new Terminal(
@@ -105,7 +116,7 @@ class ServerStreamsTest {
             throw new AssertionError("Controlled server did not start");
         }
 
-        private static List<String> command(Path portFile, Path directory) {
+        private static List<String> command(Path portFile, Path directory, long initialSubscribeDelayMs) {
             Path workspace = Path.of(System.getProperty("user.dir"), "..", "workspace-server")
                     .toAbsolutePath()
                     .normalize();
@@ -120,6 +131,9 @@ class ServerStreamsTest {
             command.add(System.getProperty("java.class.path"));
             command.add(ControlledNoticesServer.class.getName());
             command.add(portFile.toString());
+            if (initialSubscribeDelayMs > 0) {
+                command.add(Long.toString(initialSubscribeDelayMs));
+            }
             return command;
         }
 
@@ -723,6 +737,82 @@ class ServerStreamsTest {
         }
     }
 
+    @Test
+    void aNoticeQueuedOnAReplacedStreamIsNotLost() throws Exception {
+        try (ControlledServer server = ControlledServer.start(workDir)) {
+            server.connections.readResource("test", "res://a", new DiagnosticContext());
+            server.awaitStreamOpen();
+            int beforeList = server.stats().path("toolsList").intValue();
+            server.get("/tools-delay?ms=2000");
+            server.get("/notify?kind=tools_list");
+            await("old listener blocked in refresh", 3000, () -> server.stats().path("toolsList").intValue() > beforeList);
+            server.setText("res://a", "alpha two");
+            server.get("/notify?uri=res://a");
+            server.connections.readResource("test", "res://b", new DiagnosticContext());
+            Thread.sleep(2500);
+            ResultCache.Read<ReadResourceResult> read =
+                    server.connections.readResource("test", "res://a", new DiagnosticContext());
+            assertThat(text(read.value())).isEqualTo("alpha two");
+            assertThat(read.fromCache()).isFalse();
+            assertThat(server.stats().path("readsByUri").path("res://a").intValue()).isEqualTo(2);
+        }
+    }
+
+    @Test
+    void aNoticeForAUriNobodyAskedForIsIgnored() throws Exception {
+        try (ControlledServer server = ControlledServer.start(workDir)) {
+            server.connections.readResource("test", "res://a", new DiagnosticContext());
+            server.awaitStreamOpen();
+            server.get("/notify?uri=res://nobody");
+            Thread.sleep(300);
+            server.flush();
+            assertThat(server.stderr()).isEmpty();
+            assertThat(server.connections.readResource("test", "res://a", new DiagnosticContext())
+                            .fromCache())
+                    .isTrue();
+        }
+    }
+
+    @Test
+    void attachWaitsForTheInitialSubscriptionBeforeReading() throws Exception {
+        try (ControlledServer server = ControlledServer.start(
+                workDir, true, true, List.of("ping"), List.of(), 500)) {
+            long started = System.nanoTime();
+            ResultCache.Read<ReadResourceResult> read =
+                    server.connections.readResource("test", "res://a", new DiagnosticContext());
+            long elapsedMs = (System.nanoTime() - started) / 1_000_000;
+            assertThat(text(read.value())).isEqualTo("alpha one");
+            assertThat(elapsedMs).isGreaterThanOrEqualTo(450);
+        }
+    }
+
+    @Test
+    void aNewAlwaysLoadedToolIsCallableByRunCodeWhileItsDescriptionStaysFixed() throws Exception {
+        try (ControlledServer server = ControlledServer.start(workDir)) {
+            ToolCalls tools = new ToolCalls(
+                    server.connections, server.terminal, HostConfig.ToolSearchMode.OFF, 128_000);
+            RunCode runCode = new RunCode(tools, server.terminal);
+            HostTool hostTool = runCode.hostTool();
+            tools.addHostTool(hostTool);
+            String description = hostTool.definition().description();
+            assertThat(tools.readOnlyFunctions())
+                    .noneMatch(function -> function.tool().name().equals("extra"));
+            server.awaitStreamOpen();
+
+            server.get("/extra?on=on");
+            server.get("/notify?kind=tools_list");
+            await("new tool offered", 3000, () -> toolNames(tools.definitions()).contains("test__extra"));
+            assertThat(hostTool.definition().description()).isEqualTo(description);
+            assertThat(toolDefinition(tools.definitions(), "run_code").path("description").stringValue())
+                    .isEqualTo(description);
+            assertThat(tools.readOnlyFunctions())
+                    .anyMatch(function -> function.tool().name().equals("extra"));
+            ToolCalls.Outcome outcome = tools.invoke("test__extra", Map.of(), new DiagnosticContext());
+            assertThat(outcome.error()).isNull();
+            assertThat(outcome.directText()).isEqualTo("extra result");
+        }
+    }
+
     private static java.util.List<LlmMessages.Attachment> attach(ServerCatalog catalog, String line) {
         catalog.beginQuestion();
         try {
@@ -754,6 +844,15 @@ class ServerStreamsTest {
     private static boolean noListenThreads() {
         return Thread.getAllStackTraces().keySet().stream()
                 .noneMatch(thread -> thread.getName().startsWith("jarhound-listen-"));
+    }
+
+    private static JsonNode toolDefinition(ArrayNode definitions, String name) {
+        for (int i = 0; i < definitions.size(); i++) {
+            if (name.equals(definitions.get(i).path("function").path("name").stringValue())) {
+                return definitions.get(i).path("function");
+            }
+        }
+        throw new AssertionError("Tool " + name + " was not offered");
     }
 
     private static List<String> toolNames(ArrayNode definitions) {

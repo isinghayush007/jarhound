@@ -115,6 +115,9 @@ public final class ControlledNoticesServer {
 
     public static void main(String[] args) throws Exception {
         ControlledNoticesServer server = new ControlledNoticesServer();
+        if (args.length > 1) {
+            server.subscribeDelayMs.set(Long.parseLong(args[1]));
+        }
         server.startControl(Path.of(args[0]));
         new StdioMcpTransport(server.build(), McpJsonDefaults.getMapper()).start().block();
     }

@@ -20,12 +20,13 @@ import org.slf4j.LoggerFactory;
  * The listen streams of the connected servers, and the user lines they produce. Each stream
  * turns a notice into a cache change and an offered-tool change through {@link #applyNotice}.
  */
-final class ServerStreams implements ServerStream.Listener {
+final class ServerStreams {
 
     static final long SUBSCRIBE_WAIT_MS = 2000;
     static final long BROKEN_CAP_MS = 30_000;
     static final long MAX_RETRY_MS = 60_000;
     static final int MAX_SUBSCRIBED_URIS = 50;
+    static final long RETIRE_GRACE_NS = 200_000_000L;
     private static final Logger LOG = LoggerFactory.getLogger(ServerStreams.class);
 
     record Target(String name, McpSyncClient client, ServerCapabilities capabilities) {
@@ -39,6 +40,7 @@ final class ServerStreams implements ServerStream.Listener {
     private final DiagnosticLogger diagnostics = new DiagnosticLogger();
     private final Object lock = new Object();
     private final Map<String, ServerStream> streams = new LinkedHashMap<>();
+    private final Set<String> askedUris = new LinkedHashSet<>();
     private boolean closed;
     private final List<PendingChange> pending = new ArrayList<>();
 
@@ -75,6 +77,7 @@ final class ServerStreams implements ServerStream.Listener {
         ServerStream stream;
         synchronized (lock) {
             stream = streams.get(server);
+            askedUris.add(uri);
         }
         if (stream != null) {
             stream.attach(uri);
@@ -93,14 +96,13 @@ final class ServerStreams implements ServerStream.Listener {
         }
         int start = 0;
         while (start < batch.size()) {
-            PendingChange first = batch.get(start);
-            Set<String> texts = new LinkedHashSet<>();
-            while (start < batch.size()
-                    && batch.get(start).server.equals(first.server)
-                    && batch.get(start).atMillis - first.atMillis < 1000) {
-                texts.add(batch.get(start++).text);
+            long windowStart = batch.get(start).atMillis;
+            Map<String, Set<String>> byServer = new LinkedHashMap<>();
+            while (start < batch.size() && batch.get(start).atMillis - windowStart < 1000) {
+                PendingChange change = batch.get(start++);
+                byServer.computeIfAbsent(change.server, ignored -> new LinkedHashSet<>()).add(change.text);
             }
-            terminal.status(first.server + ": " + String.join("; ", texts));
+            byServer.forEach((server, texts) -> terminal.status(server + ": " + String.join("; ", texts)));
         }
     }
 
@@ -115,32 +117,34 @@ final class ServerStreams implements ServerStream.Listener {
                 + String.join(", ", names);
     }
 
-    @Override
     public void opened(String server, int uris) {
         logListen(server, "open", "uris", uris);
     }
 
-    @Override
     public void broke(String server, String reason) {
         logListen(server, "break", "reason", reason);
     }
 
-    @Override
     public void ended(String server, String reason) {
         logListen(server, "end", "reason", reason);
     }
 
-    @Override
     public void retryFailed(String server, String reason) {
         logListen(server, "retry-failed", "reason", reason);
     }
 
-    @Override
     public void reopened(String server) {
+        DiagnosticContext context = new DiagnosticContext();
+        context.add("phase", "listen");
+        context.add("server", server);
+        context.add("event", "tools-refresh");
         try {
-            queueToolDelta(server, connections.refreshTools(server, new DiagnosticContext()));
+            queueToolDelta(server, connections.refreshTools(server, context));
         } catch (RuntimeException e) {
+            context.fail(e);
             LOG.warn("Could not read the tools of server {} after its stream reopened", server, e);
+        } finally {
+            diagnostics.log(context);
         }
     }
 
@@ -153,8 +157,14 @@ final class ServerStreams implements ServerStream.Listener {
         }
     }
 
-    @Override
     public void notice(String server, SubscriptionEvent event) {
+        if (event instanceof SubscriptionEvent.ResourceUpdated updated) {
+            synchronized (lock) {
+                if (!askedUris.contains(updated.uri())) {
+                    return;
+                }
+            }
+        }
         String method = switch (event) {
             case SubscriptionEvent.ResourceUpdated ignored -> "resources/updated";
             case SubscriptionEvent.ResourcesListChanged ignored -> "resources/list_changed";

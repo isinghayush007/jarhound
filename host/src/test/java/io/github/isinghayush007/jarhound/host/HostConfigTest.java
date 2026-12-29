@@ -20,7 +20,6 @@ class HostConfigTest {
                 200000,
                 "auto",
                 "auto",
-                "auto",
                 128000,
                 null,
                 null);

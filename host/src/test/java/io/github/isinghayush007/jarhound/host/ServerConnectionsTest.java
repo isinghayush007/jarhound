@@ -39,7 +39,6 @@ class ServerConnectionsTest {
                 200000,
                 "auto",
                 "auto",
-                "auto",
                 128000,
                 null,
                 null);
@@ -118,7 +117,6 @@ class ServerConnectionsTest {
                     120_000,
                     10,
                     200000,
-                    "auto",
                     "auto",
                     "auto",
                     128000,

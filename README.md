@@ -283,7 +283,7 @@ The host keeps results from `prompts/list`, `resources/list`, `resources/templat
 These things clear it:
 
 - `resources/updated` drops the cached read of that URI.
-- `resources/list_changed` drops the resource lists and resource templates of that server; `prompts/list_changed` drops its prompt list.
+- `resources/list_changed` drops the resource lists, resource templates and cached resource reads of that server and marks its attachments stale, like a tool with side effects; `prompts/list_changed` drops its prompt list.
 - `tools/list_changed` makes the host read the tool list again and update the offered tools and the search index. A removed tool is no longer offered or found, and a call to it gets the normal unknown-tool answer.
 - After a tool from `approval-tools` has run (or any tool that is not read-only by our configuration), all cached resources of that server are dropped at once, without waiting for a notice. A server's own `readOnlyHint` annotation changes nothing.
 - When a stream opens again after a break, everything cached from that server is dropped, because notices may have been lost in between, and the host reads `tools/list` again. While a stream is broken, nothing from that server is kept longer than 30000 ms, whatever its `ttlMs` says.
