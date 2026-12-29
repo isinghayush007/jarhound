@@ -159,6 +159,10 @@ class BuildOutputTest {
         output.accept("expected: 6");
         output.accept(" but was: 4");
         output.accept("\tat demo.SumTest.assertjFails(SumTest.java:4)");
+        output.accept("\tat java.base/jdk.internal.reflect.DirectConstructorHandleAccessor.newInstance("
+                + "DirectConstructorHandleAccessor.java:62)");
+        output.accept("\tat app//demo.SumTest.assertjFails(SumTest.java:4)");
+        output.accept("\tat java.base@21.0.1/java.util.ArrayList.forEach(ArrayList.java:1596)");
         output.accept("[INFO] ");
         output.accept("[INFO] Results:");
         output.accept("[ERROR] Failures: ");

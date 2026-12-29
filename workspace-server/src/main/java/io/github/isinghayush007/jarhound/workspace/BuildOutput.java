@@ -33,7 +33,7 @@ final class BuildOutput {
             "^.*\\.{4,}\\s+(?:SUCCESS|FAILURE|SKIPPED)(?:\\s+\\[[^]]*])?\\s*$");
     private static final Pattern SUMMARY_LINE = Pattern.compile("^([\\w$.]+)\\.([\\w$]+):(\\d+)(?:\\s+(.*))?$");
     private static final Pattern LEVEL = Pattern.compile("^\\[[A-Z]+]");
-    private static final Pattern STACK_FRAME = Pattern.compile("^at\\s+[\\w$.<>]+\\(.*\\)$");
+    private static final Pattern STACK_FRAME = Pattern.compile("^at\\s+(?:[\\w.@$-]+/+)?[\\w$.<>]+\\(.*\\)$");
 
     private final Path workspaceRoot;
     private final String serviceName;
