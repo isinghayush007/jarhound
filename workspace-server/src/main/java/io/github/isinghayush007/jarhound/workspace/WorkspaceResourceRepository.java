@@ -41,8 +41,8 @@ final class WorkspaceResourceRepository implements McpSyncResourceRepository {
 
     private static final String PREFIX = "repo://";
     static final String SERVICES_URI = "repo://services";
-    static final String POM_SUFFIX = "/pom.xml";
-    static final String DEPS_SUFFIX = "/dependencies";
+    private static final String POM_SUFFIX = "/pom.xml";
+    private static final String DEPS_SUFFIX = "/dependencies";
     private static final String POM_TEMPLATE = "repo://{service}/pom.xml";
     private static final String DEPS_TEMPLATE = "repo://{service}/dependencies";
     private static final String JSON_MIME = "application/json";
@@ -221,7 +221,7 @@ final class WorkspaceResourceRepository implements McpSyncResourceRepository {
     }
 
     /** Splits a resource URI into the services list or a service and the kind of its content, decoding the service once. */
-    static Parsed parse(String uri) {
+    private static Parsed parse(String uri) {
         if (SERVICES_URI.equals(uri)) {
             return new Parsed(null, Kind.SERVICES);
         }
@@ -294,12 +294,12 @@ final class WorkspaceResourceRepository implements McpSyncResourceRepository {
         return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
-    enum Kind {
+    private enum Kind {
         SERVICES,
         POM,
         DEPENDENCIES
     }
 
-    record Parsed(String service, Kind kind) {
+    private record Parsed(String service, Kind kind) {
     }
 }

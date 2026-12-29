@@ -78,7 +78,6 @@ public final class WorkspaceServer {
                         WorkspacePromptRepository.LIST_TTL_MS,
                         CacheScope.PRIVATE))
                 .subscriptions(notices.publisher())
-                .restrictSubscriptions(notices.restriction())
                 .build();
     }
 

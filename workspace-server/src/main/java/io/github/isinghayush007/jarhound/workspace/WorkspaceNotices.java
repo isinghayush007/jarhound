@@ -2,14 +2,9 @@ package io.github.isinghayush007.jarhound.workspace;
 
 import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticContext;
 import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticLogger;
-import io.github.isinghayush007.jarhound.workspace.WorkspaceResourceRepository.Kind;
-import io.github.isinghayush007.jarhound.workspace.WorkspaceResourceRepository.Parsed;
 import io.github.isinghayush007.jarhound.workspace.WorkspaceScanner.ScanResult;
 import io.github.isinghayush007.jarhound.workspace.WorkspaceScanner.ServiceInfo;
-import io.modelcontextprotocol.modern.McpException;
 import io.modelcontextprotocol.modern.McpSchema.Resource;
-import io.modelcontextprotocol.modern.McpSchema.SubscriptionFilter;
-import io.modelcontextprotocol.modern.server.SubscriptionRestriction;
 import io.modelcontextprotocol.modern.server.feature.McpChangeFeed;
 import io.modelcontextprotocol.modern.server.feature.McpChangePublisher;
 import io.modelcontextprotocol.modern.server.feature.ServerChange;
@@ -31,20 +26,18 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
-import reactor.core.publisher.Mono;
-import reactor.core.publisher.SignalType;
 
 /**
  * Turns watcher batches into the four MCP notices of the workspace server: resource updates for poms,
  * dependency lists and the services list, resource list changes, tool list changes and prompt list changes.
- * It also keeps the subscriptions each listen stream asked for so alias URIs get the same notices.
+ * Each resource update is sent in every URI form a read accepts, so a client subscribed by path or name
+ * gets its own text back.
  */
 final class WorkspaceNotices {
 
@@ -54,18 +47,9 @@ final class WorkspaceNotices {
     private final WorkspaceSettings settings;
     private final PromptFolder promptFolder;
     private final Path workspace;
-    private final Path configFolder;
     private final McpChangeFeed feed = new McpChangeFeed();
     private final DiagnosticLogger diagnosticsLogger = new DiagnosticLogger();
-
-    // The SDK calls the restriction and the change publisher separately and gives the publisher no request
-    // data. Over stdio every request shares one transport context, so a thread-local passes the filter between
-    // the two calls, which run one after the other on the same thread.
-    private final ThreadLocal<Pending> pendingStream = new ThreadLocal<>();
-    private final Map<String, Integer> activeUris = new ConcurrentHashMap<>();
-    private final AtomicInteger resourcesListWatchers = new AtomicInteger();
-    private final AtomicInteger toolsListWatchers = new AtomicInteger();
-    private final AtomicInteger promptsListWatchers = new AtomicInteger();
+    private final AtomicInteger openStreams = new AtomicInteger();
 
     private volatile Snapshot current;
 
@@ -74,7 +58,6 @@ final class WorkspaceNotices {
         this.settings = settings;
         this.promptFolder = promptFolder;
         this.workspace = scanner.root();
-        this.configFolder = configFolder;
         WorkspaceWatcher watcher = null;
         try {
             watcher = new WorkspaceWatcher(workspace, configFolder, this::onBatch);
@@ -91,130 +74,28 @@ final class WorkspaceNotices {
         }
     }
 
-    SubscriptionRestriction restriction() {
-        return (ctx, requested, honoured) -> {
-            List<String> allowed = allowedUris(honoured.resourceSubscriptionsOrEmpty());
-            pendingStream.set(new Pending(
-                    allowed,
-                    honoured.wantsResourcesListChanged(),
-                    honoured.wantsToolsListChanged(),
-                    honoured.wantsPromptsListChanged()));
-            SubscriptionFilter restricted = allowed.isEmpty()
-                    ? honoured.with(SubscriptionFilter.RESOURCE_SUBSCRIPTIONS, null)
-                    : honoured.with(SubscriptionFilter.RESOURCE_SUBSCRIPTIONS, allowed);
-            return Mono.just(restricted);
-        };
-    }
-
-    /** Keeps the resource subscriptions this server accepts, listed or accepted by a read, as exact strings. */
-    private List<String> allowedUris(List<String> requested) {
-        if (requested.isEmpty()) {
-            return List.of();
-        }
-        ScanResult scan = null;
-        try {
-            scan = scanner.scan();
-        } catch (IOException e) {
-            // Accept the syntactically valid URIs; reads will report the workspace problem.
-        }
-        ScanResult currentScan = scan;
-        return requested.stream().distinct().filter(uri -> accepted(uri, currentScan)).toList();
-    }
-
-    private static boolean accepted(String uri, ScanResult scan) {
-        if (WorkspaceResourceRepository.SERVICES_URI.equals(uri)) {
-            return true;
-        }
-        try {
-            Parsed parsed = WorkspaceResourceRepository.parse(uri);
-            if (scan != null) {
-                scan.resolve(parsed.service());
-            }
-            return true;
-        } catch (McpException | ScanResult.UnknownService e) {
-            return false;
-        }
-    }
-
     McpChangePublisher publisher() {
         return () -> Flux.defer(() -> {
-            Pending pending = pendingStream.get();
-            pendingStream.remove();
-            if (pending == null) {
-                pending = Pending.EMPTY;
-            }
-            StreamInfo stream = new StreamInfo(
-                    pending.uris(),
-                    pending.resourcesList(),
-                    pending.toolsList(),
-                    pending.promptsList(),
-                    System.currentTimeMillis());
-            openStream(stream);
-            return feed.changes().doFinally(signal -> closeStream(stream, signal));
+            long startedMillis = System.currentTimeMillis();
+            openStreams.incrementAndGet();
+            log("phase", "stream-start");
+            return feed.changes().doFinally(signal -> {
+                openStreams.decrementAndGet();
+                log(
+                        "phase", "stream-end",
+                        "signal", signal.name(),
+                        "duration-ms", System.currentTimeMillis() - startedMillis);
+            });
         });
     }
 
-    private void openStream(StreamInfo stream) {
-        adjustWatchers(stream, 1);
-        logStream("stream-start", stream, null);
-    }
-
-    private void closeStream(StreamInfo stream, SignalType signal) {
-        adjustWatchers(stream, -1);
-        logStream("stream-end", stream, signal);
-    }
-
-    private void adjustWatchers(StreamInfo stream, int delta) {
-        for (String uri : stream.uris()) {
-            if (delta > 0) {
-                activeUris.merge(uri, 1, Integer::sum);
-            } else {
-                activeUris.computeIfPresent(uri, (key, count) -> count <= 1 ? null : count - 1);
-            }
-        }
-        if (stream.resourcesList()) {
-            resourcesListWatchers.addAndGet(delta);
-        }
-        if (stream.toolsList()) {
-            toolsListWatchers.addAndGet(delta);
-        }
-        if (stream.promptsList()) {
-            promptsListWatchers.addAndGet(delta);
-        }
-    }
-
-    private void logStream(String phase, StreamInfo stream, SignalType signal) {
-        if (signal == null) {
-            log("phase", phase, "uris", stream.uris().size());
-        } else {
-            log(
-                    "phase", phase,
-                    "uris", stream.uris().size(),
-                    "signal", signal.name(),
-                    "duration-ms", System.currentTimeMillis() - stream.startedMillis());
-        }
-    }
-
-    // Logs one diagnostics line from key/value pairs; a logging failure must never stop the watcher.
-    private void log(Object... pairs) {
-        try {
-            DiagnosticContext diagnostics = new DiagnosticContext();
-            for (int i = 0; i < pairs.length; i += 2) {
-                diagnostics.add((String) pairs[i], pairs[i + 1]);
-            }
-            diagnosticsLogger.log(diagnostics);
-        } catch (RuntimeException e) {
-            logger.warn("Could not log diagnostics", e);
-        }
-    }
-
-    private void onBatch(WorkspaceWatcher.Batch batch) {
+    private void onBatch(long firstEventMillis) {
         try {
             Snapshot next = snapshot();
             Snapshot previous = current;
             current = next;
             if (previous != null) {
-                publish(previous, next, batch);
+                publish(previous, next, firstEventMillis);
             }
         } catch (IOException e) {
             logger.warn("Could not read the workspace after a file change: {}", e.getMessage());
@@ -223,9 +104,9 @@ final class WorkspaceNotices {
         }
     }
 
-    // Works out which resources, lists and prompts differ from the last snapshot and sends only the notices
-    // that at least one open stream asked for.
-    private void publish(Snapshot previous, Snapshot next, WorkspaceWatcher.Batch batch) {
+    // Works out which resources, lists and prompts differ from the last snapshot and broadcasts them. The
+    // SDK sends each change only to streams whose filter covers it.
+    private void publish(Snapshot previous, Snapshot next, long firstEventMillis) {
         ScanResult oldScan = previous.scan();
         ScanResult newScan = next.scan();
         boolean resourcesListChanged = !next.resources().equals(previous.resources());
@@ -233,14 +114,7 @@ final class WorkspaceNotices {
         boolean promptsChanged = !next.prompts().equals(previous.prompts());
         boolean toolsChanged = next.editsEnabled() != previous.editsEnabled();
 
-        Set<String> changedPoms = new HashSet<>();
-        Set<String> pomPaths = new HashSet<>(previous.pomHashes().keySet());
-        pomPaths.addAll(next.pomHashes().keySet());
-        for (String path : pomPaths) {
-            if (!Objects.equals(previous.pomHashes().get(path), next.pomHashes().get(path))) {
-                changedPoms.add(path);
-            }
-        }
+        Set<String> changedPoms = changedPoms(previous.pomHashes(), next.pomHashes());
         Set<String> previousServices = oldScan.services().stream()
                 .map(ServiceInfo::path)
                 .collect(Collectors.toSet());
@@ -261,87 +135,66 @@ final class WorkspaceNotices {
             }
         }
 
-        long changeMillis = changeMillis(next, changedPoms, toolsChanged, promptsChanged, batch);
-        long delayMs = Math.max(0, System.currentTimeMillis() - changeMillis);
-
+        Map<String, Long> nameCounts = newScan.services().stream()
+                .collect(Collectors.groupingBy(ServiceInfo::name, Collectors.counting()));
         Set<String> updatedUris = new LinkedHashSet<>();
-        if (servicesUpdated && activeUris.containsKey(WorkspaceResourceRepository.SERVICES_URI)) {
+        if (servicesUpdated) {
             updatedUris.add(WorkspaceResourceRepository.SERVICES_URI);
         }
-        for (String uri : activeUris.keySet()) {
-            if (WorkspaceResourceRepository.SERVICES_URI.equals(uri)) {
-                continue;
+        for (ServiceInfo service : newScan.services()) {
+            if (changedPomServices.contains(service.path())) {
+                addForms(updatedUris, service, nameCounts, true);
             }
-            Parsed parsed;
-            try {
-                parsed = WorkspaceResourceRepository.parse(uri);
-            } catch (McpException e) {
-                continue;
-            }
-            ServiceInfo service;
-            try {
-                service = newScan.resolve(parsed.service());
-            } catch (ScanResult.UnknownService e) {
-                continue;
-            }
-            if (parsed.kind() == Kind.POM && changedPomServices.contains(service.path())) {
-                updatedUris.add(uri);
-            } else if (parsed.kind() == Kind.DEPENDENCIES && changedDependencyServices.contains(service.path())) {
-                updatedUris.add(uri);
+            if (changedDependencyServices.contains(service.path())) {
+                addForms(updatedUris, service, nameCounts, false);
             }
         }
 
-        if (resourcesListChanged && resourcesListWatchers.get() > 0) {
-            notify("resources/list_changed", new ServerChange.ResourcesListChanged(), 0, delayMs);
+        if (resourcesListChanged) {
+            feed.broadcast(new ServerChange.ResourcesListChanged());
         }
-        if (!updatedUris.isEmpty()) {
-            updatedUris.forEach(uri -> feed.broadcast(new ServerChange.ResourceUpdated(uri)));
-            log("phase", "notice", "method", "resources/updated", "uris", updatedUris.size(), "delay-ms", delayMs);
-        }
-        if (toolsChanged && toolsListWatchers.get() > 0) {
-            notify("tools/list_changed", new ServerChange.ToolsListChanged(), 0, delayMs);
-        }
-        if (promptsChanged && promptsListWatchers.get() > 0) {
-            notify("prompts/list_changed", new ServerChange.PromptsListChanged(), 0, delayMs);
-        }
-    }
-
-    // The earliest modification time of the files that changed, or the watch event time when none can be read.
-    private long changeMillis(
-            Snapshot next,
-            Set<String> changedPoms,
-            boolean toolsChanged,
-            boolean promptsChanged,
-            WorkspaceWatcher.Batch batch) {
-        long earliest = Long.MAX_VALUE;
-        for (String path : changedPoms) {
-            Long modified = next.pomModifiedMillis().get(path);
-            if (modified != null) {
-                earliest = Math.min(earliest, modified);
-            }
-        }
-        if (toolsChanged && configFolder != null) {
-            Path file = configFolder.resolve(WorkspaceSettings.FILE_NAME);
-            try {
-                if (Files.isRegularFile(file)) {
-                    earliest = Math.min(earliest, Files.getLastModifiedTime(file).toMillis());
-                }
-            } catch (IOException e) {
-                // Fall back to the watch event time.
-            }
+        updatedUris.forEach(uri -> feed.broadcast(new ServerChange.ResourceUpdated(uri)));
+        if (toolsChanged) {
+            feed.broadcast(new ServerChange.ToolsListChanged());
         }
         if (promptsChanged) {
-            long modified = promptFolder.lastTemplateChangeMillis();
-            if (modified >= 0) {
-                earliest = Math.min(earliest, modified);
+            feed.broadcast(new ServerChange.PromptsListChanged());
+        }
+        if (openStreams.get() > 0) {
+            long delayMs = Math.max(0, System.currentTimeMillis() - firstEventMillis);
+            if (resourcesListChanged) {
+                log("phase", "notice", "method", "resources/list_changed", "uris", 0, "delay-ms", delayMs);
+            }
+            if (!updatedUris.isEmpty()) {
+                log("phase", "notice", "method", "resources/updated", "uris", updatedUris.size(), "delay-ms", delayMs);
+            }
+            if (toolsChanged) {
+                log("phase", "notice", "method", "tools/list_changed", "uris", 0, "delay-ms", delayMs);
+            }
+            if (promptsChanged) {
+                log("phase", "notice", "method", "prompts/list_changed", "uris", 0, "delay-ms", delayMs);
             }
         }
-        return earliest == Long.MAX_VALUE ? batch.firstEventMillis() : earliest;
     }
 
-    private void notify(String method, ServerChange change, int uris, long delayMs) {
-        feed.broadcast(change);
-        log("phase", "notice", "method", method, "uris", uris, "delay-ms", delayMs);
+    private static Set<String> changedPoms(Map<String, String> before, Map<String, String> after) {
+        Set<String> paths = new HashSet<>(before.keySet());
+        paths.addAll(after.keySet());
+        return paths.stream()
+                .filter(path -> !Objects.equals(before.get(path), after.get(path)))
+                .collect(Collectors.toSet());
+    }
+
+    // Adds the resource URI by path and by service name when the name is not shared by two services.
+    private static void addForms(Set<String> uris, ServiceInfo service, Map<String, Long> nameCounts, boolean pom) {
+        uris.add(form(service.path(), pom));
+        if (nameCounts.getOrDefault(service.name(), 0L) == 1) {
+            uris.add(form(service.name(), pom));
+        }
+    }
+
+    private static String form(String service, boolean pom) {
+        return pom ? WorkspaceResourceRepository.pomUri(service) : WorkspaceResourceRepository.dependenciesUri(service);
     }
 
     // Reads the current services, every pom's hash and build relationships, the prompts and the edits switch.
@@ -349,9 +202,8 @@ final class WorkspaceNotices {
         promptFolder.refresh();
         ScanResult scan = scanner.scan();
         Map<String, String> hashes = new TreeMap<>();
-        Map<String, Long> modified = new HashMap<>();
         Map<String, PomInfo> infos = new HashMap<>();
-        collectPoms(workspace, hashes, modified, infos);
+        collectPoms(workspace, hashes, infos);
         Map<String, List<String>> byCoordinates = new HashMap<>();
         infos.forEach((path, info) -> byCoordinates
                 .computeIfAbsent(coordinateKey(info.coordinates()), key -> new ArrayList<>())
@@ -364,7 +216,6 @@ final class WorkspaceNotices {
                 scan,
                 WorkspaceResourceRepository.resources(scan),
                 Map.copyOf(hashes),
-                Map.copyOf(modified),
                 Map.copyOf(closures),
                 promptFolder.snapshot(),
                 settings.editsEnabled());
@@ -397,9 +248,8 @@ final class WorkspaceNotices {
         return Set.copyOf(closure);
     }
 
-    // Walks every pom.xml in the workspace, recording its hash, modification time and build relationships.
-    private void collectPoms(
-            Path directory, Map<String, String> hashes, Map<String, Long> modified, Map<String, PomInfo> infos) {
+    // Walks every pom.xml in the workspace, recording its content hash and its coordinates, parent and modules.
+    private void collectPoms(Path directory, Map<String, String> hashes, Map<String, PomInfo> infos) {
         if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(directory)) {
             return;
         }
@@ -408,7 +258,6 @@ final class WorkspaceNotices {
             String relative = relativePath(pom);
             try {
                 hashes.put(relative, sha256(Files.readAllBytes(pom)));
-                modified.put(relative, Files.getLastModifiedTime(pom).toMillis());
             } catch (IOException e) {
                 // The file vanished or cannot be read; the next batch sees its state.
             }
@@ -419,9 +268,7 @@ final class WorkspaceNotices {
                         .filter(Objects::nonNull)
                         .distinct()
                         .toList();
-                infos.put(
-                        relative,
-                        new PomInfo(structure.coordinates(), structure.parent(), modulePoms));
+                infos.put(relative, new PomInfo(structure.coordinates(), structure.parent(), modulePoms));
             } catch (PomReader.PomException e) {
                 // An invalid pom is still hashed and watched, but it has no build relationships.
             }
@@ -430,7 +277,7 @@ final class WorkspaceNotices {
             children.filter(child -> !WorkspaceScanner.ignoredDirectory(nameOf(child)))
                     .filter(child -> Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)
                             && !Files.isSymbolicLink(child))
-                    .forEach(child -> collectPoms(child, hashes, modified, infos));
+                    .forEach(child -> collectPoms(child, hashes, infos));
         } catch (IOException e) {
             // The folder vanished or cannot be read; the next batch sees its state.
         }
@@ -469,17 +316,17 @@ final class WorkspaceNotices {
         }
     }
 
-    private record Pending(List<String> uris, boolean resourcesList, boolean toolsList, boolean promptsList) {
-
-        private static final Pending EMPTY = new Pending(List.of(), false, false, false);
-    }
-
-    private record StreamInfo(
-            List<String> uris,
-            boolean resourcesList,
-            boolean toolsList,
-            boolean promptsList,
-            long startedMillis) {
+    // Logs one diagnostics line from key/value pairs; a logging failure must never stop the watcher.
+    private void log(Object... pairs) {
+        try {
+            DiagnosticContext diagnostics = new DiagnosticContext();
+            for (int i = 0; i < pairs.length; i += 2) {
+                diagnostics.add((String) pairs[i], pairs[i + 1]);
+            }
+            diagnosticsLogger.log(diagnostics);
+        } catch (RuntimeException e) {
+            logger.warn("Could not log diagnostics", e);
+        }
     }
 
     private record PomInfo(PomReader.Coordinates coordinates, PomReader.Coordinates parent, List<String> modulePoms) {
@@ -489,7 +336,6 @@ final class WorkspaceNotices {
             ScanResult scan,
             List<Resource> resources,
             Map<String, String> pomHashes,
-            Map<String, Long> pomModifiedMillis,
             Map<String, Set<String>> closures,
             PromptFolder.Snapshot prompts,
             boolean editsEnabled) {

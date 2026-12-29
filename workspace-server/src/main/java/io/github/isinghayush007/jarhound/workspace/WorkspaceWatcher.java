@@ -13,7 +13,7 @@ import java.nio.file.WatchService;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -39,13 +39,13 @@ final class WorkspaceWatcher implements AutoCloseable {
 
     private final Path workspace;
     private final Path configFolder;
-    private final Consumer<Batch> listener;
+    private final LongConsumer listener;
     private final WatchService watchService;
     private final Map<Path, WatchKey> keys = new HashMap<>();
     private final Thread thread;
     private volatile boolean closed;
 
-    WorkspaceWatcher(Path workspace, Path configFolder, Consumer<Batch> listener) throws IOException {
+    WorkspaceWatcher(Path workspace, Path configFolder, LongConsumer listener) throws IOException {
         this.workspace = workspace.toAbsolutePath().normalize();
         this.configFolder = configFolder == null ? null : configFolder.toAbsolutePath().normalize();
         this.listener = listener;
@@ -122,36 +122,37 @@ final class WorkspaceWatcher implements AutoCloseable {
 
     private void run() {
         try {
-            MutableBatch pending = null;
+            long firstEventMillis = -1;
+            long lastEventMillis = 0;
             while (!closed) {
                 WatchKey key;
-                if (pending == null) {
+                if (firstEventMillis < 0) {
                     key = watchService.take();
-                    long now = System.currentTimeMillis();
-                    pending = new MutableBatch(now);
+                    firstEventMillis = System.currentTimeMillis();
+                    lastEventMillis = firstEventMillis;
                 } else {
                     long now = System.currentTimeMillis();
                     long wait = Math.min(
-                            QUIET_MS - (now - pending.lastEventMillis),
-                            MAX_BURST_MS - (now - pending.firstEventMillis));
+                            QUIET_MS - (now - lastEventMillis),
+                            MAX_BURST_MS - (now - firstEventMillis));
                     if (wait <= 0) {
-                        flush(pending.toBatch());
-                        pending = null;
+                        flush(firstEventMillis);
+                        firstEventMillis = -1;
                         continue;
                     }
                     key = watchService.poll(wait, TimeUnit.MILLISECONDS);
                     if (key == null) {
-                        flush(pending.toBatch());
-                        pending = null;
+                        flush(firstEventMillis);
+                        firstEventMillis = -1;
                         continue;
                     }
-                    pending.lastEventMillis = System.currentTimeMillis();
+                    lastEventMillis = System.currentTimeMillis();
                 }
-                processKey(key, pending);
+                processKey(key);
                 WatchKey next;
                 while ((next = watchService.poll()) != null) {
-                    pending.lastEventMillis = System.currentTimeMillis();
-                    processKey(next, pending);
+                    lastEventMillis = System.currentTimeMillis();
+                    processKey(next);
                 }
             }
         } catch (ClosedWatchServiceException e) {
@@ -161,14 +162,11 @@ final class WorkspaceWatcher implements AutoCloseable {
         }
     }
 
-    private void processKey(WatchKey key, MutableBatch pending) {
+    // Every batch scans the whole workspace again, so an overflow event needs no special handling.
+    private void processKey(WatchKey key) {
         Path directory = (Path) key.watchable();
         for (WatchEvent<?> event : key.pollEvents()) {
-            if (event.kind() == StandardWatchEventKinds.OVERFLOW) {
-                pending.overflow = true;
-                continue;
-            }
-            if (!(event.context() instanceof Path name)) {
+            if (event.kind() == StandardWatchEventKinds.OVERFLOW || !(event.context() instanceof Path name)) {
                 continue;
             }
             Path path = directory.resolve(name);
@@ -183,10 +181,10 @@ final class WorkspaceWatcher implements AutoCloseable {
         }
     }
 
-    private void flush(Batch batch) {
+    private void flush(long firstEventMillis) {
         try {
             refreshRegistrations();
-            listener.accept(batch);
+            listener.accept(firstEventMillis);
         } catch (RuntimeException e) {
             logger.warn("Could not process workspace file changes", e);
         }
@@ -203,22 +201,4 @@ final class WorkspaceWatcher implements AutoCloseable {
         thread.interrupt();
     }
 
-    record Batch(boolean overflow, long firstEventMillis, long lastEventMillis) {
-    }
-
-    private static final class MutableBatch {
-
-        private final long firstEventMillis;
-        private long lastEventMillis;
-        private boolean overflow;
-
-        private MutableBatch(long now) {
-            this.firstEventMillis = now;
-            this.lastEventMillis = now;
-        }
-
-        private Batch toBatch() {
-            return new Batch(overflow, firstEventMillis, lastEventMillis);
-        }
-    }
 }

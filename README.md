@@ -44,7 +44,7 @@ Warning: Maven can load extensions from a project (`.mvn/`, build extensions), s
 | `tools/list_changed` | `edits=on` or `off` changed in `workspace.properties`. |
 | `prompts/list_changed` | A file in the prompts folder was added, removed or changed. |
 
-The match in the SDK is by exact text. A service in a subfolder has one URI in the resource list, such as `repo://team%2Forders-app/pom.xml`, but a read also accepts its name, such as `repo://orders-app/pom.xml`. A client gets a notice with the exact URI it subscribed to, whichever accepted form it used.
+The match in the SDK is by exact text. A service in a subfolder has one URI in the resource list, such as `repo://team%2Forders-app/pom.xml`, but a read also accepts its name, such as `repo://orders-app/pom.xml`. The server sends each update in both forms a read accepts, by path and, when the name is not shared by two services, by name, so a client gets a notice with the exact URI it subscribed to. A subscription to a service that does not exist yet is simply acknowledged.
 
 Resources that can change carry hints: `ttlMs` is `600000` for a `pom.xml` and for a dependency list, and `300000` for lists (resources, templates, prompts and tools), with `cacheScope` `private`. A read of `repo://services` also uses `300000`.
 
@@ -54,7 +54,7 @@ A notice is sent only after the new content can be read: the server updates what
 
 The watcher runs all the time, also while nobody listens. That is simpler: switching it off would need a catch-up scan when the first client subscribes, and the server still needs a starting hash to tell a real change from the state at subscription. On macOS the JDK's `WatchService` polls every 2 seconds. The public API has no way to make that shorter (the sensitivity modifier is ignored by the polling implementation), so a notice can arrive up to about two seconds after a file changes, plus the 200 ms burst wait. Every watched folder is checked every 2 seconds, so a workspace with many folders costs more while idle.
 
-Each notice, or each burst of the same notice, writes one diagnostics line with `phase="notice"`, `method`, `uris` (the number of resource URIs told) and `delay-ms` (from the changed file's modification time to the notice, or from the file event when the file is gone or cannot be read). A listen stream writes one `stream-start` line with the number of subscribed URIs and one `stream-end` line with its signal and duration. No file content is logged.
+Each notice, or each burst of the same notice, writes one diagnostics line with `phase="notice"`, `method`, `uris` (the number of resource URIs told) and `delay-ms` (from the first file event to the notice; on macOS up to about 2 seconds of polling come before the event and are not included in `delay-ms`). Notice lines are written only while at least one listen stream is open. A listen stream writes one `stream-start` line and one `stream-end` line with its signal and duration. No file content is logged.
 
 ### Prompts folder
 
