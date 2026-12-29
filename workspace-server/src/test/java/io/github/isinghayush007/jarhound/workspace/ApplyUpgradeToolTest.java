@@ -310,6 +310,8 @@ class ApplyUpgradeToolTest {
                     form -> ElicitResult.accept(Map.of("continue", "yes"))), "true or false");
             assertRefused(call(server.client(), majorArgs(),
                     form -> ElicitResult.accept(Map.of())), "true or false");
+            assertRefused(call(server.client(), majorArgs(),
+                    form -> ElicitResult.accept(Map.of("continue", true, "extra", true))), "does not fit the form");
             assertThat(Files.readAllBytes(workspace.resolve("svc/pom.xml"))).isEqualTo(before);
         }
     }
@@ -696,6 +698,25 @@ class ApplyUpgradeToolTest {
         }
     }
 
+
+    @Test
+    void refusesToWriteWhenTheFileChangedWhileTheEditWasInFlight() throws Exception {
+        Path workspace = workspaceWith("svc", directPom("com.fasterxml.jackson.core", "jackson-databind", "2.9.10"));
+        PomFile pom = PomFile.read(workspace, "svc");
+        PomEdit.Result edit = PomEdit.apply(pom.text(), JACKSON, "2.9.10", "2.15.0");
+        String external = pom.text().replace("2.9.10", "2.14.1");
+        Files.writeString(pom.path(), external);
+
+        assertThatThrownBy(() -> pom.write(edit.text(), pom.fingerprint()))
+                .isInstanceOf(EditException.class)
+                .hasMessageContaining("changed while the upgrade was being made");
+        assertThat(Files.readString(pom.path())).isEqualTo(external);
+        try (var files = Files.list(pom.path().getParent())) {
+            assertThat(files.map(path -> path.getFileName().toString()).toList())
+                    .containsExactly("pom.xml");
+        }
+    }
+
     @Test
     void preservesBomAndLatin1EncodingAndPermissions() throws Exception {
         Path workspace = tempDir.resolve("workspace");
@@ -717,7 +738,7 @@ class ApplyUpgradeToolTest {
                 + "</project>\n";
         Path pom = svc.resolve("pom.xml");
         Files.write(pom, pomText.getBytes(StandardCharsets.ISO_8859_1));
-        Set<PosixFilePermission> permissions = PosixFilePermissions.fromString("rw-r-----");
+        Set<PosixFilePermission> permissions = PosixFilePermissions.fromString("r--r--r--");
         Files.setPosixFilePermissions(pom, permissions);
         Path config = enabledConfig();
         Path bin = fakeMvn(tempDir.resolve("bin"), JACKSON + ":2.9.10");
@@ -734,6 +755,7 @@ class ApplyUpgradeToolTest {
                     .contains("encoding=\"ISO-8859-1\"");
             assertThat(Files.getPosixFilePermissions(pom)).isEqualTo(permissions);
         }
+        Files.setPosixFilePermissions(pom, PosixFilePermissions.fromString("rw-r--r--"));
 
         // UTF-8 with BOM keeps the BOM.
         Files.writeString(pom, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"

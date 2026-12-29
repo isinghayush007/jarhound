@@ -187,6 +187,41 @@ class PomEditTest {
         assertThat(result.text()).isEqualTo(expected);
     }
 
+
+    @Test
+    void usesCrOnlyLineEndingsForNewLines() throws Exception {
+        String lfPom = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <project xmlns="http://maven.apache.org/POM/4.0.0">
+                  <modelVersion>4.0.0</modelVersion>
+                  <groupId>com.example</groupId>
+                  <artifactId>svc</artifactId>
+                  <version>1.0.0</version>
+                  <dependencyManagement>
+                    <dependencies>
+                      <dependency>
+                        <groupId>other</groupId>
+                        <artifactId>thing</artifactId>
+                        <version>1.0</version>
+                      </dependency>
+                    </dependencies>
+                  </dependencyManagement>
+                </project>
+                """;
+        String pom = lfPom.replace("\n", "\r");
+
+        PomEdit.Result result =
+                PomEdit.apply(pom, "org.apache.logging.log4j:log4j-api", "2.14.1", "2.25.4");
+
+        assertThat(result.text().replace("\r", "")).doesNotContain("\n");
+        assertThat(result.text()).contains(
+                "\r      <dependency>\r"
+                        + "        <groupId>org.apache.logging.log4j</groupId>\r"
+                        + "        <artifactId>log4j-api</artifactId>\r"
+                        + "        <version>2.25.4</version>\r"
+                        + "      </dependency>");
+    }
+
     @Test
     void addsDependencyManagementEntryWhenDependencyHasNoVersion() throws Exception {
         String pom = """

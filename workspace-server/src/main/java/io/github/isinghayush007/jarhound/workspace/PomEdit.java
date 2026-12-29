@@ -260,13 +260,24 @@ final class PomEdit {
         if (!text.startsWith(tag, offset)) {
             throw new EditException("Could not find " + tag + "> in pom.xml; change it by hand.");
         }
-        String lineEnd = text.contains("\r\n") ? "\r\n" : "\n";
+        String lineEnd = lineEnding(text);
         String lines = block.lines()
                 .map(line -> indent + unit.repeat((line.length() - line.stripLeading().length()) / 2) + line.strip())
                 .collect(Collectors.joining(lineEnd));
         String before = text.substring(0, offset - indent(text, offset).length());
         boolean ownLine = before.isEmpty() || before.endsWith("\n") || before.endsWith("\r");
         return (ownLine ? before : before + lineEnd) + lines + lineEnd + text.substring(before.length());
+    }
+
+    private static String lineEnding(String text) {
+        return LINE_END.matcher(text).results()
+                .map(MatchResult::group)
+                .collect(Collectors.groupingBy(group -> group, Collectors.counting()))
+                .entrySet()
+                .stream()
+                .max(Map.Entry.comparingByValue())
+                .map(Map.Entry::getKey)
+                .orElse("\n");
     }
 
     /** The spaces and tabs right before an offset. */

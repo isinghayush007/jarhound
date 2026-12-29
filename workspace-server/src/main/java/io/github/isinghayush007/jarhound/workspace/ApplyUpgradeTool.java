@@ -227,6 +227,9 @@ final class ApplyUpgradeTool {
         if (answer.action() == ElicitResult.Action.DECLINE) {
             return stopped(upgrade, "declined", diagnostics);
         }
+        if (answer.content() != null && answer.content().keySet().stream().anyMatch(key -> !key.equals(question))) {
+            throw new EditException("The answer does not fit the form. Nothing was changed.");
+        }
         Object value = answer.content() == null ? null : answer.content().get(question);
         if (question.equals(VERSION_QUESTION)) {
             if (!(value instanceof String version) || !arguments.options().contains(version)) {
@@ -275,7 +278,7 @@ final class ApplyUpgradeTool {
                         + " changed while the question was open. Nothing was changed; start again.");
             }
             edit = edit(pom, upgrade, upgrade.toVersion());
-            pom.write(edit.text());
+            pom.write(edit.text(), pom.fingerprint());
         } finally {
             editing.unlock();
         }

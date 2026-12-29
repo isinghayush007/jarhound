@@ -50,7 +50,7 @@ record PomFile(Path path, String text, Charset charset, boolean byteOrderMark, S
     }
 
     /** Replaces the file in one step, so that nobody ever sees half of it, and keeps its permissions. */
-    void write(String newText) throws IOException {
+    void write(String newText, String expectedFingerprint) throws IOException {
         ByteBuffer encoded;
         try {
             encoded = charset.newEncoder().encode(CharBuffer.wrap((byteOrderMark ? BYTE_ORDER_MARK : "") + newText));
@@ -61,8 +61,16 @@ record PomFile(Path path, String text, Charset charset, boolean byteOrderMark, S
         encoded.get(bytes);
         Path temporary = Files.createTempFile(path.getParent(), ".jarhound-pom-", ".tmp");
         try {
-            Files.copy(path, temporary, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
             Files.write(temporary, bytes);
+            try {
+                Files.setPosixFilePermissions(temporary, Files.getPosixFilePermissions(path));
+            } catch (UnsupportedOperationException ignored) {
+                // Non-POSIX filesystem: keep the temporary file's permissions.
+            }
+            // Not a lock: this stops an editor or another server that changed the file after the edit was based on it; only the move remains.
+            if (!expectedFingerprint.equals(sha256(Files.readAllBytes(path)))) {
+                throw new EditException("The pom.xml changed while the upgrade was being made; start again.");
+            }
             Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE);
         } finally {
             Files.deleteIfExists(temporary);
