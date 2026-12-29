@@ -2,7 +2,6 @@ package io.github.isinghayush007.jarhound.host;
 
 import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticContext;
 import io.github.isinghayush007.jarhound.common.diagnostics.DownstreamCall;
-import io.modelcontextprotocol.modern.McpException;
 import io.modelcontextprotocol.modern.McpSchema.CallToolResult;
 import io.modelcontextprotocol.modern.McpSchema.DiscoverResult;
 import io.modelcontextprotocol.modern.McpSchema.Implementation;
@@ -11,20 +10,13 @@ import io.modelcontextprotocol.modern.McpSchema.Tool;
 import io.modelcontextprotocol.modern.client.McpClient;
 import io.modelcontextprotocol.modern.client.McpSyncClient;
 import io.modelcontextprotocol.modern.client.transport.StdioMcpClientTransport;
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -37,7 +29,6 @@ final class ServerConnections implements AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(ServerConnections.class);
     private static final String CLIENT_NAME = "jarhound-host";
     private static final String CLIENT_VERSION = "0.1.0-SNAPSHOT";
-    private static final long STOP_WAIT_MS = 2000;
 
     record ExposedTool(String qualifiedName, String server, Tool definition) {
     }
@@ -45,14 +36,12 @@ final class ServerConnections implements AutoCloseable {
     record ServerInstructions(String server, String text) {
     }
 
-    private record Running(StdioMcpClientTransport transport, Process process) {
+    private record Running(StdioMcpClientTransport transport, ServerProcess process) {
     }
 
     private record Connection(
             String name,
             McpSyncClient client,
-            StdioMcpClientTransport transport,
-            Process process,
             RecordingTransport recording,
             List<Tool> tools,
             List<String> readOnlyTools,
@@ -206,11 +195,11 @@ final class ServerConnections implements AutoCloseable {
             return null;
         }
 
-        Process process;
+        ServerProcess process;
         try {
-            process = startProcess(command, apiKey);
+            process = ServerProcess.start(name, command, apiKey);
         } catch (IOException | RuntimeException e) {
-            String reason = LlmErrors.oneLine(reason(e));
+            String reason = ServerProcess.describeStartFailure(e);
             recordStartupFailure(name, reason, startup);
             if (!isClosed()) {
                 terminal.status("Server " + name + " could not start: " + reason);
@@ -218,10 +207,9 @@ final class ServerConnections implements AutoCloseable {
             return null;
         }
 
-        StderrPump stderrPump = startStderrPump(name, process);
         StdioMcpClientTransport transport = null;
         try {
-            transport = StdioMcpClientTransport.builder(process.getInputStream(), process.getOutputStream())
+            transport = StdioMcpClientTransport.builder(process.stdout(), process.stdin())
                     .start();
             if (!register(new Running(transport, process))) {
                 closeQuietly(transport, process);
@@ -240,88 +228,18 @@ final class ServerConnections implements AutoCloseable {
             return new Connection(
                     name,
                     client,
-                    transport,
-                    process,
                     recording,
                     listed.tools() == null ? List.of() : listed.tools(),
                     server.readOnlyTools() == null ? List.of() : server.readOnlyTools(),
                     discovered.instructions());
         } catch (RuntimeException e) {
-            String failureMessage = describeFailure(process, stderrPump, e);
+            String failureMessage = process.describeFailure(e);
             closeQuietly(transport, process);
             startup.markPartial();
             if (!isClosed()) {
                 terminal.status("Server " + name + " did not answer: " + failureMessage);
             }
             return null;
-        }
-    }
-
-    // The SDK's ServerParameters adds variables to the inherited environment, so the process is
-    // started here to remove the API key, whatever name it was configured under.
-    private static Process startProcess(List<String> command, String apiKey) throws IOException {
-        ProcessBuilder builder = new ProcessBuilder(command);
-        Map<String, String> environment = builder.environment();
-        environment.remove("GEMINI_API_KEY");
-        environment.remove("JARHOUND_LLM_API_KEY");
-        environment.remove("JARHOUND_LLM_APIKEY");
-        if (apiKey != null && !apiKey.isBlank()) {
-            List<String> withKey = environment.entrySet().stream()
-                    .filter(entry -> entry.getValue() != null && entry.getValue().contains(apiKey))
-                    .map(Map.Entry::getKey)
-                    .toList();
-            withKey.forEach(environment::remove);
-        }
-        return builder.start();
-    }
-
-    private static StderrPump startStderrPump(String serverName, Process process) {
-        return new StderrPump(serverName, process);
-    }
-
-    private static String describeFailure(Process process, StderrPump stderrPump, Throwable failure) {
-        if (!process.isAlive()) {
-            stderrPump.join(500);
-            String exit = "exited with code " + process.exitValue();
-            String last = stderrPump.lastLine();
-            if (last == null || last.isBlank()) {
-                return exit;
-            }
-            return LlmErrors.oneLine(last) + " (" + exit + ")";
-        }
-        return LlmErrors.oneLine(reason(failure));
-    }
-
-    private static final class StderrPump {
-
-        private final Thread thread;
-        private final AtomicReference<String> lastLine = new AtomicReference<>();
-
-        private StderrPump(String serverName, Process process) {
-            this.thread = Thread.ofVirtual().name("mcp-stderr-" + serverName).start(() -> {
-                try (var reader =
-                        new BufferedReader(new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        lastLine.set(line);
-                        LOG.info("{} stderr: {}", serverName, line);
-                    }
-                } catch (IOException e) {
-                    // The process ended and closed its stderr.
-                }
-            });
-        }
-
-        private void join(long millis) {
-            try {
-                thread.join(millis);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        }
-
-        private String lastLine() {
-            return lastLine.get();
         }
     }
 
@@ -344,49 +262,16 @@ final class ServerConnections implements AutoCloseable {
         startup.markPartial();
     }
 
-    private static String reason(Throwable failure) {
-        if (failure instanceof McpException mcp && mcp.getMessage() != null && !mcp.getMessage().isBlank()) {
-            return mcp.getMessage();
+    private static void closeQuietly(StdioMcpClientTransport transport, ServerProcess process) {
+        if (process != null) {
+            process.close();
         }
-        return LlmErrors.redactedRootCause(failure, null);
-    }
-
-    private static void closeQuietly(StdioMcpClientTransport transport, Process process) {
-        List<ProcessHandle> descendants = process == null ? List.of() : process.descendants().toList();
         if (transport != null) {
             try {
                 transport.close();
             } catch (RuntimeException ignored) {
-                // Still stop the process below.
+                // The process is already stopped.
             }
-        }
-        if (process != null && process.isAlive()) {
-            process.destroy();
-            try {
-                if (!process.waitFor(STOP_WAIT_MS, TimeUnit.MILLISECONDS)) {
-                    process.destroyForcibly();
-                    process.waitFor(STOP_WAIT_MS, TimeUnit.MILLISECONDS);
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                process.destroyForcibly();
-            }
-        }
-        for (ProcessHandle descendant : descendants) {
-            if (descendant.isAlive()) {
-                descendant.destroyForcibly();
-                awaitExit(descendant);
-            }
-        }
-    }
-
-    private static void awaitExit(ProcessHandle handle) {
-        try {
-            handle.onExit().get(STOP_WAIT_MS, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (ExecutionException | TimeoutException ignored) {
-            // Best effort: destroyForcibly was already sent.
         }
     }
 }
