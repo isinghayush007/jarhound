@@ -2,13 +2,10 @@ package io.github.isinghayush007.jarhound.advisory;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticContext;
-import io.modelcontextprotocol.modern.McpSchema.CallToolRequest;
-import io.modelcontextprotocol.modern.McpSchema.Tool;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
@@ -16,31 +13,17 @@ import java.util.concurrent.Future;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.mcp.annotation.McpTool;
+import org.springframework.ai.mcp.annotation.McpToolParam;
 import org.springframework.stereotype.Component;
 
 /** The query_vulnerabilities tool: asks OSV.dev and deps.dev about one Maven package version. */
 @Component
-final class AdvisoryTool {
+final class QueryVulnerabilitiesTool {
 
     static final String TOOL_NAME = "query_vulnerabilities";
 
-    private static final Logger logger = LoggerFactory.getLogger(AdvisoryTool.class);
+    private static final Logger logger = LoggerFactory.getLogger(QueryVulnerabilitiesTool.class);
     private static final int MAX_SUMMARY_LENGTH = 200;
-
-    // Spring AI builds the input schema from method parameter names, and Java cannot name a
-    // parameter `package`; the method takes CallToolRequest for that argument, so the input schema
-    // stays hand-written while the output schema is generated from VulnerabilityReport.
-    private static final Map<String, Object> INPUT_SCHEMA = Map.of(
-            "type", "object",
-            "properties", Map.of(
-                    "package", Map.of(
-                            "type", "string",
-                            "description", "Maven coordinates as group:artifact, for example org.apache.logging.log4j:log4j-core."),
-                    "version", Map.of(
-                            "type", "string",
-                            "description", "The exact version to check, for example 2.14.1.")),
-            "required", List.of("package", "version"),
-            "additionalProperties", false);
 
     private static final String DESCRIPTION =
             "Check a Maven package version for known vulnerabilities in OSV.dev, using deps.dev to "
@@ -56,27 +39,9 @@ final class AdvisoryTool {
     private final OsvClient osv;
     private final DepsDevClient depsDev;
 
-    AdvisoryTool(OsvClient osv, DepsDevClient depsDev) {
+    QueryVulnerabilitiesTool(OsvClient osv, DepsDevClient depsDev) {
         this.osv = osv;
         this.depsDev = depsDev;
-    }
-
-    /** Refines the tool definition with the hand-written input schema, keeping Spring AI's output schema. */
-    static Tool withInputSchema(Tool base) {
-        Tool.Builder builder = Tool.builder(base.name(), INPUT_SCHEMA)
-                .description(base.description())
-                .outputSchema(base.outputSchema())
-                .annotations(base.annotations());
-        if (base.title() != null) {
-            builder.title(base.title());
-        }
-        if (base.meta() != null) {
-            builder.meta(base.meta());
-        }
-        if (base.icons() != null) {
-            builder.icons(base.icons());
-        }
-        return builder.build();
     }
 
     @McpTool(
@@ -88,16 +53,13 @@ final class AdvisoryTool {
                     destructiveHint = false,
                     idempotentHint = true,
                     openWorldHint = true))
-    public VulnerabilityReport queryVulnerabilities(CallToolRequest request) {
-        Map<String, Object> arguments = request.arguments() == null ? Map.of() : request.arguments();
-        if (!(arguments.get("package") instanceof String packageName) || !isValidPackage(packageName)) {
-            throw new IllegalArgumentException("Invalid package: use group:artifact with letters, digits, '.', '_' or '-', "
-                    + "for example org.apache.logging.log4j:log4j-core.");
-        }
-        if (!(arguments.get("version") instanceof String version) || !isValidVersion(version)) {
-            throw new IllegalArgumentException("Invalid version: use a single version without spaces, slashes or control "
-                    + "characters, for example 2.14.1.");
-        }
+    public VulnerabilityReport queryVulnerabilities(
+            @McpToolParam(description = "Maven coordinates as group:artifact, for example org.apache.logging.log4j:log4j-core.")
+            String packageName,
+            @McpToolParam(description = "The exact version to check, for example 2.14.1.")
+            String version) {
+        ToolInput.requirePackage(packageName);
+        ToolInput.requireVersion(version);
         try {
             return query(packageName, version, AdvisoryToolRepository.currentDiagnostics());
         } catch (SourceException e) {
@@ -184,22 +146,6 @@ final class AdvisoryTool {
             }
             throw new IllegalStateException("Could not check for vulnerabilities. Try again later.");
         }
-    }
-
-    private static boolean isValidPackage(String value) {
-        String[] parts = value.split(":", -1);
-        return parts.length == 2 && validCoordinatePart(parts[0]) && validCoordinatePart(parts[1]);
-    }
-
-    private static boolean validCoordinatePart(String part) {
-        return !part.isEmpty()
-                && !part.contains("..")
-                && part.matches("[A-Za-z0-9][A-Za-z0-9._-]*");
-    }
-
-    private static boolean isValidVersion(String value) {
-        return !value.contains("..")
-                && value.matches("[A-Za-z0-9][A-Za-z0-9._+~-]*");
     }
 
     enum Status {

@@ -5,6 +5,7 @@ import io.github.isinghayush007.jarhound.common.diagnostics.RequestDiagnostics;
 import io.modelcontextprotocol.modern.McpException;
 import io.modelcontextprotocol.modern.McpSchema;
 import io.modelcontextprotocol.modern.McpSchema.CallToolOutcome;
+import io.modelcontextprotocol.modern.McpSchema.CallToolRequest;
 import io.modelcontextprotocol.modern.McpSchema.CallToolResult;
 import io.modelcontextprotocol.modern.McpSchema.TextContent;
 import io.modelcontextprotocol.modern.McpSchema.Tool;
@@ -77,19 +78,71 @@ final class AdvisoryToolRepository implements McpSyncToolRepository {
     }
 
     private McpSyncTool wrap(McpSyncTool tool) {
-        Tool definition = AdvisoryTool.TOOL_NAME.equals(tool.definition().name())
-                ? AdvisoryTool.withInputSchema(tool.definition())
-                : tool.definition();
+        Tool definition = renamePackageArgument(tool.definition());
         McpSyncTool.Handler handler = (context, request) -> requests.record(
                 McpSchema.METHOD_TOOLS_CALL, "tool", definition.name(), diagnostics -> {
                     CURRENT.set(diagnostics);
                     try {
-                        return normalizeResponse(diagnostics, tool.handler().call(context, request));
+                        return normalizeResponse(
+                                diagnostics, tool.handler().call(context, toMethodArguments(request)));
                     } finally {
                         CURRENT.remove();
                     }
                 });
         return McpSyncTool.of(definition, handler);
+    }
+
+    /** Renames the Java-safe parameter packageName to package in the generated input schema. */
+    private static Tool renamePackageArgument(Tool base) {
+        Map<String, Object> schema = base.inputSchema();
+        if (schema == null
+                || !(schema.get("properties") instanceof Map<?, ?> properties)
+                || !properties.containsKey("packageName")) {
+            return base;
+        }
+        Map<String, Object> rewrittenProperties = new LinkedHashMap<>();
+        properties.forEach((name, value) ->
+                rewrittenProperties.put("packageName".equals(name) ? "package" : String.valueOf(name), value));
+        Map<String, Object> rewritten = new LinkedHashMap<>(schema);
+        rewritten.put("properties", rewrittenProperties);
+        if (schema.get("required") instanceof List<?> required) {
+            rewritten.put(
+                    "required",
+                    required.stream()
+                            .map(name -> "packageName".equals(name) ? "package" : name)
+                            .toList());
+        }
+        rewritten.put("additionalProperties", false);
+        Tool.Builder builder = Tool.builder(base.name(), rewritten)
+                .description(base.description())
+                .outputSchema(base.outputSchema())
+                .annotations(base.annotations());
+        if (base.title() != null) {
+            builder.title(base.title());
+        }
+        if (base.meta() != null) {
+            builder.meta(base.meta());
+        }
+        if (base.icons() != null) {
+            builder.icons(base.icons());
+        }
+        return builder.build();
+    }
+
+    /** Renames the caller's package argument back to packageName for the Spring AI method parameter. */
+    private static CallToolRequest toMethodArguments(CallToolRequest request) {
+        Map<String, Object> arguments = request.arguments();
+        if (arguments == null || !arguments.containsKey("package") || arguments.containsKey("packageName")) {
+            return request;
+        }
+        Map<String, Object> renamed = new LinkedHashMap<>(arguments);
+        renamed.put("packageName", renamed.remove("package"));
+        return CallToolRequest.builder(request.name())
+                .arguments(renamed)
+                .inputResponses(request.inputResponses())
+                .requestState(request.requestState())
+                .meta(request.meta())
+                .build();
     }
 
     // Spring AI turns a thrown RuntimeException into an error result containing the message and
