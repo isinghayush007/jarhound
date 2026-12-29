@@ -1,5 +1,6 @@
 package io.github.isinghayush007.jarhound.workspace;
 
+import io.github.isinghayush007.jarhound.common.diagnostics.RequestDiagnostics;
 import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticContext;
 import io.github.isinghayush007.jarhound.workspace.WorkspaceScanner.ScanResult;
 import io.github.isinghayush007.jarhound.workspace.WorkspaceScanner.ServiceInfo;
