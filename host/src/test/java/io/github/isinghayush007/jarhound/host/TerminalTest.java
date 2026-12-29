@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -132,20 +133,13 @@ class TerminalTest {
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
             Future<Optional<String>> next = executor.submit(terminal::nextQuestion);
-            input.write("hello".getBytes(StandardCharsets.UTF_8));
-            input.flush();
-            Thread.sleep(150);
-            jline.raise(org.jline.terminal.Terminal.Signal.INT);
-            Thread.sleep(150);
-            input.write("world\n".getBytes(StandardCharsets.UTF_8));
+            input.write("hello\u0003world\n".getBytes(StandardCharsets.UTF_8));
             input.flush();
             assertThat(next.get(3, TimeUnit.SECONDS)).contains("world");
 
             Future<Optional<String>> empty = executor.submit(terminal::nextQuestion);
-            Thread.sleep(150);
-            jline.raise(org.jline.terminal.Terminal.Signal.INT);
-            Thread.sleep(150);
-            jline.raise(org.jline.terminal.Terminal.Signal.INT);
+            input.write("\u0003\u0003".getBytes(StandardCharsets.UTF_8));
+            input.flush();
             assertThat(empty.get(3, TimeUnit.SECONDS)).isEmpty();
         } finally {
             terminal.close();
@@ -206,10 +200,10 @@ class TerminalTest {
             DiagnosticContext diagnostics = new DiagnosticContext();
             Future<Approval.Decision> decision = executor.submit(() ->
                     new Approval(terminal).decide("workspace", "apply_upgrade", Map.of("a", "b"), diagnostics));
-            Thread.sleep(300);
-            approvalTerminal.raise(org.jline.terminal.Terminal.Signal.INT);
+            awaitOutput(approvalOut, "Allow this? [y/N]");
+            approvalInput.write("\u0003".getBytes(StandardCharsets.UTF_8));
+            approvalInput.flush();
             assertThat(decision.get(3, TimeUnit.SECONDS)).isEqualTo(Approval.Decision.DENY);
-            assertThat(approvalOut.toString(StandardCharsets.UTF_8)).contains("Allow this? [y/N]");
 
             PipedOutputStream formInput = new PipedOutputStream();
             ByteArrayOutputStream formOut = new ByteArrayOutputStream();
@@ -228,10 +222,10 @@ class TerminalTest {
                         .build();
                 Future<ElicitResult> answer =
                         executor.submit(() -> new Form(formQuestions).ask("workspace", request, new DiagnosticContext()));
-                Thread.sleep(300);
-                formTerminal.raise(org.jline.terminal.Terminal.Signal.INT);
+                awaitOutput(formOut, "workspace asks: Fill");
+                formInput.write("\u0003".getBytes(StandardCharsets.UTF_8));
+                formInput.flush();
                 assertThat(answer.get(3, TimeUnit.SECONDS).action()).isEqualTo(ElicitResult.Action.CANCEL);
-                assertThat(formOut.toString(StandardCharsets.UTF_8)).contains("workspace asks: Fill");
             } finally {
                 formQuestions.close();
             }
@@ -301,7 +295,8 @@ class TerminalTest {
             DiagnosticContext diagnostics = new DiagnosticContext();
             Future<Approval.Decision> decision = executor.submit(() ->
                     new Approval(terminal).decide("workspace", "apply_upgrade", Map.of("a", "b"), diagnostics));
-            Thread.sleep(300);
+            awaitOutput(out, "Allow this? [y/N]");
+            Thread.sleep(250);
             assertThat(decision.isDone()).isFalse();
             input.write("n\r".getBytes(StandardCharsets.UTF_8));
             input.flush();
@@ -331,6 +326,7 @@ class TerminalTest {
             DiagnosticContext diagnostics = new DiagnosticContext();
             Future<Approval.Decision> decision = executor.submit(() ->
                     new Approval(terminal).decide("workspace", "apply_upgrade", Map.of("a", "b"), diagnostics));
+            awaitOutput(out, "Allow this? [y/N]");
             Thread.sleep(250);
             assertThat(decision.isDone()).isFalse();
             input.write("n\r".getBytes(StandardCharsets.UTF_8));
@@ -356,8 +352,10 @@ class TerminalTest {
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
             AtomicBoolean interrupted = new AtomicBoolean();
+            CountDownLatch working = new CountDownLatch(1);
             Future<Object> work = executor.submit(() -> {
                 terminal.beginWork();
+                working.countDown();
                 try {
                     Thread.sleep(5000);
                 } catch (InterruptedException e) {
@@ -367,7 +365,7 @@ class TerminalTest {
                 }
                 return null;
             });
-            Thread.sleep(150);
+            assertThat(working.await(5, TimeUnit.SECONDS)).isTrue();
             jline.raise(org.jline.terminal.Terminal.Signal.INT);
             work.get(3, TimeUnit.SECONDS);
             assertThat(interrupted.get()).isTrue();
@@ -381,6 +379,15 @@ class TerminalTest {
             terminal.close();
             executor.shutdownNow();
         }
+    }
+
+    // Keys typed before a question is on screen are thrown away on purpose, so tests answer only once they see it.
+    private static void awaitOutput(ByteArrayOutputStream out, String text) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!out.toString(StandardCharsets.UTF_8).contains(text) && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertThat(out.toString(StandardCharsets.UTF_8)).contains(text);
     }
 
     private static org.jline.terminal.Terminal scripted(String input) throws IOException {

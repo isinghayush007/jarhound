@@ -59,6 +59,12 @@
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-surefire-plugin</artifactId>
           <version>${maven-surefire-plugin.version}</version>
+          <configuration>
+            <systemPropertyVariables>
+              <!-- MockServer logs every request in full otherwise, about 200,000 lines per build. -->
+              <mockserver.logLevel>WARN</mockserver.logLevel>
+            </systemPropertyVariables>
+          </configuration>
         </plugin>
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>

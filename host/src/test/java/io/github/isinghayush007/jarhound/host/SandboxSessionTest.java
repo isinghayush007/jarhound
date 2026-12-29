@@ -42,8 +42,13 @@ class SandboxSessionTest {
         }
     }
 
+    // Docker may still be finishing the removal when the session returns, so a container gets a moment to go.
     @AfterEach
-    void noSandboxContainersLeftBehind() {
+    void noSandboxContainersLeftBehind() throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!sandboxContainers(containerPrefix()).isEmpty() && System.nanoTime() < deadline) {
+            Thread.sleep(100);
+        }
         assertThat(sandboxContainers(containerPrefix())).as("sandbox containers left behind").isEmpty();
     }
 
