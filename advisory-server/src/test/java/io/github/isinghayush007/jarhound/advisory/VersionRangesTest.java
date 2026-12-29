@@ -41,7 +41,8 @@ class VersionRangesTest {
                         new PackageInfo("Maven", PACKAGE),
                         List.of(
                                 new Range("GIT", List.of(introduced("0"), fixed("8.8.8"))),
-                                range(introduced("1.0"), fixed("1.2.3")))));
+                                range(introduced("1.0"), fixed("1.2.3"))),
+                        null));
 
         assertThat(VersionRanges.fixedIn(affected, PACKAGE, "1.1")).isEqualTo("1.2.3");
     }
@@ -49,7 +50,7 @@ class VersionRangesTest {
     @Test
     void handlesUnboundedIntroducedAndMissingRanges() {
         List<Affected> affected = List.of(
-                new Affected(new PackageInfo("Maven", PACKAGE), null),
+                new Affected(new PackageInfo("Maven", PACKAGE), null, null),
                 affected(PACKAGE, range(introduced("0"), fixed("2.0"))));
 
         assertThat(VersionRanges.fixedIn(affected, PACKAGE, "0.1")).isEqualTo("2.0");
@@ -57,7 +58,7 @@ class VersionRangesTest {
     }
 
     private static Affected affected(String packageName, Range... ranges) {
-        return new Affected(new PackageInfo("Maven", packageName), List.of(ranges));
+        return new Affected(new PackageInfo("Maven", packageName), List.of(ranges), null);
     }
 
     private static Range range(Event... events) {

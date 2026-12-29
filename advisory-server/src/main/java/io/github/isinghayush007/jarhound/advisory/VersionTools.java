@@ -44,10 +44,12 @@ final class VersionTools {
 
     private final DepsDevClient depsDev;
     private final OsvClient osv;
+    private final RecentQueries recent;
 
-    VersionTools(DepsDevClient depsDev, OsvClient osv) {
+    VersionTools(DepsDevClient depsDev, OsvClient osv, RecentQueries recent) {
         this.depsDev = depsDev;
         this.osv = osv;
+        this.recent = recent;
     }
 
     @McpTool(
@@ -63,6 +65,7 @@ final class VersionTools {
             @McpToolParam(description = "Maven coordinates as group:artifact, for example org.apache.logging.log4j:log4j-core.")
             String packageName) {
         ToolInput.requirePackage(packageName);
+        recent.recordPackage(packageName);
         try {
             return listVersions(packageName, AdvisoryToolRepository.currentDiagnostics());
         } catch (SourceException e) {
@@ -89,6 +92,7 @@ final class VersionTools {
             String version) {
         ToolInput.requirePackage(packageName);
         ToolInput.requireVersion(version);
+        recent.recordPackage(packageName);
         try {
             return findSafeVersion(packageName, version, AdvisoryToolRepository.currentDiagnostics());
         } catch (SourceException e) {
