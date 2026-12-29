@@ -197,8 +197,8 @@ final class AdvisoryResourceRepository implements McpSyncResourceRepository {
             throw invalidUri(uri, "use vulns://<group>/<artifact>/<version> with exactly three plain parts.");
         }
         try {
-            ToolInput.requireCanonicalPackage(parts[0], parts[1]);
-            // Versions keep their exact case: real versions such as 7.1.0-RC2 are case-sensitive.
+            // Maven coordinates and versions keep their exact case: xerces:xercesImpl and 7.1.0-RC2 are real names.
+            ToolInput.requirePackageParts(parts[0], parts[1]);
             ToolInput.requireVersion(parts[2]);
         } catch (IllegalArgumentException e) {
             throw McpException.invalidParams(e.getMessage(), Map.of("uri", uri));
@@ -243,7 +243,7 @@ final class AdvisoryResourceRepository implements McpSyncResourceRepository {
             return emptyCompletion();
         }
         try {
-            ToolInput.requireCanonicalPackage(group, artifact);
+            ToolInput.requirePackageParts(group, artifact);
         } catch (IllegalArgumentException e) {
             return emptyCompletion();
         }

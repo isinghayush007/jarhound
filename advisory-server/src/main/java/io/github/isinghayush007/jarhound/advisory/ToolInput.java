@@ -1,6 +1,5 @@
 package io.github.isinghayush007.jarhound.advisory;
 
-import java.util.Locale;
 import java.util.regex.Pattern;
 
 /** Validates the package, version and advisory id arguments and URI parts shared by the advisory server. */
@@ -43,17 +42,12 @@ final class ToolInput {
         }
     }
 
-    /** Canonical Maven coordinates use a lower-case group and artifact; an upper-case spelling is refused. */
-    static void requireCanonicalPackage(String group, String artifact) {
+    /** Checks a group and artifact as separate parts, keeping their exact Maven case. */
+    static void requirePackageParts(String group, String artifact) {
         if (group == null || artifact == null) {
             throw invalidPackage();
         }
         requirePackage(group + ":" + artifact);
-        if (!group.equals(group.toLowerCase(Locale.ROOT))
-                || !artifact.equals(artifact.toLowerCase(Locale.ROOT))) {
-            throw new IllegalArgumentException("Invalid package: use the lower-case group and artifact, for example "
-                    + "org.apache.logging.log4j:log4j-core.");
-        }
     }
 
     private static IllegalArgumentException invalidPackage() {

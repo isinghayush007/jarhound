@@ -1413,6 +1413,57 @@ class AdvisoryServerTest {
     }
 
     @Test
+    void keepsExactCaseOfCoordinatesInResourceCompletionAndJson() throws IOException {
+        stubOsv(jsonResponse("""
+                {"vulns":[{"id":"GHSA-xrcs-0001-0001","summary":"Xerces issue","aliases":[],
+                  "database_specific":{"severity":"HIGH"},
+                  "affected":[{"package":{"ecosystem":"Maven","name":"xerces:xercesImpl"},
+                    "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"2.10.0"}]}]}]}]}
+                """));
+        stubDeps("xerces:xercesImpl", "2.9.1", 200, "{}");
+        stubDeps("xerces:xercesimpl", "2.9.1", 404, "");
+        stubPackageList(
+                "xerces:xercesImpl",
+                200,
+                syntheticPackageList("xerces:xercesImpl", List.of("2.9.1", "2.10.0", "2.11.0")));
+
+        CallToolResult toolResult = call("xerces:xercesImpl", "2.9.1");
+        ReadResourceResult resource = client().resource("vulns://xerces/xercesImpl/2.9.1").read();
+
+        assertThat(content(toolResult).get("status")).isEqualTo("vulnerable");
+        assertThat(McpJsonDefaults.getMapper().readValue(resourceText(resource).text(), Map.class))
+                .isEqualTo(toolResult.structuredContent());
+        assertThat(SOURCE.retrieveRecordedRequests(HttpRequest.request()
+                        .withMethod("GET")
+                        .withPath(depsPath("xerces:xercesImpl", "2.9.1"))))
+                .hasSize(2)
+                .allSatisfy(request -> assertThat(request.getPath().getValue())
+                        .isEqualTo("/v3/systems/maven/packages/xerces%3AxercesImpl/versions/2.9.1"));
+
+        ResourceReference vulnsTemplate = new ResourceReference("vulns://{group}/{artifact}/{version}");
+        assertCompletion(vulnsTemplate, "group", "xerces", List.of("xerces"), 1, false);
+        assertCompletion(vulnsTemplate, "artifact", "xerces", List.of("xercesImpl"), 1, false);
+        CompleteResult versions = completion(
+                vulnsTemplate, "version", "", Map.of("group", "xerces", "artifact", "xercesImpl"));
+        assertThat(versions.completion().values()).containsExactly("2.11.0", "2.10.0", "2.9.1");
+        assertThat(versions.completion().total()).isEqualTo(3);
+        assertThat(SOURCE.retrieveRecordedRequests(HttpRequest.request()
+                        .withMethod("GET")
+                        .withPath(packagePath("xerces:xercesImpl"))))
+                .hasSize(1);
+
+        ReadResourceResult lowerCase = client().resource("vulns://xerces/xercesimpl/2.9.1").read();
+        Map<?, ?> lowerJson = McpJsonDefaults.getMapper().readValue(resourceText(lowerCase).text(), Map.class);
+        assertThat(lowerJson.get("package")).isEqualTo("xerces:xercesimpl");
+        assertThat(lowerJson).isNotEqualTo(toolResult.structuredContent());
+        assertThat(java.util.Arrays.stream(SOURCE.retrieveRecordedRequests(
+                                HttpRequest.request().withMethod("GET")))
+                        .map(request -> request.getPath().getValue())
+                        .toList())
+                .contains("/v3/systems/maven/packages/xerces%3Axercesimpl/versions/2.9.1");
+    }
+
+    @Test
     void acceptsCanonicalVersionCaseInVulnsUri() {
         stubOsv(jsonResponse("{}"));
         stubDeps("org.example:demo", "1.0-RC1", 200, "{}");
@@ -1449,25 +1500,14 @@ class AdvisoryServerTest {
                 "vulns://org.example/demo/",
                 "vulns://org.example/demo",
                 "vulns://org.example/demo/1.0/extra",
-                "vulns://ORG.example/demo/1.0",
-                "vulns://org.example/Demo/1.0",
                 "vulns://org.example/demo/1.0 with space",
                 "vulns://org.example/demo/" + "1".repeat(10_000),
                 "https://org.example/demo/1.0");
         McpSyncClient client = client();
 
-        int rejectedAtHttp = 0;
         for (String uri : badUris) {
-            if (uri.length() > 1_000) {
-                // The client sends the URI as the Mcp-Name header, which the HTTP layer refuses before MCP.
-                assertThatThrownBy(() -> client.resource(uri).read())
-                        .as("overlong URI of %d characters", uri.length())
-                        .satisfies(error -> assertThat(error.getMessage()).contains("400"));
-                rejectedAtHttp++;
-                continue;
-            }
             assertThatThrownBy(() -> client.resource(uri).read())
-                    .as("URI %s", uri)
+                    .as("URI %s", uri.length() > 200 ? uri.substring(0, 50) + "..." : uri)
                     .isInstanceOf(McpException.class)
                     .satisfies(error -> {
                         McpException exception = (McpException) error;
@@ -1478,10 +1518,9 @@ class AdvisoryServerTest {
                     });
         }
 
-        assertThat(rejectedAtHttp).isEqualTo(2);
         assertThat(SOURCE.retrieveRecordedRequests(HttpRequest.request())).isEmpty();
         List<Map<String, String>> lines = diagnosticsLines();
-        assertThat(lines).hasSize(badUris.size() - rejectedAtHttp);
+        assertThat(lines).hasSize(badUris.size());
         assertThat(lines).allSatisfy(line -> assertThat(line)
                 .containsEntry("method", "resources/read")
                 .containsEntry("status", "Failure"));
@@ -1666,9 +1705,9 @@ class AdvisoryServerTest {
         assertThat(unknown.completion().values()).isEmpty();
         assertThat(unknown.completion().total()).isZero();
 
-        CompleteResult upperCase = completion(
-                template, "version", "", Map.of("group", "ORG.EXAMPLE", "artifact", "banana"));
-        assertThat(upperCase.completion().values()).isEmpty();
+        CompleteResult invalidContext = completion(
+                template, "version", "", Map.of("group", "org..example", "artifact", "banana"));
+        assertThat(invalidContext.completion().values()).isEmpty();
 
         assertThat(SOURCE.retrieveRecordedRequests(
                         HttpRequest.request().withMethod("GET").withPath(packagePath("org.example:banana"))))

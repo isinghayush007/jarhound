@@ -22,8 +22,8 @@ final class RecentQueries {
     synchronized void recordPackage(String packageName) {
         String[] parts = packageName.split(":", 2);
         if (parts.length == 2) {
-            add(groups, parts[0].toLowerCase(Locale.ROOT));
-            add(artifacts, parts[1].toLowerCase(Locale.ROOT));
+            add(groups, parts[0]);
+            add(artifacts, parts[1]);
         }
     }
 
