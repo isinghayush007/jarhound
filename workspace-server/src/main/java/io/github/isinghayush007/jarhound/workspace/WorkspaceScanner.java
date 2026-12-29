@@ -172,12 +172,12 @@ final class WorkspaceScanner {
     }
 
     private String serviceName(Path relative) {
-        Path fileName = relative.getFileName();
-        if (fileName != null) {
-            return fileName.toString();
-        }
-        Path rootName = root.getFileName();
-        return rootName != null ? rootName.toString() : root.toString();
+        return ".".equals(displayPath(relative)) ? rootName() : relative.getFileName().toString();
+    }
+
+    private String rootName() {
+        Path fileName = root.getFileName();
+        return fileName != null && !fileName.toString().isEmpty() ? fileName.toString() : root.toString();
     }
 
     private static String displayPath(Path relative) {

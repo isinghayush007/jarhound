@@ -38,6 +38,9 @@ public final class WorkspaceServer {
         if (args.length != 1) {
             return fail("Usage: java -jar workspace-server.jar <folder>");
         }
+        if (args[0].isEmpty()) {
+            return fail("Workspace folder must not be empty.");
+        }
         Path folder = Path.of(args[0]).toAbsolutePath().normalize();
         if (!Files.exists(folder)) {
             return fail("Workspace folder does not exist: " + folder);

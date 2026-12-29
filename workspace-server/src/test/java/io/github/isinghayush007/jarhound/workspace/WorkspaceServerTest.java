@@ -196,6 +196,23 @@ class WorkspaceServerTest {
     }
 
     @Test
+    void listsAWorkspaceRootProjectAsOneServiceNamedAfterTheFolder() throws Exception {
+        Path workspace = tempDir.resolve("root-service");
+        writePom(workspace, pom("com.example.root", "root-artifact", "7.0.0"));
+        writePom(workspace.resolve("svc"), pom("com.example", "svc", "1.0.0"));
+
+        try (var server = McpWorkspaceServer.start(workspace)) {
+            CallToolResult result = server.client().tool("list_services").call();
+            assertThat(result.isError()).isNotEqualTo(Boolean.TRUE);
+            Map<String, Object> content = structuredContent(result);
+
+            assertThat(services(content))
+                    .containsExactly(service("root-service", ".", "com.example.root", "root-artifact", "7.0.0"));
+            assertThat(problems(content)).isEmpty();
+        }
+    }
+
+    @Test
     void listsTheSampleProjects() throws Exception {
         Path samples = Path.of(System.getProperty("user.dir"), "..", "samples").toAbsolutePath().normalize();
         assertThat(samples).isDirectory();
@@ -285,6 +302,7 @@ class WorkspaceServerTest {
         Files.writeString(file, "x");
 
         assertBadStartup(List.of(), "Usage:");
+        assertBadStartup(List.of(""), "must not be empty");
         assertBadStartup(List.of(tempDir.resolve("missing").toString()), "does not exist");
         assertBadStartup(List.of(file.toString()), "not a directory");
     }
