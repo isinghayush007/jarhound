@@ -65,11 +65,15 @@ final class DepsDevClient {
     }
 
     private URI versionUri(String packageName, String version) {
-        return URI.create(baseUrl + "/" + encode(packageName) + "/versions/" + encode(version));
+        return URI.create(packagesUrl() + "/" + encode(packageName) + "/versions/" + encode(version));
     }
 
     private URI packageUri(String packageName) {
-        return URI.create(baseUrl + "/" + encode(packageName));
+        return URI.create(packagesUrl() + "/" + encode(packageName));
+    }
+
+    private String packagesUrl() {
+        return baseUrl + "/v3/systems/maven/packages";
     }
 
     private static String encode(String value) {

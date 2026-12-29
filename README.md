@@ -35,6 +35,11 @@ Warning: Maven can load extensions from a project (`.mvn/`, build extensions), s
 | Tool | `query_vulnerabilities` | Checks one Maven package version (`group:artifact` and `version`) against OSV.dev and deps.dev, and returns `vulnerable`, `none_known` or `unknown` with each advisory's id, aliases, severity, short summary and fixed version. |
 | Tool | `list_versions` | Lists the versions of one Maven package (`group:artifact`), newest first in Maven's version order, at most 50, with the highest stable and newest pre-release version. |
 | Tool | `find_safe_version` | Finds the closest stable version above a Maven package version (`group:artifact` and `version`) in the same line of builds with no known vulnerability in OSV.dev, and the newest one, or says it is already safe or has no safe version. |
+| Resource template | `advisory://{id}` | One OSV.dev advisory as Markdown text: title, id and aliases, severity, dates, the affected Maven packages with fixed versions, the quoted details and up to ten references. |
+| Resource template | `vulns://{group}/{artifact}/{version}` | The same JSON as `query_vulnerabilities` for one Maven package version. |
+| Prompt | `explain_advisory` | Starts a plain-words explanation of one advisory, with the required `id` argument, a text instruction and a resource link to `advisory://{id}`. |
+| Completion | `version` argument of the `vulns` template | Completes from deps.dev's real version list using the `group` and `artifact` context arguments, newest first, at most 100. |
+| Completion | `id` argument of `explain_advisory` and `advisory://{id}`, and `group` and `artifact` of `vulns://{group}/{artifact}/{version}` | Completes from the packages and advisory ids this server was asked about since it started. |
 
 ## Sandbox
 
@@ -248,8 +253,8 @@ starts the replay server and the advisory server on free ports when a selected q
 them, and stops them at the end and on Ctrl-C. It sets `JARHOUND_WORKSPACE` to the repository's
 `samples` folder and, when the advisory server is running, `JARHOUND_ADVISORY_URL` to its MCP
 endpoint for the host; these names must match the host configuration, and `--set` overrides
-them. The advisory server gets `JARHOUND_ADVISORY_OSV_URL`,
-`JARHOUND_ADVISORY_OSV_BATCH_URL` and `JARHOUND_ADVISORY_DEPS_DEV_URL`.
+them. The advisory server gets `JARHOUND_ADVISORY_OSV_URL` and
+`JARHOUND_ADVISORY_DEPS_DEV_URL`.
 
 ### Recorded answers
 
@@ -262,8 +267,7 @@ calls OSV.dev and deps.dev only for requests that are missing, and saves those. 
 replay mode a request that was not recorded gets HTTP 501, is printed, and stops the evaluation
 with an error, so a stale recording shows up at once. `evals/replay.py --record` and `--replay`
 can also be run by hand; the advisory server is pointed at it with
-`JARHOUND_ADVISORY_OSV_URL`, `JARHOUND_ADVISORY_OSV_BATCH_URL` and
-`JARHOUND_ADVISORY_DEPS_DEV_URL`.
+`JARHOUND_ADVISORY_OSV_URL` and `JARHOUND_ADVISORY_DEPS_DEV_URL`.
 
 ### Report
 

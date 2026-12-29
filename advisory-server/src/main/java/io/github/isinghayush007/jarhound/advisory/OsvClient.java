@@ -4,31 +4,32 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticContext;
 import io.github.isinghayush007.jarhound.common.diagnostics.DownstreamCall;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-/** Queries OSV.dev for Maven package versions, one at a time or in a batch. */
+/** Queries OSV.dev for Maven package versions, in a batch, or for one advisory record. */
 final class OsvClient {
 
     static final String DOWNSTREAM_NAME = "osv";
     static final int MAX_PAGES = 10;
     static final int MAX_BATCH_QUERIES = 1000;
     private static final Set<Integer> ACCEPTED_STATUSES = Set.of();
+    private static final Set<Integer> ACCEPTED_NOT_FOUND = Set.of(404);
 
     private final SourceClient source;
-    private final String url;
-    private final String batchUrl;
+    private final String baseUrl;
 
-    OsvClient(RestClient client, JsonMapper jsonMapper, String url, String batchUrl, long timeoutMs) {
+    OsvClient(RestClient client, JsonMapper jsonMapper, String baseUrl, long timeoutMs) {
         this.source = new SourceClient(client, jsonMapper, "OSV.dev", timeoutMs);
-        this.url = url;
-        this.batchUrl = batchUrl;
+        this.baseUrl = baseUrl;
     }
 
     /** Returns every advisory OSV.dev reports across all result pages, or throws SourceException with a clean message. */
@@ -57,8 +58,25 @@ final class OsvClient {
             request.put("page_token", pageToken);
         }
         try (DownstreamCall call = diagnostics.downstreamCall(DOWNSTREAM_NAME)) {
-            SourceClient.Response response = source.post(url, request, call, ACCEPTED_STATUSES);
+            SourceClient.Response response = source.post(baseUrl + "/v1/query", request, call, ACCEPTED_STATUSES);
             return source.parse(response, call, OsvResponse.class);
+        }
+    }
+
+    /** Returns one advisory record by id, or empty when OSV.dev answers 404. */
+    Optional<Advisory> advisory(String id, DiagnosticContext diagnostics) {
+        try (DownstreamCall call = diagnostics.downstreamCall(DOWNSTREAM_NAME)) {
+            SourceClient.Response response =
+                    source.get(URI.create(baseUrl + "/v1/vulns/" + id), call, ACCEPTED_NOT_FOUND);
+            if (response.status() == 404) {
+                return Optional.empty();
+            }
+            Advisory advisory = source.parse(response, call, Advisory.class);
+            if (advisory.id() == null || advisory.id().isBlank()) {
+                call.fail("Unexpected response");
+                throw source.failure("the advisory answer had no id.");
+            }
+            return Optional.of(advisory);
         }
     }
 
@@ -79,7 +97,8 @@ final class OsvClient {
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("queries", queries);
         try (DownstreamCall call = diagnostics.downstreamCall(DOWNSTREAM_NAME)) {
-            SourceClient.Response response = source.post(batchUrl, request, call, ACCEPTED_STATUSES);
+            SourceClient.Response response =
+                    source.post(baseUrl + "/v1/querybatch", request, call, ACCEPTED_STATUSES);
             JsonNode root = source.parse(response, call, JsonNode.class);
             if (!root.isObject() || root.has("error") || root.has("code") || root.has("message")) {
                 call.fail("Error response");
@@ -116,9 +135,22 @@ final class OsvClient {
             String id,
             List<String> aliases,
             String summary,
+            String details,
+            String published,
+            String modified,
             String withdrawn,
+            List<Reference> references,
+            List<Severity> severity,
             @JsonProperty("database_specific") DatabaseSpecific databaseSpecific,
             List<Affected> affected) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record Reference(String type, String url) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record Severity(String type, String score) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -126,7 +158,10 @@ final class OsvClient {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    record Affected(@JsonProperty("package") PackageInfo packageInfo, List<Range> ranges) {
+    record Affected(
+            @JsonProperty("package") PackageInfo packageInfo,
+            List<Range> ranges,
+            List<String> versions) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

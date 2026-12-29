@@ -1,29 +1,64 @@
 package io.github.isinghayush007.jarhound.advisory;
 
-/** Validates the package and version arguments shared by the advisory tools. */
+import java.util.regex.Pattern;
+
+/** Validates the package, version and advisory id arguments and URI parts shared by the advisory server. */
 final class ToolInput {
+
+    private static final int MAX_PART_LENGTH = 256;
+    private static final int MAX_ID_LENGTH = 64;
+    private static final Pattern PACKAGE_PART = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]*");
+    private static final Pattern VERSION = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._+~-]*");
+    private static final Pattern ADVISORY_ID = Pattern.compile("[A-Z][A-Z0-9]*-[a-z0-9._-]+");
 
     private ToolInput() {
     }
 
     static void requirePackage(String value) {
-        String[] parts = value == null ? new String[0] : value.split(":", -1);
+        if (value == null || value.length() > MAX_PART_LENGTH * 2 + 1) {
+            throw invalidPackage();
+        }
+        String[] parts = value.split(":", -1);
         if (parts.length != 2 || !validCoordinatePart(parts[0]) || !validCoordinatePart(parts[1])) {
-            throw new IllegalArgumentException("Invalid package: use group:artifact with letters, digits, '.', '_' or '-', "
-                    + "for example org.apache.logging.log4j:log4j-core.");
+            throw invalidPackage();
         }
     }
 
     static void requireVersion(String value) {
-        if (value == null || value.contains("..") || !value.matches("[A-Za-z0-9][A-Za-z0-9._+~-]*")) {
+        if (value == null
+                || value.length() > MAX_PART_LENGTH
+                || value.contains("..")
+                || !VERSION.matcher(value).matches()) {
             throw new IllegalArgumentException("Invalid version: use a single version without spaces, slashes or control "
                     + "characters, for example 2.14.1.");
         }
     }
 
+    /** Checks an advisory id in the one canonical spelling OSV.dev uses: upper-case prefix, lower-case suffix. */
+    static void requireAdvisoryId(String value) {
+        if (value == null || value.length() > MAX_ID_LENGTH || !ADVISORY_ID.matcher(value).matches()) {
+            throw new IllegalArgumentException("Invalid advisory id: use the id as OSV.dev writes it, an upper-case "
+                    + "prefix and a lower-case suffix, for example GHSA-jfh8-c2jp-5v3q or CVE-2021-44228.");
+        }
+    }
+
+    /** Checks a group and artifact as separate parts, keeping their exact Maven case. */
+    static void requirePackageParts(String group, String artifact) {
+        if (group == null || artifact == null) {
+            throw invalidPackage();
+        }
+        requirePackage(group + ":" + artifact);
+    }
+
+    private static IllegalArgumentException invalidPackage() {
+        return new IllegalArgumentException("Invalid package: use group:artifact with letters, digits, '.', '_' or '-', "
+                + "for example org.apache.logging.log4j:log4j-core.");
+    }
+
     private static boolean validCoordinatePart(String part) {
         return !part.isEmpty()
+                && part.length() <= MAX_PART_LENGTH
                 && !part.contains("..")
-                && part.matches("[A-Za-z0-9][A-Za-z0-9._-]*");
+                && PACKAGE_PART.matcher(part).matches();
     }
 }

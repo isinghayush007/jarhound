@@ -44,10 +44,12 @@ final class VersionTools {
 
     private final DepsDevClient depsDev;
     private final OsvClient osv;
+    private final RecentQueries recent;
 
-    VersionTools(DepsDevClient depsDev, OsvClient osv) {
+    VersionTools(DepsDevClient depsDev, OsvClient osv, RecentQueries recent) {
         this.depsDev = depsDev;
         this.osv = osv;
+        this.recent = recent;
     }
 
     @McpTool(
@@ -105,6 +107,7 @@ final class VersionTools {
         if (found.isEmpty()) {
             return new PackageVersions(packageName, VersionStatus.unknown, null, null, 0, List.of());
         }
+        recent.recordPackage(packageName);
         List<DepsDevClient.VersionInfo> all = found.get();
         List<DepsDevClient.VersionInfo> newestFirst = all.stream()
                 .sorted(Comparator.comparing(DepsDevClient.VersionInfo::version, VersionRules.mavenOrder()).reversed())
@@ -147,6 +150,7 @@ final class VersionTools {
             return new SafeVersionReport(packageName, version, SafeStatus.unknown, null, null, null,
                     "deps.dev does not have " + packageName + " version " + version + ".");
         }
+        recent.recordPackage(packageName);
         String line = VersionRules.buildLine(version);
         List<String> stableAbove = found.get().stream()
                 .map(DepsDevClient.VersionInfo::version)
