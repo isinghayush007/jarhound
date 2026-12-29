@@ -1,6 +1,7 @@
 package io.github.isinghayush007.jarhound.workspace;
 
 import io.modelcontextprotocol.modern.McpSchema.Implementation;
+import io.modelcontextprotocol.modern.McpSchema.ProgressParams;
 import io.modelcontextprotocol.modern.client.McpClient;
 import io.modelcontextprotocol.modern.client.McpSyncClient;
 import io.modelcontextprotocol.modern.client.transport.StdioMcpClientTransport;
@@ -17,6 +18,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 /** Runs the real workspace server as a child process and talks to it with the SDK's stdio client. */
 final class McpWorkspaceServer implements AutoCloseable {
@@ -30,35 +32,49 @@ final class McpWorkspaceServer implements AutoCloseable {
     private final Thread stderrPump;
 
     static McpWorkspaceServer start(Path folder) throws IOException {
-        return new McpWorkspaceServer(folder, null, Map.of(), List.of());
+        return new McpWorkspaceServer(folder, null, Map.of(), List.of(), null);
     }
 
     static McpWorkspaceServer start(Path folder, Map<String, String> environment) throws IOException {
-        return new McpWorkspaceServer(folder, null, environment, List.of());
+        return new McpWorkspaceServer(folder, null, environment, List.of(), null);
     }
 
     static McpWorkspaceServer start(Path folder, Map<String, String> environment, List<String> jvmOptions)
             throws IOException {
-        return new McpWorkspaceServer(folder, null, environment, jvmOptions);
+        return new McpWorkspaceServer(folder, null, environment, jvmOptions, null);
     }
 
     static McpWorkspaceServer start(Path folder, Path configFolder) throws IOException {
-        return new McpWorkspaceServer(folder, configFolder, Map.of(), List.of());
+        return new McpWorkspaceServer(folder, configFolder, Map.of(), List.of(), null);
     }
 
     static McpWorkspaceServer start(Path folder, Path configFolder, List<String> jvmOptions) throws IOException {
-        return new McpWorkspaceServer(folder, configFolder, Map.of(), jvmOptions);
+        return new McpWorkspaceServer(folder, configFolder, Map.of(), jvmOptions, null);
     }
 
     static McpWorkspaceServer start(
             Path folder, Path configFolder, Map<String, String> environment, List<String> jvmOptions)
             throws IOException {
-        return new McpWorkspaceServer(folder, configFolder, environment, jvmOptions);
+        return new McpWorkspaceServer(folder, configFolder, environment, jvmOptions, null);
+    }
+
+    static McpWorkspaceServer start(
+            Path folder,
+            Path configFolder,
+            Map<String, String> environment,
+            List<String> jvmOptions,
+            Consumer<ProgressParams> progress)
+            throws IOException {
+        return new McpWorkspaceServer(folder, configFolder, environment, jvmOptions, progress);
     }
 
     /** Starts the server process with the given environment and JVM options, then connects the stdio client. */
     private McpWorkspaceServer(
-            Path folder, Path configFolder, Map<String, String> environment, List<String> jvmOptions)
+            Path folder,
+            Path configFolder,
+            Map<String, String> environment,
+            List<String> jvmOptions,
+            Consumer<ProgressParams> progress)
             throws IOException {
         List<String> command = new ArrayList<>();
         command.add(javaExecutable());
@@ -87,10 +103,13 @@ final class McpWorkspaceServer implements AutoCloseable {
 
         this.transport =
                 StdioMcpClientTransport.builder(fromServer, process.getOutputStream()).start();
-        this.client = McpClient.sync(transport)
+        McpClient.SyncBuilder clientBuilder = McpClient.sync(transport)
                 .clientInfo(Implementation.builder("jarhound-test-client", "1.0.0").build())
-                .roundTimeout(Duration.ofSeconds(10))
-                .build();
+                .roundTimeout(Duration.ofSeconds(10));
+        if (progress != null) {
+            clientBuilder.progress(progress);
+        }
+        this.client = clientBuilder.build();
     }
 
     McpSyncClient client() {

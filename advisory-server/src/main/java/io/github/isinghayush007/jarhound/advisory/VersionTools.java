@@ -29,7 +29,8 @@ final class VersionTools {
                     + "Returns at most the 50 newest versions with publishedAt and whether each is a "
                     + "pre-release, plus the total count, the highest stable version and the highest "
                     + "pre-release when it is newer than the highest stable version. Returns status `found`, "
-                    + "or `unknown` when deps.dev does not know the package.";
+                    + "or `unknown` when deps.dev does not know the package. Example arguments: "
+                    + "{\"package\": \"org.apache.logging.log4j:log4j-core\"}.";
 
     private static final String FIND_SAFE_VERSION_DESCRIPTION =
             "Find a safe upgrade for a Maven package version: the closest stable version above it in the "
@@ -40,7 +41,8 @@ final class VersionTools {
                     + "vulnerability, `no_safe_version` when no higher stable version in the same line is "
                     + "safe (noting in `reason` the newest safe version from another line when one exists), "
                     + "or `unknown` when deps.dev does not know the package version. Pre-releases are "
-                    + "never recommended.";
+                    + "never recommended. Example arguments: "
+                    + "{\"package\": \"org.apache.logging.log4j:log4j-core\", \"version\": \"2.14.1\"}.";
 
     private final DepsDevClient depsDev;
     private final OsvClient osv;

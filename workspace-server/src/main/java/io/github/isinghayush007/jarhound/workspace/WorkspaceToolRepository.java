@@ -1,7 +1,8 @@
 package io.github.isinghayush007.jarhound.workspace;
 
-import io.github.isinghayush007.jarhound.common.diagnostics.RequestDiagnostics;
 import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticContext;
+import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticLogger;
+import io.github.isinghayush007.jarhound.common.diagnostics.RequestDiagnostics;
 import io.modelcontextprotocol.modern.McpException;
 import io.modelcontextprotocol.modern.McpSchema;
 import io.modelcontextprotocol.modern.McpSchema.CacheScope;
@@ -28,6 +29,7 @@ final class WorkspaceToolRepository implements McpSyncToolRepository {
 
     private final Map<String, WorkspaceTool> tools;
     private final RequestDiagnostics requests = new RequestDiagnostics();
+    private final DiagnosticLogger logger = new DiagnosticLogger();
 
     WorkspaceToolRepository(List<WorkspaceTool> tools) {
         this.tools = tools.stream()
@@ -74,12 +76,36 @@ final class WorkspaceToolRepository implements McpSyncToolRepository {
     /** Runs a tool handler with its own diagnostic context and logs one line whatever the outcome. */
     private McpSyncResponse<CallToolOutcome> callWithDiagnostics(
             WorkspaceTool tool, McpRequestContext context, CallToolRequest request) {
-        return requests.record(
-                McpSchema.METHOD_TOOLS_CALL, "tool", tool.definition().name(), diagnostics -> {
-                    CallToolOutcome outcome = tool.handler().call(context, request, diagnostics);
-                    recordOutcome(diagnostics, outcome);
-                    return McpSyncResponse.result(outcome);
-                });
+        DiagnosticContext diagnostics = new DiagnosticContext();
+        diagnostics.add("method", McpSchema.METHOD_TOOLS_CALL);
+        diagnostics.add("tool", tool.definition().name());
+        McpSyncResponse<CallToolOutcome> response;
+        try {
+            response = tool.handler().call(context, request, diagnostics);
+        } catch (RuntimeException | Error e) {
+            diagnostics.fail(e);
+            logger.log(diagnostics);
+            throw e;
+        }
+        if (response instanceof McpSyncResponse.Result<CallToolOutcome> result) {
+            recordOutcome(diagnostics, result.result());
+            logger.log(diagnostics);
+            return response;
+        }
+        McpSyncResponse.Body<CallToolOutcome> body =
+                ((McpSyncResponse.Streaming<CallToolOutcome>) response).body();
+        return McpSyncResponse.streaming(notifier -> {
+            try {
+                CallToolOutcome outcome = body.run(notifier);
+                recordOutcome(diagnostics, outcome);
+                return outcome;
+            } catch (RuntimeException | Error e) {
+                diagnostics.fail(e);
+                throw e;
+            } finally {
+                logger.log(diagnostics);
+            }
+        });
     }
 
     private static void recordOutcome(DiagnosticContext diagnostics, CallToolOutcome outcome) {

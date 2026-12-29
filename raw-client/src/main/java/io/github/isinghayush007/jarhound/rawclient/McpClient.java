@@ -5,9 +5,11 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /** The MCP 2026-07-28 requests this client makes: discover, list tools, call a tool. */
@@ -87,6 +89,28 @@ public final class McpClient {
                 result.path("isError").asBoolean(false),
                 result.path("content"),
                 result.hasNonNull("structuredContent") ? result.get("structuredContent") : null);
+    }
+
+    /**
+     * Opens {@code subscriptions/listen} for all list changes and the given resource URIs. The returned
+     * future completes with the server's final result when the stream ends, or fails with an error.
+     */
+    public CompletableFuture<JsonNode> listen(List<String> uris) {
+        ObjectNode request = JSON.createObjectNode();
+        request.put("jsonrpc", "2.0");
+        request.put("id", nextId.incrementAndGet());
+        request.put("method", "subscriptions/listen");
+        ObjectNode params = paramsWithMeta();
+        ObjectNode notifications = params.putObject("notifications");
+        notifications.put("toolsListChanged", true);
+        notifications.put("promptsListChanged", true);
+        notifications.put("resourcesListChanged", true);
+        if (!uris.isEmpty()) {
+            ArrayNode resources = notifications.putArray("resourceSubscriptions");
+            uris.forEach(resources::add);
+        }
+        request.set("params", params);
+        return sender.sendAsync(request);
     }
 
     private JsonNode request(String method, ObjectNode params) {

@@ -171,6 +171,24 @@ class RunnerTest(SandboxTestCase):
         self.assertEqual([call["arguments"] for call in calls], [{}, {"service": "a"}, {"service": "b"}, {"service": "c"}])
         self.assertEqual([call["id"] for call in calls], [1, 2, 3, 4])
 
+    def test_server_namespaces_can_be_imported_except_python_modules(self):
+        code = (
+            "import advisory\n"
+            "from advisory import query\n"
+            "import json\n"
+            "print(advisory.query(x=1), query(x=2), json.dumps({'ok': True}))\n"
+        )
+
+        def respond(message, calls):
+            return {"type": "result", "id": message["id"], "value": message["arguments"]["x"]}
+
+        done, calls = self.sandbox().run_program(
+            code, {"advisory": ["query"], "json": ["thing"]}, respond
+        )
+        self.assertIsNone(done["error"])
+        self.assertEqual(done["output"], '1 2 {"ok": true}\n')
+        self.assertEqual([call["server"] for call in calls], ["advisory", "advisory"])
+
     def test_print_and_stderr_do_not_reach_the_protocol_stream(self):
         code = (
             "import sys\n"

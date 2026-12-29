@@ -1,0 +1,126 @@
+{
+  "tuning": [
+    {
+      "question": "who changed this line",
+      "tool": "get_file_blame"
+    },
+    {
+      "question": "failed workflow logs",
+      "tool": "get_job_logs"
+    },
+    {
+      "question": "download a file's contents from a repo",
+      "tool": "get_file_contents"
+    },
+    {
+      "question": "find issues about login failures",
+      "tool": "search_issues"
+    },
+    {
+      "question": "list commits on a branch",
+      "tool": "list_commits"
+    },
+    {
+      "question": "show my notifications",
+      "tool": "list_notifications"
+    },
+    {
+      "question": "latest release of a repo",
+      "tool": "get_latest_release"
+    },
+    {
+      "question": "list tags in a repository",
+      "tool": "list_tags"
+    },
+    {
+      "question": "show dependabot security alerts",
+      "tool": "list_dependabot_alerts"
+    },
+    {
+      "question": "search for repositories about machine learning",
+      "tool": "search_repositories"
+    },
+    {
+      "question": "list open pull requests",
+      "tool": "list_pull_requests"
+    },
+    {
+      "question": "look at a specific pull request",
+      "tool": "pull_request_read"
+    },
+    {
+      "question": "get details of a commit",
+      "tool": "get_commit"
+    },
+    {
+      "question": "find a github user",
+      "tool": "search_users"
+    },
+    {
+      "question": "get information about a specific issue",
+      "tool": "issue_read"
+    },
+    {
+      "question": "list labels on a repo",
+      "tool": "list_label"
+    },
+    {
+      "question": "show the file tree of a repository",
+      "tool": "get_repository_tree"
+    },
+    {
+      "question": "list branches in a repository",
+      "tool": "list_branches"
+    },
+    {
+      "question": "search for code snippets",
+      "tool": "search_code"
+    },
+    {
+      "question": "show a release by its tag name",
+      "tool": "get_release_by_tag"
+    }
+  ],
+  "heldOut": [
+    {
+      "question": "repositories I have starred",
+      "tool": "list_starred_repositories"
+    },
+    {
+      "question": "list my gists",
+      "tool": "list_gists"
+    },
+    {
+      "question": "show all discussions in a repository",
+      "tool": "list_discussions"
+    },
+    {
+      "question": "comments in a specific discussion",
+      "tool": "get_discussion_comments"
+    },
+    {
+      "question": "members of an organization team",
+      "tool": "get_team_members"
+    },
+    {
+      "question": "my own github profile",
+      "tool": "get_me"
+    },
+    {
+      "question": "find commits by author",
+      "tool": "search_commits"
+    },
+    {
+      "question": "details of a code scanning alert",
+      "tool": "get_code_scanning_alert"
+    },
+    {
+      "question": "repository collaborators",
+      "tool": "list_repository_collaborators"
+    },
+    {
+      "question": "branch protection rulesets",
+      "tool": "repository_ruleset_read"
+    }
+  ]
+}

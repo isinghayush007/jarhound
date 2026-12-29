@@ -41,6 +41,10 @@ class WorkspaceResourcesTest {
             McpSyncClient client = server.client();
             var capabilities = client.discover().capabilities();
             assertThat(capabilities.resources()).isNotNull();
+            assertThat(capabilities.resources().subscribe()).isTrue();
+            assertThat(capabilities.resources().listChanged()).isTrue();
+            assertThat(capabilities.prompts().listChanged()).isTrue();
+            assertThat(capabilities.tools().listChanged()).isTrue();
             assertThat(capabilities.prompts()).isNotNull();
             assertThat(capabilities.completions()).isNotNull();
 
@@ -72,7 +76,7 @@ class WorkspaceResourcesTest {
 
             McpJsonMapper mapper = McpJsonDefaults.getMapper();
             ReadResourceResult services = client.resource("repo://services").read();
-            assertThat(services.ttlMs()).isZero();
+            assertThat(services.ttlMs()).isEqualTo(300_000L);
             assertThat(services.cacheScope()).isNotNull();
             TextResourceContents servicesContents = text(services);
             assertThat(servicesContents.uri()).isEqualTo("repo://services");
@@ -82,7 +86,7 @@ class WorkspaceResourcesTest {
             assertThat(servicesJson).isEqualTo(listed.structuredContent());
 
             ReadResourceResult orders = client.resource("repo://orders/pom.xml").read();
-            assertThat(orders.ttlMs()).isZero();
+            assertThat(orders.ttlMs()).isEqualTo(600_000L);
             assertThat(text(orders).uri()).isEqualTo("repo://orders/pom.xml");
             assertThat(text(orders).mimeType()).isEqualTo("application/xml");
             assertThat(text(orders).text()).isEqualTo(Files.readString(ordersPom));
@@ -127,7 +131,7 @@ class WorkspaceResourcesTest {
             assertThat(toolResult.isError()).isNotEqualTo(Boolean.TRUE);
 
             ReadResourceResult resource = client.resource("repo://orders/dependencies").read();
-            assertThat(resource.ttlMs()).isZero();
+            assertThat(resource.ttlMs()).isEqualTo(600_000L);
             TextResourceContents contents = text(resource);
             assertThat(contents.uri()).isEqualTo("repo://orders/dependencies");
             assertThat(contents.mimeType()).isEqualTo("application/json");

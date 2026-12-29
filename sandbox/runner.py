@@ -213,6 +213,8 @@ def _namespaces(runner, tools):
             if _valid_name(tool):
                 setattr(namespace, tool, _tool_function(runner, server, tool))
         namespaces[server] = namespace
+        if server not in sys.stdlib_module_names:
+            sys.modules[server] = namespace
     return namespaces
 
 

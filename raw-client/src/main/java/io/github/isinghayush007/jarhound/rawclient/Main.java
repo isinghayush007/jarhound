@@ -4,8 +4,11 @@ import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticContext;
 import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticLogger;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -14,7 +17,7 @@ public final class Main {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final String USAGE = "Usage: java -jar raw-client.jar [--trace] "
-            + "[--call <tool> [json arguments]] -- <server command...>";
+            + "[--listen [uri ...]] [--call <tool> [json arguments]] -- <server command...>";
 
     private Main() {
     }
@@ -65,6 +68,9 @@ public final class Main {
             throws IOException {
         try (StdioConnection connection = StdioConnection.start(
                 options.command(), StdioConnection.DEFAULT_TIMEOUT, options.trace() ? err : null)) {
+            if (options.listen()) {
+                return listen(options, connection, out);
+            }
             McpClient client = new McpClient(DownstreamInterceptor.wrap(connection, diagnostics));
             Renderer.renderDiscover(out, client.discover());
             Renderer.renderTools(out, client.listTools());
@@ -81,12 +87,35 @@ public final class Main {
         }
     }
 
-    record Options(boolean trace, String tool, JsonNode arguments, List<String> command) {
+    private static int listen(Options options, StdioConnection connection, PrintStream out) {
+        connection.onNotification(message -> Renderer.renderNotification(out, message));
+        McpClient client = new McpClient(connection);
+        Renderer.renderListenStart(out, options.uris());
+        CompletableFuture<JsonNode> ended = client.listen(options.uris());
+        try {
+            ended.get();
+            return 0;
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof McpException mcp) {
+                throw mcp;
+            }
+            throw new McpException("Listening failed: " + cause.getMessage(), cause);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new McpException("Interrupted while listening");
+        }
+    }
 
-        // Splits the command line at "--": options before it, the server command after it. The token
-        // after a --call tool name is JSON arguments only when it does not look like another option.
+    record Options(boolean trace, boolean listen, List<String> uris, String tool, JsonNode arguments, List<String> command) {
+
+        // Splits the command line at "--": options before it, the server command after it. The tokens
+        // after --listen are the resource URIs it subscribes to. The token after a --call tool name is
+        // JSON arguments only when it does not look like another option.
         static Options parse(String[] args) {
             boolean trace = false;
+            boolean listen = false;
+            List<String> uris = new ArrayList<>();
             String tool = null;
             JsonNode arguments = null;
             int i = 0;
@@ -94,6 +123,15 @@ public final class Main {
                 String option = args[i++];
                 switch (option) {
                     case "--trace" -> trace = true;
+                    case "--listen" -> {
+                        if (listen) {
+                            throw new IllegalArgumentException("--listen may be given only once");
+                        }
+                        listen = true;
+                        while (i < args.length && !args[i].equals("--") && !args[i].startsWith("--")) {
+                            uris.add(args[i++]);
+                        }
+                    }
                     case "--call" -> {
                         if (tool != null) {
                             throw new IllegalArgumentException("--call may be given only once");
@@ -116,10 +154,13 @@ public final class Main {
             if (command.isEmpty()) {
                 throw new IllegalArgumentException("Missing server command after '--'");
             }
+            if (listen && tool != null) {
+                throw new IllegalArgumentException("--listen cannot be combined with --call");
+            }
             if (tool != null && arguments == null) {
                 arguments = JSON.createObjectNode();
             }
-            return new Options(trace, tool, arguments, command);
+            return new Options(trace, listen, List.copyOf(uris), tool, arguments, command);
         }
 
         private static JsonNode parseArguments(String json) {

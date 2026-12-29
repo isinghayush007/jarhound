@@ -542,7 +542,7 @@ class ApplyUpgradeToolTest {
             Files.writeString(properties, "# comment\nedits=on\n");
             List<Tool> tools = client.tools().list().tools();
             assertThat(tools).extracting(Tool::name)
-                    .containsExactly("list_services", "list_dependencies", "apply_upgrade");
+                    .containsExactly("list_services", "list_dependencies", "apply_upgrade", "check_build");
             Tool apply = tools.get(2);
             assertThat(apply.description())
                     .contains("find_safe_version")

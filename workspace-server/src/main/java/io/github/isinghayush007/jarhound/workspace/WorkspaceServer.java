@@ -38,14 +38,19 @@ public final class WorkspaceServer {
         var scanner = new WorkspaceScanner(folder);
         // Tests shorten the timeout through this property to exercise a hanging Maven quickly.
         long timeoutMs = Long.getLong("jarhound.maven.timeoutMs", MavenProcess.DEFAULT_TIMEOUT_MS);
-        var dependencies = new ServiceDependencies(scanner, new MavenProcess(timeoutMs));
+        var maven = new MavenProcess(timeoutMs);
+        var dependencies = new ServiceDependencies(scanner, maven);
         var settings = new WorkspaceSettings(configFolder);
         var repository = new WorkspaceToolRepository(List.of(
                 ListServicesTool.create(scanner),
                 ListDependenciesTool.create(scanner, dependencies),
-                ApplyUpgradeTool.create(scanner, dependencies, settings)));
+                ApplyUpgradeTool.create(scanner, dependencies, settings),
+                CheckBuildTool.create(scanner, maven, settings)));
         var resources = new WorkspaceResourceRepository(scanner, dependencies);
-        var prompts = new WorkspacePromptRepository(scanner);
+        var promptFolder = new PromptFolder(configFolder);
+        promptFolder.refresh();
+        var prompts = new WorkspacePromptRepository(scanner, promptFolder);
+        var notices = new WorkspaceNotices(scanner, settings, promptFolder, configFolder);
         // The key is random per start: the server speaks stdio, so one process serves the whole session
         // and state only has to open inside it. State expires after 10 minutes by default; tests shorten
         // it through this property to exercise expiry quickly.
@@ -72,6 +77,8 @@ public final class WorkspaceServer {
                         McpJsonDefaults.getMapper(),
                         WorkspacePromptRepository.LIST_TTL_MS,
                         CacheScope.PRIVATE))
+                .subscriptions(notices.publisher())
+                .restrictSubscriptions(notices.restriction())
                 .build();
     }
 

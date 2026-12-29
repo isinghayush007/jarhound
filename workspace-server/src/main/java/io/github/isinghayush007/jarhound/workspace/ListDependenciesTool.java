@@ -7,6 +7,7 @@ import io.modelcontextprotocol.modern.McpSchema.CallToolResult;
 import io.modelcontextprotocol.modern.McpSchema.TextContent;
 import io.modelcontextprotocol.modern.McpSchema.Tool;
 import io.modelcontextprotocol.modern.McpSchema.ToolAnnotations;
+import io.modelcontextprotocol.modern.server.McpSyncResponse;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
@@ -53,7 +54,7 @@ final class ListDependenciesTool {
                     + "dependency that brings them in, which is the pom.xml line to change. Each package and "
                     + "version pair is listed once. `warnings` names any dependency POM Maven could not read; "
                     + "when it is not empty, the list may be incomplete. Runs Maven in the service folder, so "
-                    + "it may download files.";
+                    + "it may download files. Example arguments: {\"service\": \"orders-service\"}.";
 
     private ListDependenciesTool() {
     }
@@ -71,11 +72,11 @@ final class ListDependenciesTool {
                 .build();
         return new WorkspaceTool(
                 definition,
-                (context, request, diagnostics) -> call(
+                (context, request, diagnostics) -> McpSyncResponse.result(call(
                         scanner,
                         dependencies,
                         request.arguments() == null ? Map.of() : request.arguments(),
-                        diagnostics));
+                        diagnostics)));
     }
 
     /** Finds the requested service, asks Maven for its dependency trees and returns the merged list. */

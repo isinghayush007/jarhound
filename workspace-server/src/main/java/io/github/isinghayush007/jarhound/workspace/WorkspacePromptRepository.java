@@ -21,6 +21,7 @@ import io.modelcontextprotocol.modern.server.feature.McpSyncPrompt;
 import io.modelcontextprotocol.modern.server.feature.McpSyncPromptRepository;
 import io.modelcontextprotocol.modern.server.feature.PromptsPage;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 
 /** Serves the plan_upgrades prompt and completes its service argument. */
@@ -38,10 +39,12 @@ final class WorkspacePromptRepository implements McpSyncPromptRepository {
             .build();
 
     private final WorkspaceScanner scanner;
+    private final PromptFolder promptFolder;
     private final RequestDiagnostics requests = new RequestDiagnostics();
 
-    WorkspacePromptRepository(WorkspaceScanner scanner) {
+    WorkspacePromptRepository(WorkspaceScanner scanner, PromptFolder promptFolder) {
         this.scanner = scanner;
+        this.promptFolder = promptFolder;
     }
 
     @Override
@@ -49,12 +52,30 @@ final class WorkspacePromptRepository implements McpSyncPromptRepository {
         if (cursor != null) {
             throw McpException.invalidParams("Unknown cursor: " + cursor);
         }
-        return new PromptsPage(List.of(DEFINITION), null, LIST_TTL_MS, CacheScope.PRIVATE);
+        List<Prompt> prompts = new ArrayList<>();
+        prompts.add(DEFINITION);
+        promptFolder.snapshot().templates().stream()
+                .map(PromptFolder.Template::definition)
+                .forEach(prompts::add);
+        return new PromptsPage(List.copyOf(prompts), null, LIST_TTL_MS, CacheScope.PRIVATE);
     }
 
     @Override
     public McpSyncPrompt find(McpRequestContext context, String name) {
-        if (!PROMPT_NAME.equals(name)) {
+        if (PROMPT_NAME.equals(name)) {
+            return McpSyncPrompt.of(DEFINITION, (requestContext, request) -> requests.record(
+                            McpSchema.METHOD_PROMPTS_GET,
+                            "name",
+                            request.name(),
+                            diagnostics -> McpSyncResponse.result(get(request))))
+                    .withCompletionHandler((requestContext, request) -> requests.record(
+                            McpSchema.METHOD_COMPLETION_COMPLETE,
+                            "name",
+                            PROMPT_NAME,
+                            diagnostics -> ServiceCompletion.complete(scanner, request)));
+        }
+        PromptFolder.Template template = promptFolder.find(name).orElse(null);
+        if (template == null) {
             requests.recordFailure(
                     context.method(),
                     "name",
@@ -62,16 +83,20 @@ final class WorkspacePromptRepository implements McpSyncPromptRepository {
                     McpException.invalidParams("Unknown prompt: " + name));
             return null;
         }
-        return McpSyncPrompt.of(DEFINITION, (requestContext, request) -> requests.record(
-                        McpSchema.METHOD_PROMPTS_GET,
-                        "name",
-                        request.name(),
-                        diagnostics -> McpSyncResponse.result(get(request))))
-                .withCompletionHandler((requestContext, request) -> requests.record(
-                        McpSchema.METHOD_COMPLETION_COMPLETE,
-                        "name",
-                        PROMPT_NAME,
-                        diagnostics -> ServiceCompletion.complete(scanner, request)));
+        return McpSyncPrompt.of(template.definition(), (requestContext, request) -> requests.record(
+                McpSchema.METHOD_PROMPTS_GET,
+                "name",
+                request.name(),
+                diagnostics -> McpSyncResponse.result(get(template, request))));
+    }
+
+    private static GetPromptResult get(PromptFolder.Template template, GetPromptRequest request) {
+        String text = template.render(request.arguments());
+        return GetPromptResult.builder(List.of(PromptMessage.builder(
+                                Role.USER, TextContent.builder(text).build())
+                        .build()))
+                .description(template.definition().description())
+                .build();
     }
 
     @Override
