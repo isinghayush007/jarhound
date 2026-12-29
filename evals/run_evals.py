@@ -612,6 +612,8 @@ def run_evaluation(args):
                             "The replay server got a request that was not recorded:\n"
                             + "\n".join(replay.unrecorded())
                         )
+                    # All needed servers, for every question: without the tools of one, the prompt is
+                    # shorter and the token counts are too low, also when the question does not use it.
                     check_servers(needed_servers, host_run)
                     attempt = log.next_attempt(task["id"], run_index)
                     record = build_record(task, run_index, attempt, host_run, args)
