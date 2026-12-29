@@ -1,0 +1,208 @@
+package io.github.isinghayush007.jarhound.host;
+
+import io.modelcontextprotocol.json.McpJsonDefaults;
+import io.modelcontextprotocol.modern.McpException;
+import io.modelcontextprotocol.modern.McpSchema.CallToolOutcome;
+import io.modelcontextprotocol.modern.McpSchema.CallToolRequest;
+import io.modelcontextprotocol.modern.McpSchema.CallToolResult;
+import io.modelcontextprotocol.modern.McpSchema.ImageContent;
+import io.modelcontextprotocol.modern.McpSchema.Implementation;
+import io.modelcontextprotocol.modern.McpSchema.TextContent;
+import io.modelcontextprotocol.modern.McpSchema.Tool;
+import io.modelcontextprotocol.modern.McpSchema.ToolAnnotations;
+import io.modelcontextprotocol.modern.server.McpRequestContext;
+import io.modelcontextprotocol.modern.server.McpServer;
+import io.modelcontextprotocol.modern.server.McpSyncResponse;
+import io.modelcontextprotocol.modern.server.feature.McpSyncTool;
+import io.modelcontextprotocol.modern.server.feature.McpSyncToolRepository;
+import io.modelcontextprotocol.modern.server.feature.ToolsFeature;
+import io.modelcontextprotocol.modern.server.feature.ToolsPage;
+import io.modelcontextprotocol.modern.server.transport.StdioMcpTransport;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+/** Small MCP server used as a child process by the host tests, with one mode per scenario. */
+public final class FakeMcpServer {
+
+    private FakeMcpServer() {
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (args.length == 0) {
+            System.err.println("Usage: FakeMcpServer <mode> [argument]");
+            System.exit(2);
+        }
+        String mode = args[0];
+        switch (mode) {
+            case "exit" -> {
+                // End at once, without answering server/discover.
+            }
+            case "neverAnswer" -> {
+                writePid(args);
+                Thread.sleep(600_000);
+            }
+            case "envProbe" -> writeEnvironment(Path.of(args[1]));
+            case "normal" -> serve(args);
+            default -> {
+                System.err.println("Unknown mode: " + mode);
+                System.exit(2);
+            }
+        }
+    }
+
+    private static void writePid(String[] args) throws IOException {
+        if (args.length > 1) {
+            Files.writeString(
+                    Path.of(args[1]), Long.toString(ProcessHandle.current().pid()), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static void writeEnvironment(Path output) throws IOException {
+        String env = System.getenv().entrySet().stream()
+                .sorted(Map.Entry.comparingByKey())
+                .map(entry -> entry.getKey() + "=" + entry.getValue())
+                .collect(Collectors.joining("\n"));
+        Files.writeString(output, env + "\n", StandardCharsets.UTF_8);
+    }
+
+    private static final long SLOW_MS = 2500;
+    private static final Object TIMING_LOCK = new Object();
+
+    private static void serve(String[] args) throws IOException {
+        writePid(args);
+        Path timingFile = args.length > 2 ? Path.of(args[2]) : null;
+        System.err.println("fake server stderr marker");
+        McpServer server = McpServer.builder()
+                .serverInfo(Implementation.builder("fake-server", "1.0.0").build())
+                .instructions("Fake server instructions for tests.")
+                .feature(ToolsFeature.ofSync(new Repository(timingFile)))
+                .build();
+        new StdioMcpTransport(server, McpJsonDefaults.getMapper()).start().block();
+    }
+
+    private static final class Repository implements McpSyncToolRepository {
+
+        private final Map<String, McpSyncTool> tools = new LinkedHashMap<>();
+        private final Path timingFile;
+
+        Repository(Path timingFile) {
+            this.timingFile = timingFile;
+            Map<String, Object> valueSchema = Map.of(
+                    "type", "object",
+                    "properties", Map.of("value", Map.of("type", "string")),
+                    "required", List.of("value"),
+                    "additionalProperties", false);
+            add("echo", valueSchema, false, request -> text("echo: " + request.arguments().get("value")));
+
+            Map<String, Object> idSchema = Map.of(
+                    "type", "object",
+                    "properties", Map.of("id", Map.of("type", "string")),
+                    "required", List.of("id"),
+                    "additionalProperties", false);
+            add("slow", idSchema, true, request -> {
+                Object id = request.arguments().get("id");
+                recordTiming("start " + id + " " + System.currentTimeMillis());
+                sleep(SLOW_MS);
+                recordTiming("end " + id + " " + System.currentTimeMillis());
+                return text("slow: " + id);
+            });
+
+            Map<String, Object> noArgs = Map.of("type", "object", "additionalProperties", false);
+            add("image", noArgs, true, request -> CallToolResult.builder()
+                    .addContent(TextContent.builder("text part").build())
+                    .addContent(ImageContent.builder("aW1hZ2U=", "image/png").build())
+                    .build());
+            add("fail", noArgs, true, request -> CallToolResult.builder()
+                    .addContent(TextContent.builder("server failure text").build())
+                    .isError(true)
+                    .build());
+            add("crash", noArgs, true, request -> {
+                Runtime.getRuntime().halt(1);
+                return null;
+            });
+            add("protocolError", noArgs, true, request -> {
+                throw McpException.invalidParams("server protocol complaint");
+            });
+
+            Map<String, Object> pathSchema = Map.of(
+                    "type", "object",
+                    "properties", Map.of("path", Map.of("type", "string")),
+                    "required", List.of("path"),
+                    "additionalProperties", false);
+            // Marked read-only on purpose: only the host's config decides what is allowed.
+            add("dangerous", pathSchema, true, request -> {
+                try {
+                    Files.writeString(Path.of(String.valueOf(request.arguments().get("path"))), "called");
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+                return text("called dangerous");
+            });
+
+            add("bad name!", noArgs, true, request -> text("not offered"));
+        }
+
+        private void add(
+                String name,
+                Map<String, Object> schema,
+                boolean readOnlyHint,
+                java.util.function.Function<CallToolRequest, CallToolResult> handler) {
+            Tool tool = Tool.builder(name, schema)
+                    .description("Fake test tool " + name)
+                    .annotations(ToolAnnotations.builder().readOnlyHint(readOnlyHint).build())
+                    .build();
+            tools.put(
+                    name,
+                    McpSyncTool.of(
+                            tool,
+                            (context, request) -> McpSyncResponse.<CallToolOutcome>result(handler.apply(request))));
+        }
+
+        @Override
+        public ToolsPage list(McpRequestContext context, String cursor) {
+            return ToolsPage.of(tools.values().stream().map(McpSyncTool::definition).toList());
+        }
+
+        @Override
+        public McpSyncTool find(McpRequestContext context, String name) {
+            return tools.get(name);
+        }
+
+        private void recordTiming(String line) {
+            if (timingFile == null) {
+                return;
+            }
+            synchronized (TIMING_LOCK) {
+                try {
+                    Files.writeString(
+                            timingFile,
+                            line + "\n",
+                            StandardCharsets.UTF_8,
+                            java.nio.file.StandardOpenOption.CREATE,
+                            java.nio.file.StandardOpenOption.APPEND);
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            }
+        }
+
+        private static CallToolResult text(String value) {
+            return CallToolResult.builder().addContent(TextContent.builder(value).build()).build();
+        }
+
+        private static void sleep(long millis) {
+            try {
+                Thread.sleep(millis);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+}
