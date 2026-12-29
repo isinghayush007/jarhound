@@ -199,6 +199,11 @@ final class ServerCatalog {
                     tracked.stale = true;
                 }
             });
+            pendingReads.forEach((key, pending) -> {
+                if (key.server().equals(server)) {
+                    pending.stale = true;
+                }
+            });
         }
     }
 
@@ -302,24 +307,15 @@ final class ServerCatalog {
         return refreshed;
     }
 
+    private static final int RESOURCE_NOT_FOUND = -32002;
+
     private static boolean isNotFound(Throwable failure) {
         for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-            if (cause instanceof java.nio.file.NoSuchFileException) {
-                return true;
-            }
-            if (cause instanceof McpException mcp) {
-                if (mcp.error() != null
-                        && Integer.valueOf(-32602).equals(mcp.error().code())) {
+            if (cause instanceof McpException mcp && mcp.error() != null) {
+                Integer code = mcp.error().code();
+                if (code != null && (code == io.modelcontextprotocol.modern.McpSchema.ErrorCodes.INVALID_PARAMS
+                        || code == RESOURCE_NOT_FOUND)) {
                     return true;
-                }
-                String message = mcp.getMessage();
-                if (message != null) {
-                    String lower = message.toLowerCase(java.util.Locale.ROOT);
-                    if (lower.contains("not found") || lower.contains("no longer") || lower.contains("does not exist")
-                            || lower.contains("unknown resource") || lower.contains("unknown service")
-                            || lower.contains("not a readable file")) {
-                        return true;
-                    }
                 }
             }
         }

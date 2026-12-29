@@ -88,6 +88,7 @@ public final class ControlledNoticesServer {
     private final AtomicLong subscribeDelayMs = new AtomicLong();
     private final AtomicLong toolsListDelayMs = new AtomicLong();
     private final Map<String, Boolean> gone = new ConcurrentHashMap<>();
+    private final java.util.Set<String> legacyGone = ConcurrentHashMap.newKeySet();
     private final java.util.Set<String> readErrors = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean refuseNewStreams = new AtomicBoolean();
     private final AtomicBoolean extraTool = new AtomicBoolean();
@@ -286,6 +287,9 @@ public final class ControlledNoticesServer {
             String uri = request.uri();
             reads.computeIfAbsent(uri, ignored -> new AtomicInteger()).incrementAndGet();
             if (Boolean.TRUE.equals(gone.get(uri))) {
+                if (legacyGone.contains(uri)) {
+                    throw new McpException(-32002, "Resource not found");
+                }
                 throw McpException.invalidParams("Unknown resource URI: " + uri);
             }
             if (readErrors.contains(uri)) {
@@ -427,7 +431,16 @@ public final class ControlledNoticesServer {
         });
         control.createContext("/gone", exchange -> {
             Map<String, String> query = query(exchange.getRequestURI().getRawQuery());
-            gone.put(query.getOrDefault("uri", "res://a"), "on".equals(query.get("on")));
+            String uri = query.getOrDefault("uri", "res://a");
+            if ("on".equals(query.get("on"))) {
+                gone.put(uri, true);
+                if ("on".equals(query.get("legacy"))) {
+                    legacyGone.add(uri);
+                }
+            } else {
+                gone.remove(uri);
+                legacyGone.remove(uri);
+            }
             respond(exchange, 200, "ok");
         });
         control.createContext("/read-error", exchange -> {

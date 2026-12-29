@@ -631,6 +631,43 @@ class ServerStreamsTest {
         }
     }
 
+    @Test
+    void aToolChangeInTheSameQuestionMarksThePendingAttachmentStale() throws Exception {
+        try (ControlledServer server = ControlledServer.start(
+                workDir, true, false, List.of("ping"), List.of("mutate"))) {
+            ServerCatalog catalog = new ServerCatalog(server.connections);
+            catalog.beginQuestion();
+            DiagnosticContext diagnostics = new DiagnosticContext();
+            TypedLine.Question question = (TypedLine.Question) TypedLine.parse("Check @test:res://a");
+            List<LlmMessages.Attachment> first = catalog.questionAttachments(question, diagnostics);
+            assertThat(first).singleElement().satisfies(attachment ->
+                    assertThat(attachment.text()).isEqualTo("alpha one"));
+            server.connections.callTool("test", "mutate", Map.of("text", "mutated"), diagnostics);
+            catalog.commitQuestion();
+
+            assertThat(attach(catalog, "Again?"))
+                    .singleElement()
+                    .satisfies(attachment -> {
+                        assertThat(attachment.text()).isEqualTo("mutated");
+                        assertThat(attachment.replacesEarlier()).isTrue();
+                    });
+        }
+    }
+
+    @Test
+    void anOlderServerNotFoundCodeIsAlsoReportedOnceAndForgotten() throws Exception {
+        try (ControlledServer server = ControlledServer.start(workDir)) {
+            ServerCatalog catalog = new ServerCatalog(server.connections);
+            attach(catalog, "Check @test:res://b");
+            server.get("/gone?uri=res://b&on=on&legacy=on");
+            server.connections.resourceUpdated("test", "res://b");
+            assertThat(attach(catalog, "Again?"))
+                    .singleElement()
+                    .satisfies(attachment -> assertThat(attachment.text()).contains("no longer exists"));
+            assertThat(attach(catalog, "Again?")).isEmpty();
+        }
+    }
+
     private static java.util.List<LlmMessages.Attachment> attach(ServerCatalog catalog, String line) {
         catalog.beginQuestion();
         try {
