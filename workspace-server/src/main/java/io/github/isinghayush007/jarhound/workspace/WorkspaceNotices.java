@@ -5,6 +5,8 @@ import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticLogger;
 import io.github.isinghayush007.jarhound.workspace.WorkspaceScanner.ScanResult;
 import io.github.isinghayush007.jarhound.workspace.WorkspaceScanner.ServiceInfo;
 import io.modelcontextprotocol.modern.McpSchema.Resource;
+import io.modelcontextprotocol.modern.McpSchema.SubscriptionFilter;
+import io.modelcontextprotocol.modern.server.SubscriptionRestriction;
 import io.modelcontextprotocol.modern.server.feature.McpChangeFeed;
 import io.modelcontextprotocol.modern.server.feature.McpChangePublisher;
 import io.modelcontextprotocol.modern.server.feature.ServerChange;
@@ -32,6 +34,7 @@ import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 /**
  * Turns watcher batches into the four MCP notices of the workspace server: resource updates for poms,
@@ -72,6 +75,34 @@ final class WorkspaceNotices {
         if (watcher != null) {
             watcher.start();
         }
+    }
+
+    /** Keeps only the resource URIs this server accepts, so every acknowledged URI can get its notices. */
+    SubscriptionRestriction restriction() {
+        return (ctx, requested, honoured) -> {
+            List<String> allowed = allowedUris(honoured.resourceSubscriptionsOrEmpty());
+            SubscriptionFilter restricted = allowed.isEmpty()
+                    ? honoured.with(SubscriptionFilter.RESOURCE_SUBSCRIPTIONS, null)
+                    : honoured.with(SubscriptionFilter.RESOURCE_SUBSCRIPTIONS, allowed);
+            return Mono.just(restricted);
+        };
+    }
+
+    private List<String> allowedUris(List<String> requested) {
+        if (requested.isEmpty()) {
+            return List.of();
+        }
+        ScanResult scan;
+        try {
+            scan = scanner.scan();
+        } catch (IOException e) {
+            return List.of();
+        }
+        ScanResult current = scan;
+        return requested.stream()
+                .distinct()
+                .filter(uri -> WorkspaceResourceRepository.accepted(uri, current))
+                .toList();
     }
 
     McpChangePublisher publisher() {
@@ -135,18 +166,18 @@ final class WorkspaceNotices {
             }
         }
 
-        Map<String, Long> nameCounts = newScan.services().stream()
-                .collect(Collectors.groupingBy(ServiceInfo::name, Collectors.counting()));
         Set<String> updatedUris = new LinkedHashSet<>();
         if (servicesUpdated) {
             updatedUris.add(WorkspaceResourceRepository.SERVICES_URI);
         }
         for (ServiceInfo service : newScan.services()) {
+            WorkspaceResourceRepository.ServiceUris forms =
+                    WorkspaceResourceRepository.noticeUris(service, newScan);
             if (changedPomServices.contains(service.path())) {
-                addForms(updatedUris, service, nameCounts, true);
+                updatedUris.addAll(forms.pom());
             }
             if (changedDependencyServices.contains(service.path())) {
-                addForms(updatedUris, service, nameCounts, false);
+                updatedUris.addAll(forms.dependencies());
             }
         }
 
@@ -183,18 +214,6 @@ final class WorkspaceNotices {
         return paths.stream()
                 .filter(path -> !Objects.equals(before.get(path), after.get(path)))
                 .collect(Collectors.toSet());
-    }
-
-    // Adds the resource URI by path and by service name when the name is not shared by two services.
-    private static void addForms(Set<String> uris, ServiceInfo service, Map<String, Long> nameCounts, boolean pom) {
-        uris.add(form(service.path(), pom));
-        if (nameCounts.getOrDefault(service.name(), 0L) == 1) {
-            uris.add(form(service.name(), pom));
-        }
-    }
-
-    private static String form(String service, boolean pom) {
-        return pom ? WorkspaceResourceRepository.pomUri(service) : WorkspaceResourceRepository.dependenciesUri(service);
     }
 
     // Reads the current services, every pom's hash and build relationships, the prompts and the edits switch.

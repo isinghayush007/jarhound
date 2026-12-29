@@ -30,8 +30,10 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Serves the workspace resources: the service list, one service's pom.xml and one service's dependency list. */
 final class WorkspaceResourceRepository implements McpSyncResourceRepository {
@@ -282,6 +284,37 @@ final class WorkspaceResourceRepository implements McpSyncResourceRepository {
         return decoded;
     }
 
+    /** All URIs the server sends notices for for one service: pom and dependencies, by path and by unique name. */
+    static ServiceUris noticeUris(ServiceInfo service, ScanResult scan) {
+        Set<String> pom = new LinkedHashSet<>();
+        Set<String> dependencies = new LinkedHashSet<>();
+        List<String> names = new ArrayList<>();
+        names.add(service.path());
+        if (scan.services().stream().filter(other -> other.name().equals(service.name())).count() == 1) {
+            names.add(service.name());
+        }
+        for (String name : names) {
+            pom.add(pomUri(name));
+            dependencies.add(dependenciesUri(name));
+        }
+        return new ServiceUris(Set.copyOf(pom), Set.copyOf(dependencies));
+    }
+
+    /** Whether a subscription acknowledgement keeps this URI: one the server sends notices for, or services. */
+    static boolean accepted(String uri, ScanResult scan) {
+        if (SERVICES_URI.equals(uri)) {
+            return true;
+        }
+        try {
+            Parsed parsed = parse(uri);
+            ServiceInfo service = scan.resolve(parsed.service());
+            ServiceUris uris = noticeUris(service, scan);
+            return (parsed.kind() == Kind.POM ? uris.pom() : uris.dependencies()).contains(uri);
+        } catch (McpException | ScanResult.UnknownService e) {
+            return false;
+        }
+    }
+
     static String pomUri(String servicePath) {
         return PREFIX + encode(servicePath) + POM_SUFFIX;
     }
@@ -301,5 +334,8 @@ final class WorkspaceResourceRepository implements McpSyncResourceRepository {
     }
 
     private record Parsed(String service, Kind kind) {
+    }
+
+    record ServiceUris(Set<String> pom, Set<String> dependencies) {
     }
 }

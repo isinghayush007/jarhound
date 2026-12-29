@@ -556,29 +556,35 @@ class WorkspaceNoticesTest {
     }
 
     @Test
-    void aliasUriAndListedUriGetTheirOwnNotices() throws Exception {
+    void acknowledgementKeepsListedAndNameUrisAndDropsOtherSpellings() throws Exception {
         Path workspace = workspaceWith("team/orders-app", simplePom("orders-app", "1.0.0"));
+        writePom(workspace.resolve("plus+name"), simplePom("plus-name", "1.0.0"));
         String nameUri = "repo://orders-app/pom.xml";
         String listedUri = "repo://team%2Forders-app/pom.xml";
+        String lowercaseUri = "repo://team%2forders-app/pom.xml";
+        String unknownUri = "repo://no-such-service/pom.xml";
         try (var server = McpWorkspaceServer.start(workspace)) {
             McpSyncClient client = server.client();
             assertThat(client.resources().list().resources())
                     .extracting(Resource::uri)
-                    .contains(listedUri);
+                    .contains(listedUri, "repo://plus%2Bname/pom.xml");
             assertThat(readText(client, nameUri)).contains("orders-app");
+            assertThat(readText(client, lowercaseUri)).contains("orders-app");
+            assertThat(readText(client, "repo://plus+name/pom.xml")).contains("plus-name");
 
-            Listener byName = open(client, spec -> spec.resourceUpdates(nameUri));
-            Listener byPath = open(client, spec -> spec.resourceUpdates(listedUri));
-            awaitSubscribed(byName);
-            awaitSubscribed(byPath);
+            Listener listener = open(
+                    client, spec -> spec.resourceUpdates(nameUri, listedUri, lowercaseUri, unknownUri));
+            SubscriptionEvent.Subscribed subscribed = awaitSubscribed(listener);
+            assertThat(subscribed.honoured().resourceSubscriptionsOrEmpty())
+                    .containsExactlyInAnyOrder(nameUri, listedUri);
 
             Files.writeString(workspace.resolve("team/orders-app/pom.xml"), simplePom("orders-app", "1.0.1"));
-            await(byName, 1, () -> byName.updated(nameUri), "notice to name alias");
-            await(byPath, 1, () -> byPath.updated(listedUri), "notice to listed path");
-            assertThat(readText(client, nameUri)).contains("<version>1.0.1</version>");
+            await(listener, 1, () -> listener.updated(nameUri), "notice to name form");
+            await(listener, 1, () -> listener.updated(listedUri), "notice to listed form");
+            assertThat(listener.updated(lowercaseUri)).isZero();
+            assertThat(listener.updated(unknownUri)).isZero();
             assertThat(readText(client, listedUri)).contains("<version>1.0.1</version>");
-            assertThat(byName.received.stream().filter(SubscriptionEvent.ResourceUpdated.class::isInstance)).hasSize(1);
-            assertThat(byPath.received.stream().filter(SubscriptionEvent.ResourceUpdated.class::isInstance)).hasSize(1);
+            assertThat(readText(client, "repo://team%2forders-app/pom.xml")).contains("<version>1.0.1</version>");
         }
     }
 
