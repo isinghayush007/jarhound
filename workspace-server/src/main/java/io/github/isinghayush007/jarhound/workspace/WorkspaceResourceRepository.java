@@ -271,6 +271,14 @@ final class WorkspaceResourceRepository implements McpSyncResourceRepository {
         return decoded;
     }
 
+    static String pomUri(String servicePath) {
+        return PREFIX + encode(servicePath) + POM_SUFFIX;
+    }
+
+    static String dependenciesUri(String servicePath) {
+        return PREFIX + encode(servicePath) + DEPS_SUFFIX;
+    }
+
     private static String encode(String value) {
         return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
     }
