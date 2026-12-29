@@ -1,5 +1,6 @@
 package io.github.isinghayush007.jarhound.host;
 
+import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticContext;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -8,7 +9,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-/** Builds the OpenAI-format messages for one question, with attachments fenced by a per-question marker. */
+/** Prepares one typed question and builds the OpenAI-format messages, fencing attachments with a per-question marker. */
 final class LlmMessages {
 
     record Attachment(String server, String uri, String text) {
@@ -27,6 +28,41 @@ final class LlmMessages {
 
     LlmMessages(Supplier<String> markers) {
         this.markers = markers;
+    }
+
+    /**
+     * Resolves the prompt or @resources of a typed line, records the prompt and attachment counts in
+     * the diagnostics, and builds the LLM messages. Prompt argument values are added to the given list
+     * so the caller can keep them out of logs and errors.
+     */
+    List<JsonNode> prepare(
+            TypedLine.Input input,
+            ServerCatalog catalog,
+            DiagnosticContext diagnostics,
+            List<String> arguments) {
+        if (input instanceof TypedLine.Question question) {
+            List<Attachment> attachments = catalog.questionAttachments(question, diagnostics);
+            return messages(List.of(userTurn(question.text(), attachments)));
+        }
+        TypedLine.PromptCommand command = (TypedLine.PromptCommand) input;
+        ServerCatalog.PromptChoice resolved =
+                catalog.resolvePrompt(command.server(), command.name(), diagnostics);
+        diagnostics.add("prompt", resolved.server() + ":" + resolved.prompt().name());
+        TypedLine.ArgumentParse parsed =
+                TypedLine.parseArguments(command.argumentText(), resolved.prompt().arguments());
+        if (!parsed.ok()) {
+            String commandName = "/" + (command.server() == null ? "" : command.server() + ":")
+                    + resolved.prompt().name();
+            String usage = TypedLine.usage(resolved.prompt(), commandName);
+            throw new IllegalStateException(capitalize(parsed.error()) + ". Usage: " + usage);
+        }
+        arguments.addAll(parsed.values().values());
+        List<Turn> turns = catalog.promptTurns(resolved, parsed.values(), diagnostics);
+        if (turns.isEmpty()) {
+            throw new IllegalStateException(
+                    "Prompt \"" + resolved.prompt().name() + "\" returned no messages.");
+        }
+        return messages(turns);
     }
 
     Turn userTurn(String text, List<Attachment> attachments) {
@@ -69,5 +105,12 @@ final class LlmMessages {
 
     private static String quote(String value) {
         return JSON.writeValueAsString(value == null ? "" : value);
+    }
+
+    private static String capitalize(String text) {
+        if (text == null || text.isEmpty()) {
+            return text;
+        }
+        return Character.toUpperCase(text.charAt(0)) + text.substring(1);
     }
 }

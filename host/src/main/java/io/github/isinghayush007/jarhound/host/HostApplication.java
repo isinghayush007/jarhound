@@ -7,7 +7,6 @@ import io.modelcontextprotocol.modern.client.McpTimeoutException;
 import java.io.InputStream;
 import java.io.PrintStream;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -152,9 +151,6 @@ public class HostApplication {
         }
     }
 
-    private record Sensitive(String text, String replacement) {
-    }
-
     // One typed question gets one DiagnosticContext and one diagnostic line, whatever happens.
     private static boolean ask(
             TypedLine.Input input,
@@ -164,67 +160,42 @@ public class HostApplication {
             Terminal terminal,
             String apiKey) {
         DiagnosticContext diagnostics = new DiagnosticContext();
-        List<Sensitive> sensitive = new ArrayList<>();
+        String question = input instanceof TypedLine.Question typed ? typed.text() : null;
+        List<String> arguments = new ArrayList<>();
+        boolean hideProviderText = hidesProviderText(input);
         try {
             diagnostics.add("attachments", 0);
-            List<LlmMessages.Turn> turns = prepare(input, catalog, messages, diagnostics, sensitive);
-            String answer = conversation.ask(messages.messages(turns), diagnostics);
+            String answer =
+                    conversation.ask(messages.prepare(input, catalog, diagnostics, arguments), diagnostics);
             terminal.answer(answer);
             return true;
         } catch (RuntimeException e) {
             String raw = failureText(e);
-            String diagnosticSource = e instanceof LlmException llm ? llm.diagnosticMessage() : raw;
-            diagnostics.fail(new LlmException(LlmErrors.oneLine(redactAll(diagnosticSource, apiKey, sensitive))));
-            terminal.status(LlmErrors.oneLine(redactAll(raw, apiKey, sensitive)));
+            String diagnosticSource = e instanceof LlmException llm
+                    ? llm.diagnosticMessage()
+                    : (hideProviderText ? safeDiagnostic(e) : raw);
+            diagnostics.fail(new LlmException(
+                    LlmErrors.oneLine(redactTyped(diagnosticSource, apiKey, question, arguments))));
+            terminal.status(LlmErrors.oneLine(redactTyped(raw, apiKey, question, arguments)));
             return false;
         } finally {
             DIAGNOSTICS.log(diagnostics);
         }
     }
 
-    // Resolves a prompt or @resources and prepares the LLM turns, recording prompt and attachment counts.
-    private static List<LlmMessages.Turn> prepare(
-            TypedLine.Input input,
-            ServerCatalog catalog,
-            LlmMessages messages,
-            DiagnosticContext diagnostics,
-            List<Sensitive> sensitive) {
-        if (input instanceof TypedLine.Question question) {
-            addSensitive(sensitive, question.text(), "[question]");
-            List<LlmMessages.Attachment> attachments = catalog.questionAttachments(
-                    question,
-                    diagnostics,
-                    attachment -> addSensitive(sensitive, attachment.text(), "[content]"));
-            return List.of(messages.userTurn(question.text(), attachments));
+    private static boolean hidesProviderText(TypedLine.Input input) {
+        return input instanceof TypedLine.PromptCommand
+                || (input instanceof TypedLine.Question question && !question.resources().isEmpty());
+    }
+
+    private static String safeDiagnostic(RuntimeException e) {
+        if (e instanceof McpTimeoutException) {
+            return "Server timed out";
         }
-        TypedLine.PromptCommand command = (TypedLine.PromptCommand) input;
-        ServerCatalog.ResolvedPrompt resolved =
-                catalog.resolvePrompt(command.server(), command.name(), diagnostics);
-        diagnostics.add("prompt", resolved.server() + ":" + resolved.prompt().name());
-        TypedLine.ArgumentParse parsed =
-                TypedLine.parseArguments(command.argumentText(), resolved.prompt().arguments());
-        if (!parsed.ok()) {
-            String commandName = "/" + (command.server() == null ? "" : command.server() + ":")
-                    + resolved.prompt().name();
-            String usage = TypedLine.usage(resolved.prompt(), commandName);
-            throw new IllegalStateException(capitalize(parsed.error()) + ". Usage: " + usage);
+        if (e instanceof McpException) {
+            return "Server returned an error";
         }
-        for (String value : parsed.values().values()) {
-            addSensitive(sensitive, value, "[argument]");
-        }
-        List<LlmMessages.Turn> turns = catalog.promptTurns(
-                resolved,
-                parsed.values(),
-                diagnostics,
-                attachment -> addSensitive(sensitive, attachment.text(), "[content]"));
-        if (turns.isEmpty()) {
-            throw new IllegalStateException(
-                    "Prompt \"" + resolved.prompt().name() + "\" returned no messages.");
-        }
-        for (LlmMessages.Turn turn : turns) {
-            addSensitive(sensitive, turn.text(), "[content]");
-        }
-        return turns;
+        return "Request failed";
     }
 
     private static boolean printHelp(ServerCatalog catalog, Terminal terminal, String apiKey) {
@@ -232,7 +203,7 @@ public class HostApplication {
             terminal.answer(catalog.help(new DiagnosticContext()));
             return true;
         } catch (RuntimeException e) {
-            terminal.status(LlmErrors.oneLine(redactAll(failureText(e), apiKey, List.of())));
+            terminal.status(LlmErrors.oneLine(LlmErrors.redact(failureText(e), apiKey)));
             return false;
         }
     }
@@ -248,30 +219,19 @@ public class HostApplication {
         return e.getMessage() == null ? e.getClass().getName() : e.getMessage();
     }
 
-    // Provider error text can echo anything it received; never let it appear in output or logs.
+    // Provider error text can echo anything it received; replace what the user typed before output or logs.
     // Skip very short values because replacing them would mangle ordinary words in the message.
-    private static void addSensitive(List<Sensitive> sensitive, String text, String replacement) {
-        if (text != null && text.length() >= 4) {
-            sensitive.add(new Sensitive(text, replacement));
-        }
-    }
-
-    private static String redactAll(String message, String apiKey, List<Sensitive> sensitive) {
+    private static String redactTyped(String message, String apiKey, String question, List<String> arguments) {
         String redacted = LlmErrors.redact(message, apiKey);
-        List<Sensitive> longestFirst = sensitive.stream()
-                .sorted(Comparator.comparingInt((Sensitive item) -> item.text().length()).reversed())
-                .toList();
-        for (Sensitive item : longestFirst) {
-            redacted = redacted.replace(item.text(), item.replacement());
+        if (question != null && question.length() >= 4) {
+            redacted = redacted.replace(question, "[question]");
+        }
+        for (String argument : arguments) {
+            if (argument != null && argument.length() >= 4) {
+                redacted = redacted.replace(argument, "[argument]");
+            }
         }
         return redacted;
-    }
-
-    private static String capitalize(String text) {
-        if (text == null || text.isEmpty()) {
-            return text;
-        }
-        return Character.toUpperCase(text.charAt(0)) + text.substring(1);
     }
 
     private static HostConfig loadConfig() {

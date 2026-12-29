@@ -127,8 +127,8 @@ In a session you can run a prompt of a server, attach a resource to a question, 
 
 When two servers use the same prompt or resource name, give the server first, such as
 `/workspace:plan_upgrades orders-service` or `@workspace:repo://orders-service/pom.xml`. An argument with
-spaces goes in double quotes, and the last argument takes the rest of the line. `/exit` leaves the session
-like `exit`.
+spaces goes in double quotes, and the last argument takes the rest of the line. A question can attach at
+most 10 resources. `/exit` leaves the session like `exit`.
 
 ## Try it
 

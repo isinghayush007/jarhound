@@ -1,6 +1,7 @@
 package io.github.isinghayush007.jarhound.host;
 
 import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticContext;
+import io.modelcontextprotocol.modern.McpException;
 import io.modelcontextprotocol.modern.McpSchema.AudioContent;
 import io.modelcontextprotocol.modern.McpSchema.BlobResourceContents;
 import io.modelcontextprotocol.modern.McpSchema.Content;
@@ -20,7 +21,9 @@ import io.modelcontextprotocol.modern.McpSchema.ResourceTemplate;
 import io.modelcontextprotocol.modern.McpSchema.Role;
 import io.modelcontextprotocol.modern.McpSchema.TextContent;
 import io.modelcontextprotocol.modern.McpSchema.TextResourceContents;
+import io.modelcontextprotocol.modern.client.McpTimeoutException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -28,12 +31,14 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /** Reads prompts, resources and templates from the connected servers, lazily and page by page. */
 final class ServerCatalog {
+
+    static final int MAX_ATTACHMENTS = 10;
 
     record PromptChoice(String server, Prompt prompt) {
     }
@@ -44,10 +49,10 @@ final class ServerCatalog {
     record TemplateChoice(String server, ResourceTemplate template) {
     }
 
-    record ResolvedPrompt(String server, Prompt prompt) {
+    record ResolvedResource(String server, String uri) {
     }
 
-    record ResolvedResource(String server, String uri) {
+    private record CursorPage<T>(List<T> items, String nextCursor) {
     }
 
     private static final int HELP_DESCRIPTION_LIMIT = 100;
@@ -65,18 +70,15 @@ final class ServerCatalog {
         if (prompts == null) {
             List<PromptChoice> loaded = new ArrayList<>();
             for (ServerConnections.ServerInfo server : connections.servers()) {
-                if (!server.prompts()) {
-                    continue;
+                if (server.prompts()) {
+                    loaded.addAll(listAll(server, cursor -> {
+                                ListPromptsResult page = connections.listPrompts(server.name(), cursor, diagnostics);
+                                return new CursorPage<>(
+                                        page.prompts() == null ? List.of() : page.prompts(), page.nextCursor());
+                            }).stream()
+                            .map(prompt -> new PromptChoice(server.name(), prompt))
+                            .toList());
                 }
-                String cursor = null;
-                Set<String> seenCursors = new HashSet<>();
-                do {
-                    ListPromptsResult page = connections.listPrompts(server.name(), cursor, diagnostics);
-                    if (page.prompts() != null) {
-                        page.prompts().forEach(prompt -> loaded.add(new PromptChoice(server.name(), prompt)));
-                    }
-                    cursor = nextCursor(cursor, page.nextCursor(), seenCursors, server.name());
-                } while (cursor != null);
             }
             prompts = List.copyOf(loaded);
         }
@@ -87,18 +89,15 @@ final class ServerCatalog {
         if (resources == null) {
             List<ResourceChoice> loaded = new ArrayList<>();
             for (ServerConnections.ServerInfo server : connections.servers()) {
-                if (!server.resources()) {
-                    continue;
+                if (server.resources()) {
+                    loaded.addAll(listAll(server, cursor -> {
+                                ListResourcesResult page = connections.listResources(server.name(), cursor, diagnostics);
+                                return new CursorPage<>(
+                                        page.resources() == null ? List.of() : page.resources(), page.nextCursor());
+                            }).stream()
+                            .map(resource -> new ResourceChoice(server.name(), resource))
+                            .toList());
                 }
-                String cursor = null;
-                Set<String> seenCursors = new HashSet<>();
-                do {
-                    ListResourcesResult page = connections.listResources(server.name(), cursor, diagnostics);
-                    if (page.resources() != null) {
-                        page.resources().forEach(resource -> loaded.add(new ResourceChoice(server.name(), resource)));
-                    }
-                    cursor = nextCursor(cursor, page.nextCursor(), seenCursors, server.name());
-                } while (cursor != null);
             }
             resources = List.copyOf(loaded);
         }
@@ -109,24 +108,36 @@ final class ServerCatalog {
         if (templates == null) {
             List<TemplateChoice> loaded = new ArrayList<>();
             for (ServerConnections.ServerInfo server : connections.servers()) {
-                if (!server.resources()) {
-                    continue;
+                if (server.resources()) {
+                    loaded.addAll(listAll(server, cursor -> {
+                                ListResourceTemplatesResult page =
+                                        connections.listResourceTemplates(server.name(), cursor, diagnostics);
+                                return new CursorPage<>(
+                                        page.resourceTemplates() == null ? List.of() : page.resourceTemplates(),
+                                        page.nextCursor());
+                            }).stream()
+                            .map(template -> new TemplateChoice(server.name(), template))
+                            .toList());
                 }
-                String cursor = null;
-                Set<String> seenCursors = new HashSet<>();
-                do {
-                    ListResourceTemplatesResult page =
-                            connections.listResourceTemplates(server.name(), cursor, diagnostics);
-                    if (page.resourceTemplates() != null) {
-                        page.resourceTemplates()
-                                .forEach(template -> loaded.add(new TemplateChoice(server.name(), template)));
-                    }
-                    cursor = nextCursor(cursor, page.nextCursor(), seenCursors, server.name());
-                } while (cursor != null);
             }
             templates = List.copyOf(loaded);
         }
         return templates;
+    }
+
+    private <T> List<T> listAll(
+            ServerConnections.ServerInfo server, Function<String, CursorPage<T>> fetch) {
+        List<T> loaded = new ArrayList<>();
+        String cursor = null;
+        Set<String> seenCursors = new HashSet<>();
+        do {
+            CursorPage<T> page = fetch.apply(cursor);
+            if (page.items() != null) {
+                loaded.addAll(page.items());
+            }
+            cursor = nextCursor(cursor, page.nextCursor(), seenCursors, server.name());
+        } while (cursor != null);
+        return loaded;
     }
 
     private static String nextCursor(String current, String next, Set<String> seen, String server) {
@@ -140,7 +151,7 @@ final class ServerCatalog {
     }
 
     /** Finds the prompt a /name or /server:name command names, or explains the choices. */
-    ResolvedPrompt resolvePrompt(String serverHint, String name, DiagnosticContext diagnostics) {
+    PromptChoice resolvePrompt(String serverHint, String name, DiagnosticContext diagnostics) {
         List<PromptChoice> all = prompts(diagnostics);
         if (serverHint != null) {
             ServerConnections.ServerInfo info = connections.servers().stream()
@@ -157,7 +168,6 @@ final class ServerCatalog {
             return all.stream()
                     .filter(choice -> choice.server().equals(serverHint) && choice.prompt().name().equals(name))
                     .findFirst()
-                    .map(choice -> new ResolvedPrompt(choice.server(), choice.prompt()))
                     .orElseThrow(() -> new IllegalStateException(
                             "Unknown prompt \"" + name + "\" on server \"" + serverHint + "\". "
                                     + availablePrompts(all)));
@@ -176,8 +186,7 @@ final class ServerCatalog {
             throw new IllegalStateException("Prompt \"" + name + "\" exists on more than one server: " + choices
                     + ". Use /server:" + name + ".");
         }
-        PromptChoice only = matches.get(0);
-        return new ResolvedPrompt(only.server(), only.prompt());
+        return matches.get(0);
     }
 
     private static String availablePrompts(List<PromptChoice> choices) {
@@ -202,13 +211,18 @@ final class ServerCatalog {
      * from the same server and embedded resources are used as they are; both count as attachments.
      */
     List<LlmMessages.Turn> promptTurns(
-            ResolvedPrompt resolved,
-            Map<String, String> arguments,
-            DiagnosticContext diagnostics,
-            Consumer<LlmMessages.Attachment> onAttachment) {
+            PromptChoice resolved, Map<String, String> arguments, DiagnosticContext diagnostics) {
         GetPromptResult result =
                 connections.getPrompt(resolved.server(), resolved.prompt().name(), arguments, diagnostics);
         List<PromptMessage> messages = result.messages() == null ? List.of() : result.messages();
+        long attachmentMessages = messages.stream()
+                .filter(message -> message.content() instanceof ResourceLink
+                        || message.content() instanceof EmbeddedResource)
+                .count();
+        if (attachmentMessages > MAX_ATTACHMENTS) {
+            throw new IllegalStateException("Too many attachments: a prompt can bring at most "
+                    + MAX_ATTACHMENTS + ", but this one has " + attachmentMessages + ".");
+        }
         List<LlmMessages.Turn> turns = new ArrayList<>();
         int attachments = 0;
         for (PromptMessage message : messages) {
@@ -222,15 +236,13 @@ final class ServerCatalog {
                 turns.add(new LlmMessages.Turn(role, "[audio left out]", List.of()));
             } else if (content instanceof EmbeddedResource embedded) {
                 List<LlmMessages.Attachment> links = attachmentsFrom(resolved.server(), embedded.resource());
-                links.forEach(onAttachment);
                 attachments += links.size();
                 diagnostics.add("attachments", attachments);
                 turns.add(new LlmMessages.Turn(role, null, links));
             } else if (content instanceof ResourceLink link) {
-                ReadResourceResult read = connections.readResource(resolved.server(), link.uri(), diagnostics);
+                ReadResourceResult read = readResource(resolved.server(), link.uri(), diagnostics);
                 List<LlmMessages.Attachment> links =
                         attachmentsFrom(resolved.server(), read.contents(), link.uri());
-                links.forEach(onAttachment);
                 attachments += links.size();
                 diagnostics.add("attachments", attachments);
                 turns.add(new LlmMessages.Turn(role, null, links));
@@ -243,24 +255,43 @@ final class ServerCatalog {
 
     /** Resolves the @resource references of a question and reads each unique resource once. */
     List<LlmMessages.Attachment> questionAttachments(
-            TypedLine.Question question,
-            DiagnosticContext diagnostics,
-            Consumer<LlmMessages.Attachment> onAttachment) {
+            TypedLine.Question question, DiagnosticContext diagnostics) {
         Map<String, ResolvedResource> unique = new LinkedHashMap<>();
         for (TypedLine.ResourceRef reference : question.resources()) {
             ResolvedResource resolved = resolveResource(reference, diagnostics);
             unique.putIfAbsent(resolved.server() + "\u0000" + resolved.uri(), resolved);
         }
+        if (unique.size() > MAX_ATTACHMENTS) {
+            throw new IllegalStateException("Too many attachments: a question can have at most "
+                    + MAX_ATTACHMENTS + ", but this one has " + unique.size() + ".");
+        }
         List<LlmMessages.Attachment> attachments = new ArrayList<>();
         for (ResolvedResource resolved : unique.values()) {
-            ReadResourceResult read = connections.readResource(resolved.server(), resolved.uri(), diagnostics);
-            List<LlmMessages.Attachment> readAttachments =
-                    attachmentsFrom(resolved.server(), read.contents(), resolved.uri());
-            readAttachments.forEach(onAttachment);
-            attachments.addAll(readAttachments);
+            ReadResourceResult read = readResource(resolved.server(), resolved.uri(), diagnostics);
+            attachments.addAll(attachmentsFrom(resolved.server(), read.contents(), resolved.uri()));
             diagnostics.add("attachments", attachments.size());
         }
         return attachments;
+    }
+
+    // Names the resource and server when a read fails so one line says which attachment went wrong.
+    private ReadResourceResult readResource(String server, String uri, DiagnosticContext diagnostics) {
+        try {
+            return connections.readResource(server, uri, diagnostics);
+        } catch (RuntimeException e) {
+            throw new IllegalStateException(
+                    "Could not read " + uri + " from server " + server + ": " + readFailureReason(e), e);
+        }
+    }
+
+    private static String readFailureReason(RuntimeException e) {
+        if (e instanceof McpTimeoutException timeout) {
+            return "timed out after " + RetryWait.formatWait(timeout.timeout().toMillis());
+        }
+        if (e instanceof McpException mcp && mcp.getMessage() != null && !mcp.getMessage().isBlank()) {
+            return LlmErrors.oneLine(mcp.getMessage());
+        }
+        return LlmErrors.oneLine(LlmErrors.redactedRootCause(e, null));
     }
 
     // Finds the server through its listed resources and templates unless the @server:uri form gives it.
@@ -306,30 +337,10 @@ final class ServerCatalog {
 
     // Matches an RFC 6570 template in its simple {name} form, with each variable covering one path segment.
     static boolean matchesTemplate(String template, String uri) {
-        StringBuilder regex = new StringBuilder("^");
-        int index = 0;
-        while (index < template.length()) {
-            int open = template.indexOf('{', index);
-            if (open < 0) {
-                regex.append(Pattern.quote(template.substring(index)));
-                break;
-            }
-            regex.append(Pattern.quote(template.substring(index, open)));
-            int close = template.indexOf('}', open + 1);
-            if (close < 0) {
-                regex.append(Pattern.quote(template.substring(open)));
-                break;
-            }
-            String name = template.substring(open + 1, close);
-            if (name.matches("[A-Za-z0-9_]+")) {
-                regex.append("[^/?#]+");
-            } else {
-                regex.append(Pattern.quote(template.substring(open, close + 1)));
-            }
-            index = close + 1;
-        }
-        regex.append("$");
-        return Pattern.compile(regex.toString()).matcher(uri).matches();
+        String regex = Arrays.stream(template.split("\\{\\w+}", -1))
+                .map(Pattern::quote)
+                .collect(Collectors.joining("[^/?#]+"));
+        return Pattern.compile("^" + regex + "$").matcher(uri).matches();
     }
 
     private static List<LlmMessages.Attachment> attachmentsFrom(String server, ResourceContents contents) {
