@@ -2,7 +2,7 @@
 
 JarHound is a Java agent that finds and fixes vulnerable Maven dependencies. It is built on MCP.
 
-Status: the workspace server, the advisory server, the raw client and the host work today. The host calls the read-only tools of the workspace server over stdio and of the advisory server over HTTP.
+Status: the workspace server, the advisory server, the raw client and the host work today. The host calls the read-only tools of the workspace server over stdio and of the advisory server over HTTP, and can run Python programs that call those tools inside the sandbox when Docker is available.
 
 ## Modules
 
@@ -93,6 +93,26 @@ sandbox/run.sh < run-line.json
 
 The host will use the same Docker options, which are written down and explained in `sandbox/run.sh`.
 
+## Run code
+
+When Docker and the `jarhound-sandbox` image are available, the host also offers the LLM a `run_code` tool. The LLM writes a short Python program that calls the MCP tools as Python functions, and the host runs it in the sandbox. This is useful when a question needs many similar calls, filtering or counting, because only what the program prints goes back to the LLM. The direct tool calls stay available next to it.
+
+Switch it with `jarhound.run-code`:
+
+- `auto` (the default): offered when Docker answers and the `jarhound-sandbox` image exists. The host checks this once at the start, at the same time as it connects to the MCP servers, and waits at most 2 seconds.
+- `on`: always offered; if Docker is missing when the program runs, the LLM gets a clear error.
+- `off`: never offered.
+
+`./jarhound --code` builds the `jarhound-sandbox` image when it is missing, then runs the host with the remaining arguments.
+
+What protects the user:
+
+- The program runs in the container described under [Sandbox](#sandbox): no network, no host files, 256 MB of memory, one CPU, a 60 s program limit, 180 s in total and at most 300 tool calls. The host stops the container when a limit is reached.
+- The program sees only the read-only tools configured for each server. The host checks every call again: the tool is known, allowed by `read-only-tools`, and the arguments match its schema, then it goes through the same `tools/call` path and diagnostics as a direct call. A refused or failed call raises `ToolError` in Python.
+- The program is shown on stderr before it runs, because it is code that runs with the user's data. The calls inside are not printed one by one. After the program ends, one line says how many calls it made and how long it took.
+- The LLM sees what the program printed, and for a failure the reason with the line number. After three failed programs in one question, `run_code` tells the LLM to use direct calls.
+- Diagnostics record `code-runs`, `code-errors` and `code-calls`, never the program or its output. Calls inside the program count as downstream calls of their server.
+
 ## Build
 
 ```sh
@@ -129,7 +149,7 @@ JARHOUND_LLM_MODEL=llama3.2 \
 java -jar host/target/host.jar
 ```
 
-The configuration lives in `host/src/main/resources/application.yaml` under `jarhound.llm` (`base-url`, `api-key`, `model`, `timeout` in milliseconds). Environment variables such as `JARHOUND_LLM_BASE_URL` or system properties override it. The rest of the configuration is under `jarhound`: `servers` (each with either `command` or `url`, and `read-only-tools`), `tool-timeout`, `max-rounds` (20 by default, enough to check about ten packages one by one) and `max-tokens-per-question`. Server names must match `[a-z0-9-]{1,20}`. If the default model is overloaded, pick another one, for example:
+The configuration lives in `host/src/main/resources/application.yaml` under `jarhound.llm` (`base-url`, `api-key`, `model`, `timeout` in milliseconds). Environment variables such as `JARHOUND_LLM_BASE_URL` or system properties override it. The rest of the configuration is under `jarhound`: `servers` (each with either `command` or `url`, and `read-only-tools`), `tool-timeout`, `max-rounds` (20 by default, enough to check about ten packages one by one), `max-tokens-per-question` and `run-code` (`auto`, `on` or `off`). Server names must match `[a-z0-9-]{1,20}`. If the default model is overloaded, pick another one, for example:
 
 ```sh
 JARHOUND_LLM_MODEL=gemini-3.5-flash-lite java -jar host/target/host.jar "What does orders-service depend on?"
