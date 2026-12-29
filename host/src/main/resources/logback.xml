@@ -1,0 +1,12 @@
+<configuration>
+  <appender name="FILE" class="ch.qos.logback.core.FileAppender">
+    <file>jarhound.log</file>
+    <append>true</append>
+    <encoder>
+      <pattern>%d{ISO8601} %-5level %logger{36} - %msg %kvp%n</pattern>
+    </encoder>
+  </appender>
+  <root level="INFO">
+    <appender-ref ref="FILE"/>
+  </root>
+</configuration>

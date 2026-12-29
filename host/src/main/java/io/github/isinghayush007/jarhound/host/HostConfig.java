@@ -1,0 +1,33 @@
+package io.github.isinghayush007.jarhound.host;
+
+import java.net.URI;
+import java.util.Locale;
+import java.util.Set;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+/** The host configuration from application.yaml, environment variables and system properties. */
+@ConfigurationProperties(prefix = "jarhound")
+public record HostConfig(Llm llm, int maxTokensPerQuestion) {
+
+    public record Llm(String baseUrl, String apiKey, String model, long timeout) {
+
+        private static final Set<String> LOCAL_HOSTS = Set.of("localhost", "127.0.0.1", "::1", "[::1]");
+
+        public boolean hasApiKey() {
+            return apiKey != null && !apiKey.isBlank();
+        }
+
+        // A local Ollama server needs no key; any other address does.
+        public boolean isLocalhost() {
+            if (baseUrl == null) {
+                return false;
+            }
+            try {
+                String host = URI.create(baseUrl).getHost();
+                return host != null && LOCAL_HOSTS.contains(host.toLowerCase(Locale.ROOT));
+            } catch (IllegalArgumentException e) {
+                return false;
+            }
+        }
+    }
+}

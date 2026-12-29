@@ -16,6 +16,7 @@
     <module>common</module>
     <module>workspace-server</module>
     <module>raw-client</module>
+    <module>host</module>
   </modules>
 
   <properties>
