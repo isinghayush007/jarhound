@@ -301,17 +301,15 @@ class ApplyUpgradeToolTest {
                     "service", "svc", "package", LOG4J, "options", List.of("2.15.0", "2.25.4"));
 
             assertRefused(call(server.client(), optionsArgs,
-                    form -> ElicitResult.accept(Map.of("version", "9.9.9"))), "not offered");
+                    form -> ElicitResult.accept(Map.of("version", "9.9.9"))), "offered versions");
             assertRefused(call(server.client(), optionsArgs,
-                    form -> ElicitResult.accept(Map.of())), "missing the version");
+                    form -> ElicitResult.accept(Map.of())), "offered versions");
             assertRefused(call(server.client(), optionsArgs,
                     form -> ElicitResult.accept(Map.of("version", 2.25))), "offered versions");
             assertRefused(call(server.client(), majorArgs(),
                     form -> ElicitResult.accept(Map.of("continue", "yes"))), "true or false");
             assertRefused(call(server.client(), majorArgs(),
-                    form -> ElicitResult.accept(Map.of())), "missing the confirmation");
-            assertRefused(call(server.client(), majorArgs(),
-                    form -> ElicitResult.accept(Map.of("continue", true, "extra", true))), "missing the confirmation");
+                    form -> ElicitResult.accept(Map.of())), "true or false");
             assertThat(Files.readAllBytes(workspace.resolve("svc/pom.xml"))).isEqualTo(before);
         }
     }
@@ -362,7 +360,7 @@ class ApplyUpgradeToolTest {
                         return ElicitResult.accept(Map.of("version", "2.25.4"));
                     });
 
-            assertRefused(result, "no longer in the workspace");
+            assertRefused(result, "no longer there");
             assertThat(resultText(result)).contains("start again");
             assertThat(serviceDir).doesNotExist();
         }

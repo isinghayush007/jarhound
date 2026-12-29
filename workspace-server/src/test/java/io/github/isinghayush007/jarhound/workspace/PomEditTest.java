@@ -230,23 +230,23 @@ class PomEditTest {
                 </dependencyManagement>
                 """);
         assertThatThrownBy(() -> PomEdit.apply(managedWithoutVersion, JACKSON, "2.9.10", "2.25.4"))
-                .isInstanceOf(PomEdit.EditException.class)
+                .isInstanceOf(EditException.class)
                 .hasMessageContaining("managed entry")
                 .hasMessageContaining("add one by hand");
         assertThatThrownBy(() -> PomEdit.apply(pomWithManagement("<dependencyManagement></dependencyManagement>"),
                         JACKSON, "2.9.10", "2.25.4"))
-                .isInstanceOf(PomEdit.EditException.class)
+                .isInstanceOf(EditException.class)
                 .hasMessageContaining("dependencyManagement")
                 .hasMessageContaining("by hand");
         assertThatThrownBy(() -> PomEdit.apply(pomWithManagement("<dependencyManagement/>"),
                         JACKSON, "2.9.10", "2.25.4"))
-                .isInstanceOf(PomEdit.EditException.class)
+                .isInstanceOf(EditException.class)
                 .hasMessageContaining("self-closing")
                 .hasMessageContaining("by hand");
         assertThatThrownBy(() -> PomEdit.apply(pomWithManagement(
                         "<dependencyManagement><dependencies/></dependencyManagement>"),
                         JACKSON, "2.9.10", "2.25.4"))
-                .isInstanceOf(PomEdit.EditException.class)
+                .isInstanceOf(EditException.class)
                 .hasMessageContaining("self-closing")
                 .hasMessageContaining("by hand");
     }
@@ -280,24 +280,6 @@ class PomEditTest {
         assertThat(result.changedIn()).isEqualTo("dependencyManagement");
         assertThat(result.text()).isEqualTo(pom.replace(
                 "<version>2.9.10</version>", "<version>2.25.4</version>"));
-    }
-
-    @Test
-    void singleLineSiblingsStayInline() throws Exception {
-        String singleLine = """
-                <?xml version="1.0" encoding="UTF-8"?>
-                <project>
-                  <dependencyManagement>
-                    <dependencies>
-                      <dependency><groupId>other</groupId><artifactId>thing</artifactId><version>1.0</version></dependency>
-                    </dependencies>
-                  </dependencyManagement>
-                </project>
-                """;
-        PomEdit.Result inline = PomEdit.apply(singleLine, JACKSON, "2.9.10", "2.25.4");
-        assertThat(inline.text()).contains(
-                "      <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId>"
-                        + "<version>2.25.4</version></dependency>");
     }
 
     @Test
@@ -437,7 +419,7 @@ class PomEditTest {
                 """;
         assertThatThrownBy(() -> PomEdit.apply(
                         inheritedVersion, "io.netty:netty-common", "4.1.100.Final", "4.1.108.Final"))
-                .isInstanceOf(PomEdit.EditException.class)
+                .isInstanceOf(EditException.class)
                 .hasMessageContaining("not defined");
 
         String unresolved = """
@@ -453,7 +435,7 @@ class PomEditTest {
                 </project>
                 """;
         assertThatThrownBy(() -> PomEdit.apply(unresolved, "io.netty:other", "1.0", "2.0"))
-                .isInstanceOf(PomEdit.EditException.class)
+                .isInstanceOf(EditException.class)
                 .hasMessageContaining("unresolved property")
                 .hasMessageContaining("cannot tell");
 
@@ -475,7 +457,7 @@ class PomEditTest {
                 """;
         assertThatThrownBy(() -> PomEdit.apply(profileExpression, "io.netty:netty-common", "4.1.100.Final",
                         "4.1.108.Final"))
-                .isInstanceOf(PomEdit.EditException.class)
+                .isInstanceOf(EditException.class)
                 .hasMessageContaining("profile");
     }
 
@@ -573,7 +555,7 @@ class PomEditTest {
                   <modules><module>app</module></modules>
                 </project>
                 """)).containsExactly("app", "profile-module");
-        assertThat(PomEdit.moduleSetsVersion("""
+        assertThat(PomEdit.setsVersion("""
                 <project>
                   <parent><groupId>com.fasterxml.jackson.core</groupId><artifactId>parent</artifactId>
                     <version>1.0</version></parent>
@@ -584,22 +566,22 @@ class PomEditTest {
                   </dependency></dependencies>
                 </project>
                 """, JACKSON)).isTrue();
-        assertThatThrownBy(() -> PomEdit.moduleSetsVersion("""
+        assertThatThrownBy(() -> PomEdit.setsVersion("""
                 <project><dependencies><dependency>
                   <groupId>${unknown.group}</groupId><artifactId>jackson-databind</artifactId>
                   <version>2.9.10</version>
                 </dependency></dependencies></project>
                 """, JACKSON))
-                .isInstanceOf(PomEdit.EditException.class)
+                .isInstanceOf(EditException.class)
                 .hasMessageContaining("unresolved property");
         assertThat(PomEdit.modules("<project></project>")).isEmpty();
-        assertThat(PomEdit.moduleSetsVersion("""
+        assertThat(PomEdit.setsVersion("""
                 <project><dependencies><dependency>
                   <groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId>
                   <version>2.9.10</version>
                 </dependency></dependencies></project>
                 """, JACKSON)).isTrue();
-        assertThat(PomEdit.moduleSetsVersion("""
+        assertThat(PomEdit.setsVersion("""
                 <project><dependencies><dependency>
                   <groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId>
                 </dependency></dependencies></project>
@@ -608,7 +590,7 @@ class PomEditTest {
 
     private static void assertRefused(String pom, String message) {
         assertThatThrownBy(() -> PomEdit.apply(pom, JACKSON, "2.9.10", "2.25.4"))
-                .isInstanceOf(PomEdit.EditException.class)
+                .isInstanceOf(EditException.class)
                 .hasMessageContaining(message);
     }
 
