@@ -54,21 +54,19 @@ final class RunCode {
         return Tool.builder(NAME, schema).description(description).build();
     }
 
-    // Runs one program, counting failed programs once per question and stopping after three.
-    private HostTool.Result call(Map<String, Object> arguments, DiagnosticContext diagnostics) {
+    // Runs one program at a time, counting failed programs once per question and stopping after three.
+    private synchronized HostTool.Result call(Map<String, Object> arguments, DiagnosticContext diagnostics) {
         String code = String.valueOf(arguments.get("code"));
-        synchronized (this) {
-            if (diagnostics != current) {
-                current = diagnostics;
-                runs = 0;
-                errors = 0;
-                calls = 0;
-                publish(diagnostics);
-            }
-            if (errors >= MAX_FAILED_PROGRAMS) {
-                return HostTool.Result.error("Error: run_code failed " + MAX_FAILED_PROGRAMS
-                        + " times in this question. Use the direct tool calls instead.");
-            }
+        if (diagnostics != current) {
+            current = diagnostics;
+            runs = 0;
+            errors = 0;
+            calls = 0;
+            publish(diagnostics);
+        }
+        if (errors >= MAX_FAILED_PROGRAMS) {
+            return HostTool.Result.error("Error: run_code failed " + MAX_FAILED_PROGRAMS
+                    + " times in this question. Use the direct tool calls instead.");
         }
         showProgram(code);
         long started = System.nanoTime();
@@ -83,22 +81,18 @@ final class RunCode {
             });
         } catch (RuntimeException e) {
             terminal.status(summary(0, (System.nanoTime() - started) / 1_000_000L));
-            synchronized (this) {
-                runs++;
-                errors++;
-                publish(diagnostics);
-            }
+            runs++;
+            errors++;
+            publish(diagnostics);
             return HostTool.Result.error("Error: " + message(e));
         }
         boolean failed = result.status() != SandboxSession.Status.FINISHED;
-        synchronized (this) {
-            runs++;
-            if (failed) {
-                errors++;
-            }
-            calls += result.calls();
-            publish(diagnostics);
+        runs++;
+        if (failed) {
+            errors++;
         }
+        calls += result.calls();
+        publish(diagnostics);
         terminal.status(summary(result.calls(), result.elapsedMs()));
         String content = resultText(result);
         return failed ? HostTool.Result.error(content) : HostTool.Result.ok(content);

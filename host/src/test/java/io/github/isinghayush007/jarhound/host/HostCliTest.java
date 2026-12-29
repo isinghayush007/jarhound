@@ -2809,6 +2809,7 @@ class HostCliTest {
 
     @Test
     void runCodeOffersSignaturesAndCallsTheServerTool() throws Exception {
+        requireDocker();
         String program = "print(workspace.echo(value=\"hi\"))";
         String callsAnswer = toolCallsAnswer("[" + runCodeCall("call_code", program) + "]", 10, 2);
         List<Seen> seen = replyWith(n -> jsonResponse(200, n == 0 ? callsAnswer : chatAnswer("Done.", 20, 4, null)));
@@ -3117,6 +3118,54 @@ class HostCliTest {
                 .contains("(line 3)");
         assertThat(finalMessages.get(9).path("content").stringValue())
                 .contains("direct tool calls");
+        long summaries = result.stderr()
+                .lines()
+                .filter(line -> line.startsWith("run_code: ") && line.contains(" in "))
+                .count();
+        assertThat(summaries).isEqualTo(3);
+        List<String> lines = questionDiagnosticLines(result.log());
+        assertThat(lines).hasSize(1);
+        assertThat(lines.get(0))
+                .contains("code-runs=\"3\"")
+                .contains("code-errors=\"3\"")
+                .contains("code-calls=\"0\"")
+                .contains("tool-calls=\"4\"");
+    }
+
+    @Test
+    void parallelRunCodeCallsInOneMessageRespectTheThreeFailureLimit() throws Exception {
+        requireDocker();
+        String failing = "x = 1\nraise ValueError(\"boom\")";
+        String toolCalls = "[" + String.join(",",
+                runCodeCall("call_0", failing),
+                runCodeCall("call_1", failing),
+                runCodeCall("call_2", failing),
+                runCodeCall("call_3", failing)) + "]";
+        String callsAnswer = toolCallsAnswer(toolCalls, 10, 2);
+        List<Seen> seen = replyWith(n -> jsonResponse(
+                200, n == 0 ? callsAnswer : chatAnswer("Direct calls now.", 20, 4, null)));
+        Map<String, String> props = withRunCode(mockProps(), "on");
+
+        Result result = run(List.of("Fail in one message"), "", props, Map.of());
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.stdout()).isEqualTo("Direct calls now.\n");
+        assertThat(seen).hasSize(2);
+        JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
+        assertThat(messages).hasSize(7);
+        int failed = 0;
+        int refused = 0;
+        for (int i = 3; i < messages.size(); i++) {
+            String content = messages.get(i).path("content").stringValue();
+            if (content.contains("ValueError: boom")) {
+                failed++;
+            }
+            if (content.contains("direct tool calls")) {
+                refused++;
+            }
+        }
+        assertThat(failed).isEqualTo(3);
+        assertThat(refused).isEqualTo(1);
         long summaries = result.stderr()
                 .lines()
                 .filter(line -> line.startsWith("run_code: ") && line.contains(" in "))
