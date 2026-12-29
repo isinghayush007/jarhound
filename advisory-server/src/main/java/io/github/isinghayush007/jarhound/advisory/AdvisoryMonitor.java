@@ -10,16 +10,16 @@ import io.modelcontextprotocol.modern.server.feature.McpChangePublisher;
 import io.modelcontextprotocol.modern.server.feature.ServerChange;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.WeakHashMap;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -38,29 +38,22 @@ final class AdvisoryMonitor {
     static final String REQUEST_TOKEN_KEY = "jarhound.advisory.requestToken";
 
     private static final Logger logger = LoggerFactory.getLogger(AdvisoryMonitor.class);
-    // Lets a burst of new subscriptions or file saves share one check instead of one each.
-    private static final long TRIGGER_DEBOUNCE_MS = 100;
+    private static final long TRIGGER_DELAY_MS = 100;
 
     private final OsvClient osv;
     private final VulnerabilityLookup lookup;
     private final McpChangeFeed feed;
     private final long recheckIntervalMs;
     private final DiagnosticLogger diagnosticsLogger = new DiagnosticLogger();
+    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(
+            Thread.ofVirtual().name("advisory-recheck").factory());
+    private final AtomicBoolean checkQueued = new AtomicBoolean();
 
     private final Object lock = new Object();
-    private final Object signal = new Object();
+    // The SDK calls the restriction and the change publisher separately and gives neither
+    // the other's request data, so this per-request token connects the two.
     private final Map<Object, List<String>> pending = new WeakHashMap<>();
-    private final Map<Long, Stream> streams = new HashMap<>();
-    private final Map<String, Set<Long>> listeners = new HashMap<>();
-    private final Map<String, Long> activations = new HashMap<>();
-    private final Map<String, List<OsvClient.AdvisoryRef>> fingerprints = new HashMap<>();
-    private final Map<String, VulnerabilityLookup.VulnerabilityReport> kept = new HashMap<>();
-    private final AtomicLong nextStreamId = new AtomicLong();
-
-    private volatile boolean running = true;
-    private volatile boolean dirty = true;
-    private volatile long dirtyAt = System.currentTimeMillis();
-    private Thread worker;
+    private final Map<String, Watched> watched = new HashMap<>();
 
     AdvisoryMonitor(
             OsvClient osv,
@@ -72,23 +65,18 @@ final class AdvisoryMonitor {
         this.lookup = lookup;
         this.feed = feed;
         this.recheckIntervalMs = recheckIntervalMs;
-        recorded.onChange(this::triggerRecheck);
+        recorded.onChange(this::triggerCheck);
     }
 
     @PostConstruct
     void start() {
-        worker = Thread.ofVirtual().name("advisory-recheck").start(this::run);
+        scheduler.scheduleWithFixedDelay(
+                this::check, recheckIntervalMs, recheckIntervalMs, TimeUnit.MILLISECONDS);
     }
 
     @PreDestroy
     void stop() {
-        running = false;
-        synchronized (signal) {
-            signal.notifyAll();
-        }
-        if (worker != null) {
-            worker.interrupt();
-        }
+        scheduler.shutdownNow();
     }
 
     SubscriptionRestriction subscriptionRestriction() {
@@ -123,57 +111,68 @@ final class AdvisoryMonitor {
 
     Optional<VulnerabilityLookup.VulnerabilityReport> kept(String uri) {
         synchronized (lock) {
-            return Optional.ofNullable(kept.get(uri));
+            Watched entry = watched.get(uri);
+            return entry == null ? Optional.empty() : Optional.ofNullable(entry.kept);
         }
     }
 
-    int activeStreams() {
-        synchronized (lock) {
-            return streams.size();
+    private void triggerCheck() {
+        if (checkQueued.compareAndSet(false, true)) {
+            scheduler.schedule(this::queuedCheck, TRIGGER_DELAY_MS, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    private void queuedCheck() {
+        checkQueued.set(false);
+        check();
+    }
+
+    private void check() {
+        try {
+            checkSubscribed();
+        } catch (Throwable failure) {
+            logger.warn("Unexpected failure during the advisory recheck", failure);
         }
     }
 
     private Stream startStream(Object token) {
         Stream stream;
-        List<String> newlyActive = new ArrayList<>();
+        boolean newlyActive = false;
         synchronized (lock) {
             List<String> tokenUris = token == null ? null : pending.remove(token);
             List<String> uris = tokenUris == null ? List.of() : List.copyOf(tokenUris);
-            long id = nextStreamId.incrementAndGet();
-            stream = new Stream(id, uris, System.currentTimeMillis());
-            streams.put(id, stream);
+            stream = new Stream(uris, System.currentTimeMillis());
             for (String uri : uris) {
-                Set<Long> ids = listeners.computeIfAbsent(uri, key -> new HashSet<>());
-                if (ids.isEmpty()) {
-                    newlyActive.add(uri);
-                    activations.put(uri, id);
+                VulnsUri.Coordinates coordinates = VulnsUri.find(uri).orElse(null);
+                if (coordinates == null) {
+                    continue;
                 }
-                ids.add(id);
+                Watched entry = watched.get(uri);
+                if (entry == null) {
+                    entry = new Watched(coordinates);
+                    watched.put(uri, entry);
+                    newlyActive = true;
+                }
+                entry.listeners++;
             }
         }
         logStream("stream-start", stream, null);
-        if (!newlyActive.isEmpty()) {
-            triggerRecheck();
+        if (newlyActive) {
+            triggerCheck();
         }
         return stream;
     }
 
     private void endStream(Stream stream, SignalType signalType) {
         synchronized (lock) {
-            if (streams.remove(stream.id()) == null) {
-                return;
-            }
             for (String uri : stream.uris()) {
-                Set<Long> ids = listeners.get(uri);
-                if (ids == null) {
+                Watched entry = watched.get(uri);
+                if (entry == null) {
                     continue;
                 }
-                ids.remove(stream.id());
-                if (ids.isEmpty()) {
-                    listeners.remove(uri);
-                    activations.remove(uri);
-                    fingerprints.remove(uri);
-                    kept.remove(uri);
+                entry.listeners--;
+                if (entry.listeners == 0) {
+                    watched.remove(uri);
                 }
             }
         }
@@ -184,7 +183,6 @@ final class AdvisoryMonitor {
         try {
             DiagnosticContext diagnostics = new DiagnosticContext();
             diagnostics.add("phase", phase);
-            diagnostics.add("stream", phase.endsWith("start") ? "start" : "end");
             diagnostics.add("uris", stream.uris().size());
             if (signalType != null) {
                 diagnostics.add("signal", signalType.name());
@@ -196,76 +194,12 @@ final class AdvisoryMonitor {
         }
     }
 
-    private void triggerRecheck() {
-        synchronized (signal) {
-            dirty = true;
-            dirtyAt = System.currentTimeMillis();
-            signal.notifyAll();
-        }
-    }
-
-    private boolean hasActiveUris() {
+    private void checkSubscribed() {
+        List<Watch> active;
         synchronized (lock) {
-            return !listeners.isEmpty();
-        }
-    }
-
-    private void run() {
-        long nextDue = 0;
-        while (running) {
-            synchronized (signal) {
-                while (running) {
-                    long now = System.currentTimeMillis();
-                    if (dirty) {
-                        long debounceLeft = dirtyAt + TRIGGER_DEBOUNCE_MS - now;
-                        if (debounceLeft <= 0) {
-                            break;
-                        }
-                        waitOnSignal(debounceLeft);
-                        continue;
-                    }
-                    if (hasActiveUris() && now >= nextDue) {
-                        break;
-                    }
-                    waitOnSignal(hasActiveUris() ? nextDue - now : 0);
-                }
-                if (!running) {
-                    return;
-                }
-                dirty = false;
-            }
-            try {
-                checkOnce();
-            } catch (RuntimeException e) {
-                logger.warn("Unexpected failure during the advisory recheck", e);
-            }
-            nextDue = System.currentTimeMillis() + recheckIntervalMs;
-        }
-    }
-
-    private void waitOnSignal(long millis) {
-        try {
-            if (millis > 0) {
-                signal.wait(millis);
-            } else {
-                signal.wait();
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            running = false;
-        }
-    }
-
-    // Queries every subscribed URI in querybatch batches, reloads changed versions through
-    // the normal lookup, stores the new answer before notifying, and logs one diagnostics line.
-    private void checkOnce() {
-        List<ActiveUri> active;
-        synchronized (lock) {
-            active = listeners.keySet().stream()
-                    .map(uri -> new ActiveUri(
-                            uri, VulnsUri.find(uri).orElse(null), activations.getOrDefault(uri, -1L)))
-                    .filter(entry -> entry.coordinates() != null)
-                    .sorted(Comparator.comparing(ActiveUri::uri))
+            active = watched.entrySet().stream()
+                    .map(entry -> new Watch(entry.getKey(), entry.getValue()))
+                    .sorted(Comparator.comparing(Watch::uri))
                     .toList();
         }
         if (active.isEmpty()) {
@@ -275,75 +209,93 @@ final class AdvisoryMonitor {
         diagnostics.add("phase", "recheck");
         diagnostics.add("uris", active.size());
         int changed = 0;
-
         for (int offset = 0; offset < active.size(); offset += OsvClient.MAX_BATCH_QUERIES) {
-            List<ActiveUri> batch = active.subList(
+            List<Watch> batch = active.subList(
                     offset, Math.min(active.size(), offset + OsvClient.MAX_BATCH_QUERIES));
-            List<OsvClient.PackageQuery> queries = batch.stream()
-                    .map(entry -> new OsvClient.PackageQuery(
-                            entry.coordinates().packageName(), entry.coordinates().version()))
-                    .toList();
-            List<List<OsvClient.AdvisoryRef>> results;
-            try {
-                results = osv.queryBatchFingerprints(queries, diagnostics);
-            } catch (RuntimeException e) {
-                diagnostics.fail(e);
-                logger.warn("Advisory recheck failed: {}", e.getMessage());
+            List<List<OsvClient.AdvisoryRef>> results = askBatch(batch, diagnostics);
+            if (results == null) {
                 continue;
             }
             for (int index = 0; index < batch.size(); index++) {
-                ActiveUri entry = batch.get(index);
-                List<OsvClient.AdvisoryRef> current = results.get(index);
-                List<OsvClient.AdvisoryRef> previous;
-                synchronized (lock) {
-                    if (!isCurrent(entry)) {
-                        continue;
-                    }
-                    previous = fingerprints.get(entry.uri());
-                    if (previous == null) {
-                        fingerprints.put(entry.uri(), current);
-                        continue;
-                    }
-                    if (previous.equals(current)) {
-                        continue;
-                    }
-                }
-                try {
-                    VulnerabilityLookup.VulnerabilityReport report = lookup.query(
-                            entry.coordinates().packageName(), entry.coordinates().version(), diagnostics);
-                    boolean notify;
-                    synchronized (lock) {
-                        if (!isCurrent(entry)) {
-                            continue;
-                        }
-                        VulnerabilityLookup.VulnerabilityReport old = kept.get(entry.uri());
-                        kept.put(entry.uri(), report);
-                        fingerprints.put(entry.uri(), current);
-                        notify = old == null || !old.equals(report);
-                    }
+                if (updateUri(batch.get(index), results.get(index), diagnostics)) {
                     changed++;
-                    if (notify) {
-                        feed.broadcast(new ServerChange.ResourceUpdated(entry.uri()));
-                    }
-                } catch (RuntimeException e) {
-                    diagnostics.fail(e);
-                    logger.warn("Advisory recheck could not reload {}: {}", entry.uri(), e.getMessage());
                 }
             }
         }
-
         diagnostics.add("changed", changed);
         diagnosticsLogger.log(diagnostics);
     }
 
-    private boolean isCurrent(ActiveUri entry) {
-        return listeners.containsKey(entry.uri())
-                && activations.getOrDefault(entry.uri(), -1L) == entry.activation();
+    private List<List<OsvClient.AdvisoryRef>> askBatch(List<Watch> batch, DiagnosticContext diagnostics) {
+        try {
+            List<OsvClient.PackageQuery> queries = batch.stream()
+                    .map(watch -> new OsvClient.PackageQuery(
+                            watch.entry().coordinates.packageName(),
+                            watch.entry().coordinates.version()))
+                    .toList();
+            return osv.queryBatchFingerprints(queries, diagnostics);
+        } catch (RuntimeException e) {
+            diagnostics.fail(e);
+            logger.warn("Advisory recheck failed: {}", e.getMessage());
+            return null;
+        }
     }
 
-    private record ActiveUri(String uri, VulnsUri.Coordinates coordinates, long activation) {
+    private boolean updateUri(Watch watch, List<OsvClient.AdvisoryRef> current, DiagnosticContext diagnostics) {
+        synchronized (lock) {
+            if (watched.get(watch.uri()) != watch.entry()) {
+                return false;
+            }
+            if (watch.entry().fingerprint == null) {
+                watch.entry().fingerprint = current;
+                return false;
+            }
+            if (watch.entry().fingerprint.equals(current)) {
+                return false;
+            }
+        }
+        VulnerabilityLookup.VulnerabilityReport report;
+        try {
+            report = lookup.query(
+                    watch.entry().coordinates.packageName(),
+                    watch.entry().coordinates.version(),
+                    diagnostics);
+        } catch (RuntimeException e) {
+            diagnostics.fail(e);
+            logger.warn("Advisory recheck could not reload {}: {}", watch.uri(), e.getMessage());
+            return false;
+        }
+        boolean notify;
+        synchronized (lock) {
+            if (watched.get(watch.uri()) != watch.entry()) {
+                return false;
+            }
+            VulnerabilityLookup.VulnerabilityReport old = watch.entry().kept;
+            watch.entry().kept = report;
+            watch.entry().fingerprint = current;
+            notify = old == null || !old.equals(report);
+        }
+        if (notify) {
+            feed.broadcast(new ServerChange.ResourceUpdated(watch.uri()));
+        }
+        return true;
     }
 
-    private record Stream(long id, List<String> uris, long startedMillis) {
+    private static final class Watched {
+
+        private final VulnsUri.Coordinates coordinates;
+        private int listeners;
+        private List<OsvClient.AdvisoryRef> fingerprint;
+        private VulnerabilityLookup.VulnerabilityReport kept;
+
+        private Watched(VulnsUri.Coordinates coordinates) {
+            this.coordinates = coordinates;
+        }
+    }
+
+    private record Stream(List<String> uris, long startedMillis) {
+    }
+
+    private record Watch(String uri, Watched entry) {
     }
 }

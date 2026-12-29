@@ -164,29 +164,37 @@ final class OsvClient {
                 throw source.failure("the batch answer had " + count + " results for " + queries.size()
                         + " queries.");
             }
-            for (JsonNode result : results) {
-                if (!result.isObject()) {
-                    call.fail("Unexpected response");
-                    throw source.failure("the batch answer held a result that was not a JSON object.");
-                }
-                JsonNode vulns = result.get("vulns");
-                if (vulns != null) {
-                    if (!vulns.isArray()) {
-                        call.fail("Unexpected response");
-                        throw source.failure("the batch answer held a vulns entry that was not a list.");
-                    }
-                    for (JsonNode vuln : vulns) {
-                        if (!vuln.isObject() || !vuln.hasNonNull("id")
-                                || !vuln.get("id").isString()
-                                || vuln.get("id").asString().isBlank()) {
-                            call.fail("Unexpected response");
-                            throw source.failure("the batch answer held an advisory without an id.");
-                        }
-                    }
-                }
-            }
+            validateBatchResults(results, call);
             return results;
         }
+    }
+
+    /** Checks that each batch result is an object and each listed advisory has an id, or fails the call. */
+    private void validateBatchResults(JsonNode results, DownstreamCall call) {
+        for (JsonNode result : results) {
+            if (!result.isObject()) {
+                invalidBatch(call, "the batch answer held a result that was not a JSON object.");
+            }
+            JsonNode vulns = result.get("vulns");
+            if (vulns == null) {
+                continue;
+            }
+            if (!vulns.isArray()) {
+                invalidBatch(call, "the batch answer held a vulns entry that was not a list.");
+            }
+            for (JsonNode vuln : vulns) {
+                if (!vuln.isObject() || !vuln.hasNonNull("id")
+                        || !vuln.get("id").isString()
+                        || vuln.get("id").asString().isBlank()) {
+                    invalidBatch(call, "the batch answer held an advisory without an id.");
+                }
+            }
+        }
+    }
+
+    private void invalidBatch(DownstreamCall call, String detail) {
+        call.fail("Unexpected response");
+        throw source.failure(detail);
     }
 
     private static Map<String, Object> queryBody(String packageName, String version) {

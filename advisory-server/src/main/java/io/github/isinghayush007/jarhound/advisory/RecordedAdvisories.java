@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -15,6 +16,9 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -34,12 +38,12 @@ final class RecordedAdvisories {
     private final JsonMapper jsonMapper;
     private final Path file;
     private final CopyOnWriteArrayList<Runnable> listeners = new CopyOnWriteArrayList<>();
+    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(
+            Thread.ofVirtual().name("advisory-recorded-watch").factory());
 
     private volatile List<Recorded> entries = List.of();
     private volatile byte[] lastSeen;
     private volatile String lastReadError;
-    private volatile boolean running = true;
-    private Thread watcher;
 
     RecordedAdvisories(JsonMapper jsonMapper, @Value("${jarhound.advisory.recorded-file:}") String path) {
         this.jsonMapper = jsonMapper;
@@ -52,16 +56,14 @@ final class RecordedAdvisories {
             return;
         }
         logger.info("Recorded advisory mode is on: reading advisories from {}.", file.toAbsolutePath());
-        loadInitial();
-        watcher = Thread.ofVirtual().name("advisory-recorded-watch").start(this::watch);
+        poll();
+        scheduler.scheduleWithFixedDelay(
+                this::poll, POLL_INTERVAL_MS, POLL_INTERVAL_MS, TimeUnit.MILLISECONDS);
     }
 
     @PreDestroy
     void stop() {
-        running = false;
-        if (watcher != null) {
-            watcher.interrupt();
-        }
+        scheduler.shutdownNow();
     }
 
     void onChange(Runnable listener) {
@@ -69,12 +71,10 @@ final class RecordedAdvisories {
     }
 
     Optional<OsvClient.Advisory> byId(String id) {
-        for (Recorded recorded : entries) {
-            if (id != null && id.equals(recorded.advisory().id())) {
-                return Optional.of(recorded.advisory().withRecorded(true));
-            }
-        }
-        return Optional.empty();
+        return entries.stream()
+                .filter(recorded -> id != null && id.equals(recorded.advisory().id()))
+                .map(recorded -> recorded.advisory().withRecorded(true))
+                .findFirst();
     }
 
     /** Returns the recorded advisories, marked as recorded, that list this package version. */
@@ -94,49 +94,17 @@ final class RecordedAdvisories {
                 .toList();
     }
 
-    private void loadInitial() {
-        if (!Files.exists(file)) {
-            logger.info("Recorded advisory file {} does not exist yet; waiting for it.", file);
-            return;
-        }
-        byte[] bytes;
-        try {
-            bytes = Files.readAllBytes(file);
-            lastSeen = bytes;
-        } catch (IOException e) {
-            lastReadError = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-            logger.warn("Could not read the recorded advisory file {}: {}", file, lastReadError);
-            return;
-        }
-        try {
-            entries = parse(bytes);
-            logger.info("Loaded {} recorded advisories from {}.", entries.size(), file);
-        } catch (RuntimeException e) {
-            logger.warn("Recorded advisory file {} is not valid JSON yet; starting with none.", file);
-        }
-    }
-
-    private void watch() {
-        while (running) {
-            try {
-                Thread.sleep(POLL_INTERVAL_MS);
-            } catch (InterruptedException e) {
-                return;
-            }
-            if (!running) {
-                return;
-            }
-            try {
-                poll();
-            } catch (RuntimeException e) {
-                logger.warn("Could not check the recorded advisory file {}: {}", file, e.getMessage());
-            }
-        }
-    }
-
     // Reads the file when it has changed: missing clears the recorded advisories, valid JSON
     // replaces them and wakes the check, invalid or empty JSON keeps the last good set.
     private void poll() {
+        try {
+            pollFile();
+        } catch (RuntimeException e) {
+            logger.warn("Could not check the recorded advisory file {}: {}", file, e.getMessage());
+        }
+    }
+
+    private void pollFile() {
         if (!Files.exists(file)) {
             if (lastSeen != null) {
                 lastSeen = null;
@@ -200,7 +168,7 @@ final class RecordedAdvisories {
     private static String sha256(String value) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            return HexFormat.of().formatHex(digest.digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            return HexFormat.of().formatHex(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is not available", e);
         }

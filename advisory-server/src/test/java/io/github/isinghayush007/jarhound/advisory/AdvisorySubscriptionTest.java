@@ -83,9 +83,6 @@ class AdvisorySubscriptionTest {
     @Autowired
     RecordedAdvisories recorded;
 
-    @Autowired
-    AdvisoryMonitor monitor;
-
     private final List<Subscription> subscriptions = new ArrayList<>();
 
     @BeforeEach
@@ -107,7 +104,7 @@ class AdvisorySubscriptionTest {
     void closeSubscriptions() {
         subscriptions.forEach(Subscription::close);
         subscriptions.clear();
-        awaitUntil(() -> monitor.activeStreams() == 0);
+        awaitUntil(AdvisorySubscriptionTest::allStreamsEnded);
     }
 
     @AfterAll
@@ -295,14 +292,14 @@ class AdvisorySubscriptionTest {
         awaitRecheck(1);
 
         first.close();
-        awaitUntil(() -> monitor.activeStreams() == 1);
+        awaitUntil(() -> streamEndCount() == 1);
         restubQueryBatch(queryBatchResponse(batchRef("GHSA-two-0001", "2026-01-02T00:00:00Z")));
         stubQuery(advisory("GHSA-two-0001", "org.example:demo", "0", "1.1"));
         stubDeps("org.example:demo", "1.0", 200, "{}");
         awaitNotice(second, uri);
 
         second.close();
-        awaitUntil(() -> monitor.activeStreams() == 0);
+        awaitUntil(AdvisorySubscriptionTest::allStreamsEnded);
         int requestsAfterAllLeft = queryBatchRequestCount();
         Thread.sleep(700);
         assertThat(queryBatchRequestCount()).isEqualTo(requestsAfterAllLeft);
@@ -316,7 +313,7 @@ class AdvisorySubscriptionTest {
         awaitSubscribedLine();
         awaitRecheck(1);
         socket.close();
-        awaitUntil(() -> monitor.activeStreams() == 0);
+        awaitUntil(() -> streamEndCount() == 1);
         int requestsAfterBreak = queryBatchRequestCount();
         Thread.sleep(700);
         assertThat(queryBatchRequestCount()).isEqualTo(requestsAfterBreak);
@@ -356,7 +353,7 @@ class AdvisorySubscriptionTest {
         stubDeps("org.example:demo", "1.0", 200, "{}");
         awaitUntil(() -> SOURCE.retrieveRecordedRequests(queryRequest).length > 0);
         first.close();
-        awaitUntil(() -> monitor.activeStreams() == 0);
+        awaitUntil(() -> streamEndCount() == 1);
         Subscription second = open(uri);
         awaitSubscribed(second);
         assertNoNotice(second, 1_000);
@@ -579,6 +576,15 @@ class AdvisorySubscriptionTest {
                 .map(line -> line.get("phase"))
                 .filter(phase -> phase != null && phase.startsWith("stream-"))
                 .toList();
+    }
+
+    private static long streamEndCount() {
+        return streamPhases().stream().filter("stream-end"::equals).count();
+    }
+
+    private static boolean allStreamsEnded() {
+        long starts = streamPhases().stream().filter("stream-start"::equals).count();
+        return starts == streamEndCount();
     }
 
     private CallToolResult call(String packageName, String version) {
