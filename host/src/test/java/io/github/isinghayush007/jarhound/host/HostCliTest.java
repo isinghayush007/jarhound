@@ -26,6 +26,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -5076,6 +5077,64 @@ class HostCliTest {
         }
     }
 
+    @Test
+    void ctrlCInRealTerminalKeepsLlmServerProcessAndNextQuestionWorks() throws Exception {
+        Path marker = workDir.resolve("pty-llm-arrived.txt");
+        Path pidFile = workDir.resolve("pty-llm-server.pid");
+        Map<String, String> props = propsWithServer(
+                mockProps(), fakeServerCommand("normal", pidFile.toString()), List.of("echo"));
+        try (FakeLlm llmServer = new FakeLlm(
+                        n -> n == 0 ? chatAnswer("Late answer.", 1, 1, null) : chatAnswer("Second answer.", 1, 1, null),
+                        true,
+                        marker)) {
+            String output = runPty("llm", marker, pidFile, hostCommand(List.of(), llmProps(props, llmServer)));
+            assertThat(output).contains("PTY-OK");
+        }
+    }
+
+    @Test
+    void ctrlCInRealTerminalKeepsToolServerProcessAndNextQuestionWorks() throws Exception {
+        Path marker = workDir.resolve("pty-tool-started.timing");
+        Path pidFile = workDir.resolve("pty-tool-server.pid");
+        String calls = toolCallsAnswer(
+                "[" + functionCall("c1", "workspace__slow", jsonString("{\"id\":\"a\"}")) + "]", 10, 2);
+        Map<String, String> props = propsWithServer(
+                mockProps(),
+                fakeServerCommand("normal", pidFile.toString(), marker.toString()),
+                List.of("slow"));
+        try (FakeLlm llmServer = new FakeLlm(
+                n -> n == 0 ? calls : chatAnswer("Second answer.", 20, 3, null), false)) {
+            String output = runPty("tool", marker, pidFile, hostCommand(List.of(), llmProps(props, llmServer)));
+            assertThat(output).contains("PTY-OK");
+        }
+    }
+
+    private String runPty(String scenario, Path marker, Path pidFile, List<String> command) throws Exception {
+        Path script = Path.of(Objects.requireNonNull(HostCliTest.class.getResource("/pty_interrupt.py")).toURI());
+        ProcessBuilder builder = new ProcessBuilder();
+        builder.command("python3", script.toString(), scenario, marker.toString(), pidFile.toString());
+        builder.command().addAll(command);
+        builder.directory(workDir.toFile());
+        builder.redirectErrorStream(true);
+        builder.environment().remove("GEMINI_API_KEY");
+        for (String key : List.copyOf(builder.environment().keySet())) {
+            if (key.startsWith("JARHOUND_")) {
+                builder.environment().remove(key);
+            }
+        }
+        Process process = builder.start();
+        String output;
+        try (InputStream in = process.getInputStream()) {
+            output = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        if (!process.waitFor(60, TimeUnit.SECONDS)) {
+            process.destroyForcibly();
+            throw new AssertionError("PTY test timed out: " + output);
+        }
+        assertThat(process.exitValue()).as(output).isZero();
+        return output;
+    }
+
     private static Map<String, String> llmProps(Map<String, String> base, FakeLlm llmServer) {
         Map<String, String> props = new HashMap<>(base);
         props.put("jarhound.llm.base-url", llmServer.baseUrl());
@@ -5088,11 +5147,17 @@ class HostCliTest {
         private final CountDownLatch releaseFirst = new CountDownLatch(1);
         private final AtomicInteger requests = new AtomicInteger();
         private final boolean holdFirst;
+        private final Path arrivedFile;
         private final IntFunction<String> answerFor;
 
         FakeLlm(IntFunction<String> answerFor, boolean holdFirst) throws IOException {
+            this(answerFor, holdFirst, null);
+        }
+
+        FakeLlm(IntFunction<String> answerFor, boolean holdFirst, Path arrivedFile) throws IOException {
             this.answerFor = answerFor;
             this.holdFirst = holdFirst;
+            this.arrivedFile = arrivedFile;
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
             server.createContext("/v1/chat/completions", exchange -> {
@@ -5102,6 +5167,9 @@ class HostCliTest {
                 int number = requests.getAndIncrement();
                 if (holdFirst && number == 0) {
                     firstArrived.countDown();
+                    if (arrivedFile != null) {
+                        Files.writeString(arrivedFile, "arrived");
+                    }
                     try {
                         releaseFirst.await(10, TimeUnit.SECONDS);
                     } catch (InterruptedException e) {

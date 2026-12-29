@@ -224,6 +224,47 @@ class TerminalTest {
     }
 
     @Test
+    void keysTypedWhileWorkingAreKeptForTheNextPrompt() throws Exception {
+        PipedOutputStream input = new PipedOutputStream();
+        PipedInputStream jlineInput = new PipedInputStream(input, 4096);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        org.jline.terminal.Terminal jline = TerminalBuilder.builder()
+                .streams(jlineInput, out)
+                .type("ansi")
+                .build();
+        Terminal terminal = new Terminal(jline, null);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            AtomicBoolean interrupted = new AtomicBoolean();
+            Future<Object> work = executor.submit(() -> {
+                terminal.beginWork();
+                try {
+                    Thread.sleep(5000);
+                } catch (InterruptedException e) {
+                    interrupted.set(true);
+                } finally {
+                    terminal.endWork();
+                }
+                return null;
+            });
+            Thread.sleep(150);
+            input.write("ab\u0003".getBytes(StandardCharsets.UTF_8));
+            input.flush();
+            work.get(3, TimeUnit.SECONDS);
+            assertThat(interrupted.get()).isTrue();
+            assertThat(terminal.wasStopped()).isTrue();
+
+            Future<Optional<String>> next = executor.submit(terminal::nextQuestion);
+            input.write("c\n".getBytes(StandardCharsets.UTF_8));
+            input.flush();
+            assertThat(next.get(3, TimeUnit.SECONDS)).contains("abc");
+        } finally {
+            terminal.close();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
     void ctrlCWhileWorkingInterruptsTheWorkAndNextQuestionStillWorks() throws Exception {
         PipedOutputStream input = new PipedOutputStream();
         PipedInputStream jlineInput = new PipedInputStream(input, 4096);
