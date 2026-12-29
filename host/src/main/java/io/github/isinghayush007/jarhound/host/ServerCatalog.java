@@ -531,7 +531,7 @@ final class ServerCatalog {
         if (e instanceof McpException mcp && mcp.getMessage() != null && !mcp.getMessage().isBlank()) {
             return LlmErrors.oneLine(mcp.getMessage());
         }
-        return LlmErrors.oneLine(LlmErrors.redactedRootCause(e, null));
+        return LlmErrors.oneLine(LlmErrors.describeMcpFailure(e));
     }
 
     private record ResourceIndex(List<ResourceChoice> resources, List<TemplateChoice> templates) {
