@@ -2,13 +2,14 @@
 
 JarHound is a Java agent that finds and fixes vulnerable Maven dependencies. It is built on MCP.
 
-Status: just started.
+Status: the workspace server, the raw client and the host chat work today. The host does not use MCP yet.
 
 ## Modules
 
 - `common`: code that at least two modules need, one package per topic. Its `diagnostics` package keeps one diagnostic context per unit of work, records downstream calls and logs one structured line at the end.
 - `workspace-server`: an MCP server over stdio. It lists the Maven projects under a folder, reads their dependencies, exposes them as resources, and offers a prompt that starts an upgrade plan.
 - `raw-client`: an MCP 2026-07-28 client written by hand, with no SDK, used as a smoke test and to show the real messages. It runs `server/discover`, `tools/list` and an optional `--call`, and can trace every message.
+- `host`: the program you run. It reads config, asks an LLM in the OpenAI chat format, keeps the conversation, and writes one diagnostic line per question to `jarhound.log`.
 
 Warning: Maven can load extensions from a project (`.mvn/`, build extensions), so point the server only at folders you trust.
 
@@ -29,6 +30,35 @@ Warning: Maven can load extensions from a project (`.mvn/`, build extensions), s
 ```sh
 mvn --batch-mode --no-transfer-progress verify
 ```
+
+## Ask a question
+
+The host needs an API key for a remote LLM. Get a free Gemini key from Google AI Studio (https://aistudio.google.com/apikey) and export it:
+
+```sh
+export GEMINI_API_KEY=your-key
+java -jar host/target/host.jar "Which dependencies does this project use?"
+```
+
+Without a question it reads one question per line until `exit` or end of input, and keeps the conversation between questions:
+
+```sh
+java -jar host/target/host.jar
+```
+
+Answers go to stdout, short status lines go to stderr, and logs go to `jarhound.log`.
+
+Google's free tier uses your content to improve Google's products, so only use it with public or sample projects, never private code.
+
+To use Ollama instead, point the base URL at its OpenAI-compatible endpoint and choose a model you have pulled. A localhost address needs no key:
+
+```sh
+JARHOUND_LLM_BASE_URL=http://localhost:11434/v1 \
+JARHOUND_LLM_MODEL=llama3.2 \
+java -jar host/target/host.jar
+```
+
+The configuration lives in `host/src/main/resources/application.yaml` under `jarhound.llm` (`base-url`, `api-key`, `model`, `timeout` in milliseconds) and `jarhound.max-tokens-per-question`. Environment variables such as `JARHOUND_LLM_BASE_URL` or system properties override it.
 
 ## Try it
 
