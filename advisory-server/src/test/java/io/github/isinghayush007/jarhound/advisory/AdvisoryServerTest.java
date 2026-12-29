@@ -825,7 +825,7 @@ class AdvisoryServerTest {
                 packageName,
                 200,
                 syntheticPackageList(packageName, List.of("2.6", "2.14.0", "2.22.0", "20030203.000550")));
-        stubQueryBatch(200, "{\"results\":[{\"vulns\":[{\"id\":\"OSV-1\"}]},{},{}]}");
+        stubQueryBatch(200, "{\"results\":[{\"vulns\":[{\"id\":\"OSV-1\"}]},{},{},{}]}");
 
         CallToolResult result = findSafeVersion(packageName, "2.6");
 
@@ -836,7 +836,7 @@ class AdvisoryServerTest {
                 .containsEntry("newestSafeVersion", "2.22.0");
         assertConformsToOutputSchema("find_safe_version", result);
         String batchBody = singleRecordedRequestBody("POST", "/v1/querybatch");
-        assertThat(batchBody).doesNotContain("20030203.000550");
+        assertThat(batchBody).contains("\"version\":\"20030203.000550\"");
     }
 
     @Test
@@ -931,8 +931,29 @@ class AdvisoryServerTest {
                 .containsEntry("newestSafeVersion", "33.8.0-jre");
         assertConformsToOutputSchema("find_safe_version", result);
         String batchBody = singleRecordedRequestBody("POST", "/v1/querybatch");
-        assertThat(batchBody).contains("\"version\":\"31.1-jre\"").contains("\"version\":\"33.8.0-jre\"");
-        assertThat(batchBody).doesNotContain("android");
+        assertThat(batchBody)
+                .contains("\"version\":\"31.1-jre\"")
+                .contains("\"version\":\"33.8.0-jre\"")
+                .contains("\"version\":\"33.8.0-android\"");
+    }
+
+    @Test
+    void findSafeVersionNoSafeNamesAnotherLineInReason() throws IOException {
+        String packageName = "com.google.guava:guava";
+        stubPackageList(packageName, 200, fixture("guava-package-deps-dev.json"));
+        stubQueryBatch(200, fixture("guava-20.0-batch-osv.json"));
+
+        CallToolResult result = findSafeVersion(packageName, "20.0");
+
+        Map<String, Object> content = content(result);
+        assertThat(content).containsEntry("status", "no_safe_version");
+        assertThat(content.get("safeVersion")).isNull();
+        assertThat(content.get("newestSafeVersion")).isNull();
+        assertThat(content.get("majorChange")).isNull();
+        assertThat((String) content.get("reason"))
+                .isEqualTo("No stable version above 20.0 in the same line of builds is known to be safe, but "
+                        + "33.8.0-jre, from another line of builds, is safe.");
+        assertConformsToOutputSchema("find_safe_version", result);
     }
 
     @Test
@@ -948,11 +969,14 @@ class AdvisoryServerTest {
         assertThat(content.get("safeVersion")).isNull();
         assertThat(content.get("majorChange")).isNull();
         assertThat(content.get("newestSafeVersion")).isNull();
-        assertThat((String) content.get("reason")).isNotBlank().doesNotContain("\n", "\r").endsWith(".");
+        assertThat((String) content.get("reason"))
+                .isEqualTo("No stable version above 42.2.28.jre7 in the same line of builds is known to be safe, but "
+                        + "42.7.15, from another line of builds, is safe.");
         assertConformsToOutputSchema("find_safe_version", result);
         String batchBody = singleRecordedRequestBody("POST", "/v1/querybatch");
-        assertThat(occurrences(batchBody, "\"version\":")).isEqualTo(3);
-        assertThat(batchBody).contains("\"version\":\"42.2.30.jre7\"").doesNotContain("42.7.12");
+        assertThat(batchBody)
+                .contains("\"version\":\"42.2.30.jre7\"")
+                .contains("\"version\":\"42.7.15\"");
     }
 
     @Test

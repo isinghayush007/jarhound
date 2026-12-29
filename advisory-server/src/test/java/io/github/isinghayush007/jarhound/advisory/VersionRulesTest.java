@@ -26,7 +26,8 @@ class VersionRulesTest {
                 "2.0-alpha1",
                 "3.0.0-beta3",
                 "7.1.0-RC1",
-                "1.0-unknown"
+                "1.0-unknown",
+                "1.0-v2020061"
             })
     void treatsPrereleaseQualifiersAndUnknownQualifiersAsPrerelease(String version) {
         assertThat(VersionRules.isPrerelease(version)).isTrue();
@@ -46,7 +47,10 @@ class VersionRulesTest {
                 "20261213",
                 "5.3.17",
                 "2.26.1",
-                "3.0.0.GA"
+                "3.0.0.GA",
+                "9.4.30.v20200611",
+                "1.0.SP1",
+                "2.5.6.SP2"
             })
     void treatsKnownReleaseQualifiersAndNumbersAsStable(String version) {
         assertThat(VersionRules.isPrerelease(version)).isFalse();
@@ -63,9 +67,12 @@ class VersionRulesTest {
         assertThat(VersionRules.buildLine("42.2.5.jre7")).isEqualTo(VersionRules.buildLine("42.2.28.jre7"));
         assertThat(VersionRules.buildLine("42.2.5.jre7")).isNotEqualTo(VersionRules.buildLine("42.2.5.jre6"));
         assertThat(VersionRules.buildLine("42.2.5.jre7")).isNotEqualTo(VersionRules.buildLine("42.2.28"));
-        assertThat(VersionRules.buildLine("2.5.6.SEC03")).isEqualTo(VersionRules.buildLine("2.5.6.SEC03"));
-        assertThat(VersionRules.buildLine("2.5.6.SEC03")).isNotEqualTo(VersionRules.buildLine("2.5.6.SEC01"));
-        assertThat(VersionRules.buildLine("2.5.6.SEC03")).isNotEqualTo(VersionRules.buildLine("2.5.6"));
+        assertThat(VersionRules.buildLine("2.5.6.SEC03")).isEqualTo(VersionRules.buildLine("5.3.17"));
+        assertThat(VersionRules.buildLine("2.5.6.SEC03")).isEqualTo(VersionRules.buildLine("2.5.6"));
+        assertThat(VersionRules.buildLine("2.5.6.SEC03")).isEqualTo(VersionRules.buildLine("2.5.7.RELEASE"));
+        assertThat(VersionRules.buildLine("9.4.30.v20200611")).isEqualTo(VersionRules.buildLine("5.3.17"));
+        assertThat(VersionRules.buildLine("1.0.SP1")).isEqualTo(VersionRules.buildLine("5.3.17"));
+        assertThat(VersionRules.buildLine("2.5.6.SP2")).isEqualTo(VersionRules.buildLine("2.5.6"));
         assertThat(VersionRules.buildLine("9.4-1201-jdbc41")).isEqualTo(VersionRules.buildLine("9.4-1202-jdbc41"));
         assertThat(VersionRules.buildLine("9.4-1201-jdbc41")).isNotEqualTo(VersionRules.buildLine("9.4-1202-jdbc42"));
         assertThat(VersionRules.buildLine("9.4-1201-jdbc41")).isNotEqualTo(VersionRules.buildLine("9.4.1207"));

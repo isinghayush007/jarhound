@@ -38,7 +38,8 @@ final class VersionTools {
                     + "org.apache.logging.log4j:log4j-core; `version` is the exact version to start from. "
                     + "Returns status `upgrade_available`, `already_safe` when the asked version has no known "
                     + "vulnerability, `no_safe_version` when no higher stable version in the same line is "
-                    + "safe, or `unknown` when deps.dev does not know the package version. Pre-releases are "
+                    + "safe (noting in `reason` the newest safe version from another line when one exists), "
+                    + "or `unknown` when deps.dev does not know the package version. Pre-releases are "
                     + "never recommended.";
 
     private final DepsDevClient depsDev;
@@ -139,7 +140,7 @@ final class VersionTools {
                 packageName, VersionStatus.found, latestStable, latestPrerelease, all.size(), listed);
     }
 
-    /** Checks the asked version and every higher stable version in its build line in one OSV.dev batch. */
+    /** Checks the asked version and every higher stable version, in its line and other lines, in one OSV.dev batch. */
     private SafeVersionReport findSafeVersion(String packageName, String version, DiagnosticContext diagnostics) {
         Optional<List<DepsDevClient.VersionInfo>> found = depsDev.packageVersions(packageName, diagnostics);
         if (found.isEmpty() || found.get().stream().noneMatch(info -> version.equals(info.version()))) {
@@ -147,17 +148,24 @@ final class VersionTools {
                     "deps.dev does not have " + packageName + " version " + version + ".");
         }
         String line = VersionRules.buildLine(version);
-        List<String> candidates = found.get().stream()
+        List<String> stableAbove = found.get().stream()
                 .map(DepsDevClient.VersionInfo::version)
                 .filter(candidate -> !VersionRules.isPrerelease(candidate))
-                .filter(candidate -> VersionRules.buildLine(candidate).equals(line))
                 .filter(candidate -> VersionRules.compare(candidate, version) > 0)
                 .distinct()
                 .sorted(VersionRules.mavenOrder())
                 .toList();
-        List<String> queries = new ArrayList<>(candidates.size() + 1);
+        List<String> candidates = stableAbove.stream()
+                .filter(candidate -> VersionRules.buildLine(candidate).equals(line))
+                .toList();
+        // Other lines are checked so a no-safe answer can name a safe version elsewhere, without offering it.
+        List<String> otherLineCandidates = stableAbove.stream()
+                .filter(candidate -> !VersionRules.buildLine(candidate).equals(line))
+                .toList();
+        List<String> queries = new ArrayList<>(stableAbove.size() + 1);
         queries.add(version);
         queries.addAll(candidates);
+        queries.addAll(otherLineCandidates);
         List<Boolean> safe = osv.safeVersions(packageName, queries, diagnostics);
 
         boolean askedSafe = safe.get(0);
@@ -167,14 +175,26 @@ final class VersionTools {
                 safeAbove.add(candidates.get(index));
             }
         }
+        List<String> safeOtherLines = new ArrayList<>();
+        int otherOffset = candidates.size() + 1;
+        for (int index = 0; index < otherLineCandidates.size(); index++) {
+            if (safe.get(otherOffset + index)) {
+                safeOtherLines.add(otherLineCandidates.get(index));
+            }
+        }
         String newestSafe = safeAbove.isEmpty() ? null : safeAbove.get(safeAbove.size() - 1);
         if (askedSafe) {
             return new SafeVersionReport(packageName, version, SafeStatus.already_safe, null, null, newestSafe,
                     "Version " + version + " has no known vulnerability.");
         }
         if (safeAbove.isEmpty()) {
-            return new SafeVersionReport(packageName, version, SafeStatus.no_safe_version, null, null, null,
-                    "No stable version above " + version + " in the same line of builds is known to be safe.");
+            String reason = "No stable version above " + version + " in the same line of builds is known to be safe.";
+            if (!safeOtherLines.isEmpty()) {
+                reason = "No stable version above " + version + " in the same line of builds is known to be safe, but "
+                        + safeOtherLines.get(safeOtherLines.size() - 1)
+                        + ", from another line of builds, is safe.";
+            }
+            return new SafeVersionReport(packageName, version, SafeStatus.no_safe_version, null, null, null, reason);
         }
         String safeVersion = safeAbove.get(0);
         return new SafeVersionReport(packageName, version, SafeStatus.upgrade_available, safeVersion,

@@ -26,10 +26,12 @@ No user identifiers are present.
   `org.apache.logging.log4j:log4j-core`: `2.26.1`
 - `log4j-core-3.0.0-beta3-batch-osv.json`: `POST https://api.osv.dev/v1/querybatch` with 1 query for
   `org.apache.logging.log4j:log4j-core`: `3.0.0-beta3`
-- `guava-31.1-jre-batch-osv.json`: `POST https://api.osv.dev/v1/querybatch` with 28 queries for
-  `com.google.guava:guava`: `31.1-jre` and every higher stable jre-line version through `33.8.0-jre`
-- `postgresql-42.2.28.jre7-batch-osv.json`: `POST https://api.osv.dev/v1/querybatch` with 3 queries for
-  `org.postgresql:postgresql`: `42.2.28.jre7`, `42.2.29.jre7` and `42.2.30.jre7`
+- `guava-31.1-jre-batch-osv.json`: `POST https://api.osv.dev/v1/querybatch` with 55 queries for
+  `com.google.guava:guava`: `31.1-jre`, every higher stable jre-line version through `33.8.0-jre`, and every higher stable android-line version
+- `guava-20.0-batch-osv.json`: `POST https://api.osv.dev/v1/querybatch` with 112 queries for
+  `com.google.guava:guava`: `20.0`, every higher stable default-line version, and every higher stable jre- and android-line version
+- `postgresql-42.2.28.jre7-batch-osv.json`: `POST https://api.osv.dev/v1/querybatch` with 49 queries for
+  `org.postgresql:postgresql`: `42.2.28.jre7`, `42.2.29.jre7`, `42.2.30.jre7`, and every higher stable default-line version through `42.7.15`
 - `spring-core-5.3.17-batch-osv.json`: `POST https://api.osv.dev/v1/querybatch` with 104 queries for
   `org.springframework:spring-core`: `5.3.17` and every higher stable version in the default line through `7.1.1`
 - `log4j-1.2.17-batch-osv.json`: `POST https://api.osv.dev/v1/querybatch` with 1 query for

@@ -11,12 +11,13 @@ import org.apache.maven.artifact.versioning.ComparableVersion;
 /** Decides which Maven versions are pre-releases and which line of builds they belong to. */
 final class VersionRules {
 
-    // Qualifiers seen in stable real packages, including the suffix that marks a line of builds
-    // such as guava's -jre and -android or postgresql's .jre7 and -jdbc41. Any other letter
-    // qualifier counts as a pre-release: recommending one is the worse mistake.
+    // Qualifiers seen in stable real packages: release markers (.Final, .RELEASE, .GA, .SEC),
+    // build-line suffixes (guava -jre/-android, postgresql .jre7/-jdbc41), service packs (SP1)
+    // and Jetty build dates written as v plus eight digits. Any other letter qualifier counts as
+    // a pre-release: recommending one is the worse mistake.
     private static final Set<String> STABLE_QUALIFIERS =
-            Set.of("final", "release", "ga", "jre", "android", "sec", "jdbc", "r");
-    private static final Set<String> LINE_QUALIFIERS = Set.of("jre", "android", "sec", "jdbc");
+            Set.of("final", "release", "ga", "jre", "android", "sec", "jdbc", "sp", "r");
+    private static final Set<String> LINE_QUALIFIERS = Set.of("jre", "android", "jdbc");
     private static final Pattern TOKEN = Pattern.compile("[A-Za-z]+[0-9]*|[0-9]+");
     private static final Pattern DIGITS = Pattern.compile("[0-9]+");
     private static final Comparator<String> MAVEN_ORDER = (left, right) -> {
@@ -32,11 +33,20 @@ final class VersionRules {
         Matcher matcher = TOKEN.matcher(version);
         while (matcher.find()) {
             String token = matcher.group();
-            if (Character.isLetter(token.charAt(0)) && !STABLE_QUALIFIERS.contains(letters(token))) {
+            if (Character.isLetter(token.charAt(0)) && !isStableQualifier(token)) {
                 return true;
             }
         }
         return false;
+    }
+
+    private static boolean isStableQualifier(String token) {
+        String base = letters(token);
+        if (STABLE_QUALIFIERS.contains(base)) {
+            return true;
+        }
+        String digits = token.substring(base.length());
+        return "v".equals(base) && digits.length() == 8;
     }
 
     /** Returns the build-line qualifier, or an empty string for the default line (.Final, .RELEASE, .GA or none). */
