@@ -117,6 +117,19 @@ The configuration lives in `host/src/main/resources/application.yaml` under `jar
 JARHOUND_LLM_MODEL=gemini-3.5-flash-lite java -jar host/target/host.jar "What does orders-service depend on?"
 ```
 
+## Prompts, resources and help
+
+In a session you can run a prompt of a server, attach a resource to a question, and list what the servers offer:
+
+- `/plan_upgrades orders-service` runs the `plan_upgrades` prompt with `orders-service`.
+- `Is @repo://orders-service/pom.xml up to date?` attaches that resource to the question.
+- `/help` lists every server's prompts, resources and templates.
+
+When two servers use the same prompt or resource name, give the server first, such as
+`/workspace:plan_upgrades orders-service` or `@workspace:repo://orders-service/pom.xml`. An argument with
+spaces goes in double quotes, and the last argument takes the rest of the line. `/exit` leaves the session
+like `exit`.
+
 ## Try it
 
 With `GEMINI_API_KEY` exported (see [Ask a question](#ask-a-question)), run the script from the repository folder:
