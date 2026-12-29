@@ -67,11 +67,16 @@ final class WorkspaceScanner {
 
         for (Path child : children) {
             String name = child.getFileName().toString();
-            if (name.startsWith(".") || !Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)) {
+            if (ignoredDirectory(name) || !Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)) {
                 continue;
             }
             walk(child, relative.resolve(name), services, problems);
         }
+    }
+
+    /** Hidden folders, Maven's target folders and node_modules are never searched for projects. */
+    static boolean ignoredDirectory(String name) {
+        return name.startsWith(".") || "target".equals(name) || "node_modules".equals(name);
     }
 
     /** Reads a pom.xml into a service or a problem, keeping the reader's message as the problem. */

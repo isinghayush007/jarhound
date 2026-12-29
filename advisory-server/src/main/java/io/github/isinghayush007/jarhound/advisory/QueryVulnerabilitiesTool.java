@@ -25,7 +25,8 @@ final class QueryVulnerabilitiesTool {
                     + "Each advisory has id, aliases, severity (LOW to CRITICAL, or UNKNOWN), a short "
                     + "summary, fixedIn: the version that fixes the range containing the requested "
                     + "version, or null when that range has no fix, and recorded: true when it comes from "
-                    + "the local recorded demo file instead of OSV.dev.";
+                    + "the local recorded demo file instead of OSV.dev. Example arguments: "
+                    + "{\"package\": \"org.apache.logging.log4j:log4j-core\", \"version\": \"2.14.1\"}.";
 
     private final VulnerabilityLookup lookup;
 

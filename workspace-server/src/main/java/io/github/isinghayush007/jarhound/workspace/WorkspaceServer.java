@@ -47,7 +47,10 @@ public final class WorkspaceServer {
                 ApplyUpgradeTool.create(scanner, dependencies, settings),
                 CheckBuildTool.create(scanner, maven, settings)));
         var resources = new WorkspaceResourceRepository(scanner, dependencies);
-        var prompts = new WorkspacePromptRepository(scanner);
+        var promptFolder = new PromptFolder(configFolder);
+        promptFolder.refresh();
+        var prompts = new WorkspacePromptRepository(scanner, promptFolder);
+        var notices = new WorkspaceNotices(scanner, settings, promptFolder, configFolder);
         // The key is random per start: the server speaks stdio, so one process serves the whole session
         // and state only has to open inside it. State expires after 10 minutes by default; tests shorten
         // it through this property to exercise expiry quickly.
@@ -74,6 +77,8 @@ public final class WorkspaceServer {
                         McpJsonDefaults.getMapper(),
                         WorkspacePromptRepository.LIST_TTL_MS,
                         CacheScope.PRIVATE))
+                .subscriptions(notices.publisher())
+                .restrictSubscriptions(notices.restriction())
                 .build();
     }
 

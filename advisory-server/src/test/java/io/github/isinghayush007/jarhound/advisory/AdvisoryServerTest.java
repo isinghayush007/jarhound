@@ -121,6 +121,8 @@ class AdvisoryServerTest {
                 .extracting(McpSchema.Tool::name)
                 .containsExactlyInAnyOrder("query_vulnerabilities", "list_versions", "find_safe_version");
 
+        assertThat(listing.tools())
+                .allSatisfy(listed -> assertThat(listed.description()).contains("Example arguments"));
         McpSchema.Tool tool = tool(listing, "query_vulnerabilities");
         assertThat(tool.description())
                 .contains("unknown")

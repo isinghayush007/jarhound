@@ -27,6 +27,7 @@
     <spring-boot-dependencies.version>4.2.1</spring-boot-dependencies.version>
     <mcp-sdk.version>2.2.1</mcp-sdk.version>
     <maven-artifact.version>3.9.9</maven-artifact.version>
+    <lucene.version>10.6.1</lucene.version>
     <maven-compiler-plugin.version>3.14.0</maven-compiler-plugin.version>
     <maven-surefire-plugin.version>3.5.3</maven-surefire-plugin.version>
     <maven-resources-plugin.version>3.3.1</maven-resources-plugin.version>

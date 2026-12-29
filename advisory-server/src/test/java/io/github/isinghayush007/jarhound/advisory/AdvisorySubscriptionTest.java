@@ -188,9 +188,9 @@ class AdvisorySubscriptionTest {
         awaitRecheck(1);
         assertNoNotice(subscription, 500);
 
-        restubQueryBatch(queryBatchResponse(batchRef("GHSA-new-0001", "2026-01-02T00:00:00Z")));
         stubQuery(advisory("GHSA-new-0001", "org.example:demo", "0", "1.1"));
         stubDeps("org.example:demo", "1.0", 200, "{}");
+        restubQueryBatch(queryBatchResponse(batchRef("GHSA-new-0001", "2026-01-02T00:00:00Z")));
         awaitNotice(subscription, uri);
 
         ReadResourceResult resource = client().resource(uri).read();
@@ -237,9 +237,9 @@ class AdvisorySubscriptionTest {
         awaitSubscribed(subscription);
         awaitRecheck(1);
 
-        restubQueryBatch(queryBatchResponse(batchRef("GHSA-gone-0001", "2026-01-02T00:00:00Z")));
         stubQuery("{}");
         stubDeps("org.example:demo", "1.0", 200, "{}");
+        restubQueryBatch(queryBatchResponse(batchRef("GHSA-gone-0001", "2026-01-02T00:00:00Z")));
         awaitNotice(subscription, uri);
 
         ReadResourceResult resource = client().resource(uri).read();
@@ -259,9 +259,9 @@ class AdvisorySubscriptionTest {
         awaitSubscribed(subscription);
         awaitRecheck(1);
 
-        restubQueryBatch(queryBatchResponse(batchRef("GHSA-second-0001", "2026-01-02T00:00:00Z")));
         stubQuery(advisory("GHSA-second-0001", "org.example:demo", "0", "1.1"));
         stubDeps("org.example:demo", "1.0", 200, "{}");
+        restubQueryBatch(queryBatchResponse(batchRef("GHSA-second-0001", "2026-01-02T00:00:00Z")));
         awaitNotice(subscription, uri);
         String beforeOutage = resourceText(client().resource(uri).read()).text();
         assertThat(beforeOutage).contains("GHSA-second-0001");
@@ -271,9 +271,9 @@ class AdvisorySubscriptionTest {
         assertNoNotice(subscription, 300);
         assertThat(resourceText(client().resource(uri).read()).text()).isEqualTo(beforeOutage);
 
-        restubQueryBatch(queryBatchResponse(batchRef("GHSA-third-0001", "2026-01-03T00:00:00Z")));
         stubQuery(advisory("GHSA-third-0001", "org.example:demo", "0", "1.1"));
         stubDeps("org.example:demo", "1.0", 200, "{}");
+        restubQueryBatch(queryBatchResponse(batchRef("GHSA-third-0001", "2026-01-03T00:00:00Z")));
         awaitNotice(subscription, uri);
         assertThat(resourceText(client().resource(uri).read()).text()).contains("GHSA-third-0001");
     }
@@ -293,9 +293,9 @@ class AdvisorySubscriptionTest {
 
         first.close();
         awaitUntil(() -> streamEndCount() == 1);
-        restubQueryBatch(queryBatchResponse(batchRef("GHSA-two-0001", "2026-01-02T00:00:00Z")));
         stubQuery(advisory("GHSA-two-0001", "org.example:demo", "0", "1.1"));
         stubDeps("org.example:demo", "1.0", 200, "{}");
+        restubQueryBatch(queryBatchResponse(batchRef("GHSA-two-0001", "2026-01-02T00:00:00Z")));
         awaitNotice(second, uri);
 
         second.close();
@@ -344,13 +344,13 @@ class AdvisorySubscriptionTest {
         awaitSubscribed(first);
         awaitRecheck(1);
 
-        restubQueryBatch(queryBatchResponse(batchRef("GHSA-race-0002", "2026-01-02T00:00:00Z")));
         HttpRequest queryRequest = HttpRequest.request().withMethod("POST").withPath("/v1/query");
         SOURCE.clear(queryRequest);
         SOURCE.when(queryRequest)
                 .respond(jsonResponse(advisory("GHSA-race-0002", "org.example:demo", "0", "1.1"))
                         .withDelay(Delay.milliseconds(800)));
         stubDeps("org.example:demo", "1.0", 200, "{}");
+        restubQueryBatch(queryBatchResponse(batchRef("GHSA-race-0002", "2026-01-02T00:00:00Z")));
         awaitUntil(() -> SOURCE.retrieveRecordedRequests(queryRequest).length > 0);
         first.close();
         awaitUntil(() -> streamEndCount() == 1);
@@ -657,6 +657,7 @@ class AdvisorySubscriptionTest {
                 .withContentType(MediaType.APPLICATION_JSON));
     }
 
+    // Call this after stubbing the details: a recheck that sees the new batch answer asks for them at once.
     private void restubQueryBatch(HttpResponse response) {
         SOURCE.clear(HttpRequest.request().withMethod("POST").withPath("/v1/querybatch"));
         SOURCE.when(HttpRequest.request().withMethod("POST").withPath("/v1/querybatch")).respond(response);
