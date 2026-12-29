@@ -115,23 +115,25 @@ class WorkspacePromptTest {
 
         try (var server = McpWorkspaceServer.start(workspace)) {
             McpSyncClient client = server.client();
-            List<String> expected = List.of("Orders-Service", "orders", "orders-admin");
-            assertCompletion(client, new PromptReference("plan_upgrades"), "ORD", expected, 3, false);
+            List<String> expected = List.of("Orders-Service", "a/orders", "b/orders", "orders-admin");
+            assertCompletion(client, new PromptReference("plan_upgrades"), "ORD", expected, 4, false);
             assertCompletion(
                     client,
                     new ResourceReference("repo://{service}/pom.xml"),
                     "ORD",
                     expected,
-                    3,
+                    4,
                     false);
             assertCompletion(
                     client,
                     new ResourceReference("repo://{service}/dependencies"),
                     "ord",
                     expected,
-                    3,
+                    4,
                     false);
             assertCompletion(client, new PromptReference("plan_upgrades"), "zzz", List.of(), 0, false);
+            client.prompt("plan_upgrades").arguments(Map.of("service", "a/orders")).get();
+            assertThat(client.resource("repo://a%2Forders/pom.xml").read().contents()).isNotEmpty();
             assertStdoutIsOnlyJsonRpc(server);
         }
     }
