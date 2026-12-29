@@ -13,12 +13,24 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 class ServerConnectionsTest {
 
     private static HostConfig config(Map<String, HostConfig.Server> servers) {
         return new HostConfig(
-                new HostConfig.Llm("http://localhost:1", "", "model", 1000), servers, 10000, 10, 200000);
+                new HostConfig.Llm("http://localhost:1", "", "model", 1000),
+                servers,
+                10000,
+                10,
+                200000,
+                "auto",
+                128000);
+    }
+
+    private static HostConfig.Server server(List<String> command, String url, List<String> readOnlyTools) {
+        return new HostConfig.Server(command, url, readOnlyTools, List.of(), null);
     }
 
     private static Terminal terminal(ByteArrayOutputStream out, ByteArrayOutputStream err) {
@@ -38,8 +50,8 @@ class ServerConnectionsTest {
                         "Fast instructions.")) {
             slow.delayEveryRequest(1500);
             Map<String, HostConfig.Server> servers = new LinkedHashMap<>();
-            servers.put("slow", new HostConfig.Server(null, slow.url(), List.of("echo")));
-            servers.put("fast", new HostConfig.Server(null, fast.url(), List.of("echo")));
+            servers.put("slow", server(null, slow.url(), List.of("echo")));
+            servers.put("fast", server(null, fast.url(), List.of("echo")));
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             ByteArrayOutputStream err = new ByteArrayOutputStream();
             DiagnosticContext diagnostics = new DiagnosticContext();
@@ -82,10 +94,16 @@ class ServerConnectionsTest {
                         "Fast instructions.")) {
             silent.delayEveryRequest(60_000);
             Map<String, HostConfig.Server> servers = new LinkedHashMap<>();
-            servers.put("silent", new HostConfig.Server(null, silent.url(), List.of("echo")));
-            servers.put("fast", new HostConfig.Server(null, fast.url(), List.of("echo")));
+            servers.put("silent", server(null, silent.url(), List.of("echo")));
+            servers.put("fast", server(null, fast.url(), List.of("echo")));
             HostConfig config = new HostConfig(
-                    new HostConfig.Llm("http://localhost:1", "", "model", 1000), servers, 120_000, 10, 200000);
+                    new HostConfig.Llm("http://localhost:1", "", "model", 1000),
+                    servers,
+                    120_000,
+                    10,
+                    200000,
+                    "auto",
+                    128000);
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             ByteArrayOutputStream err = new ByteArrayOutputStream();
             DiagnosticContext diagnostics = new DiagnosticContext();
@@ -122,8 +140,8 @@ class ServerConnectionsTest {
         try (FakeHttpMcpServer server = new FakeHttpMcpServer(
                 List.of(FakeHttpMcpServer.Tool.noArgs("echo", "Echo", () -> "echo")), "Instructions.")) {
             Map<String, HostConfig.Server> servers = new LinkedHashMap<>();
-            servers.put("Bad_Name", new HostConfig.Server(null, server.url(), List.of("echo")));
-            servers.put("a".repeat(21), new HostConfig.Server(null, server.url(), List.of("echo")));
+            servers.put("Bad_Name", server(null, server.url(), List.of("echo")));
+            servers.put("a".repeat(21), server(null, server.url(), List.of("echo")));
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             ByteArrayOutputStream err = new ByteArrayOutputStream();
             DiagnosticContext diagnostics = new DiagnosticContext();
@@ -150,8 +168,8 @@ class ServerConnectionsTest {
         try (FakeHttpMcpServer server = new FakeHttpMcpServer(
                 List.of(FakeHttpMcpServer.Tool.noArgs("echo", "Echo", () -> "echo")), "Instructions.")) {
             Map<String, HostConfig.Server> servers = new LinkedHashMap<>();
-            servers.put("both", new HostConfig.Server(List.of("/no/such/server"), server.url(), List.of("echo")));
-            servers.put("neither", new HostConfig.Server(null, null, List.of("echo")));
+            servers.put("both", server(List.of("/no/such/server"), server.url(), List.of("echo")));
+            servers.put("neither", server(null, null, List.of("echo")));
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             ByteArrayOutputStream err = new ByteArrayOutputStream();
             DiagnosticContext diagnostics = new DiagnosticContext();
@@ -170,5 +188,107 @@ class ServerConnectionsTest {
             assertThat(out.toString(StandardCharsets.UTF_8)).isEmpty();
             assertThat(diagnostics.snapshot()).containsEntry("status", "Partial Success");
         }
+    }
+
+    @Test
+    void toolPatternsMatchExactNamesAndStarsAnywhere() {
+        List<String> patterns = List.of("get_*", "list_*", "search_*", "*_read");
+
+        assertThat(ServerConnections.matches(patterns, "get_commit")).isTrue();
+        assertThat(ServerConnections.matches(patterns, "list_issues")).isTrue();
+        assertThat(ServerConnections.matches(patterns, "search_code")).isTrue();
+        assertThat(ServerConnections.matches(patterns, "issue_read")).isTrue();
+        assertThat(ServerConnections.matches(patterns, "issue_write")).isFalse();
+        assertThat(ServerConnections.matchesPattern("get_*_alert", "get_code_scanning_alert")).isTrue();
+        assertThat(ServerConnections.matchesPattern("get_*_alert", "get_commit")).isFalse();
+        assertThat(ServerConnections.matches(List.of("*"), "anything")).isTrue();
+        assertThat(ServerConnections.matches(List.of("exact"), "exact")).isTrue();
+        assertThat(ServerConnections.matches(List.of("exact"), "exactly")).isFalse();
+        assertThat(ServerConnections.matches(null, "exact")).isFalse();
+    }
+
+    @Test
+    void githubReadOnlySelectionLetsNoChangingToolThrough() {
+        List<String> configured = List.of(
+                "get_*",
+                "list_*",
+                "search_*",
+                "issue_read",
+                "pull_request_read",
+                "custom_properties_read",
+                "repository_ruleset_read");
+        JsonNode tools = JsonMapper.builder().build().readTree(ToolIndexTest.resource("/github-tools-v2.4.2.json"));
+
+        List<String> allowed = new java.util.ArrayList<>();
+        for (JsonNode tool : tools) {
+            String name = tool.path("name").stringValue();
+            boolean matched = ServerConnections.matches(configured, name);
+            boolean readOnly = tool.path("annotations").path("readOnlyHint").asBoolean(false);
+            if (matched) {
+                allowed.add(name);
+                assertThat(readOnly).as("selected tool %s is read-only", name).isTrue();
+            }
+        }
+
+        assertThat(allowed).hasSize(54);
+        assertThat(allowed)
+                .contains("get_commit", "list_issues", "search_code", "issue_read", "pull_request_read")
+                .doesNotContain("mark_all_notifications_read", "issue_write", "add_issue_comment", "delete_file");
+        for (JsonNode tool : tools) {
+            if (!tool.path("annotations").path("readOnlyHint").asBoolean(false)) {
+                assertThat(ServerConnections.matches(configured, tool.path("name").stringValue()))
+                        .as("changing tool %s is not selected", tool.path("name").stringValue())
+                        .isFalse();
+            }
+        }
+    }
+
+    @Test
+    void readOnlyPatternsAreAppliedWhenToolsAreRead() throws Exception {
+        try (FakeHttpMcpServer server = new FakeHttpMcpServer(
+                List.of(
+                        FakeHttpMcpServer.Tool.noArgs("get_echo", "Read one.", () -> "one"),
+                        FakeHttpMcpServer.Tool.noArgs("list_echo", "Read list.", () -> "list"),
+                        FakeHttpMcpServer.Tool.noArgs("search_echo", "Search.", () -> "search"),
+                        FakeHttpMcpServer.Tool.noArgs("thing_read", "Read thing.", () -> "thing"),
+                        FakeHttpMcpServer.Tool.noArgs("mark_all_notifications_read", "Changes.", () -> "changed"),
+                        FakeHttpMcpServer.Tool.noArgs("destroy", "Changes.", () -> "destroyed")),
+                "Server instructions.")) {
+            Map<String, HostConfig.Server> servers = new LinkedHashMap<>();
+            servers.put("github", server(List.of(), server.url(), List.of(
+                    "get_*", "list_*", "search_*", "issue_read", "pull_request_read")));
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            ByteArrayOutputStream err = new ByteArrayOutputStream();
+
+            try (ServerConnections connections = new ServerConnections()) {
+                connections.connect(config(servers), terminal(out, err), new DiagnosticContext());
+
+                assertThat(connections.tools())
+                        .extracting(ServerConnections.ExposedTool::qualifiedName)
+                        .containsExactly("github__get_echo", "github__list_echo", "github__search_echo");
+                assertThat(connections.isNotAllowed("github__mark_all_notifications_read")).isTrue();
+                assertThat(connections.isNotAllowed("github__destroy")).isTrue();
+                assertThat(connections.isNotAllowed("github__missing")).isFalse();
+            }
+        }
+    }
+
+    @Test
+    void longInstructionsAreCutAtTheEndOfALineInsideTheLimit() {
+        String manyLines = String.join("\n", java.util.Collections.nCopies(100, "x".repeat(30))) + "\n";
+        String cut = ServerConnections.cutInstructions(manyLines, 2000);
+
+        assertThat(cut.length()).isLessThanOrEqualTo(2000);
+        assertThat(cut).endsWith("x".repeat(30)).doesNotEndWith("\n");
+        assertThat(cut.length() % 31).isEqualTo(30);
+
+        String oneLine = "y".repeat(5000);
+        assertThat(ServerConnections.cutInstructions(oneLine, 2000)).hasSize(2000);
+
+        String surrogateAtEdge = "a".repeat(1999) + "\uD83D\uDE00" + "b";
+        String cutSurrogate = ServerConnections.cutInstructions(surrogateAtEdge, 2000);
+        assertThat(cutSurrogate).hasSize(1999);
+
+        assertThat(ServerConnections.cutInstructions("short", 2000)).isEqualTo("short");
     }
 }

@@ -1,0 +1,126 @@
+{
+  "tuning": [
+    {
+      "question": "open an issue",
+      "tool": "issue_write"
+    },
+    {
+      "question": "find issues about login failures",
+      "tool": "search_issues"
+    },
+    {
+      "question": "who changed this line",
+      "tool": "get_file_blame"
+    },
+    {
+      "question": "failed workflow logs",
+      "tool": "get_job_logs"
+    },
+    {
+      "question": "download a file's contents from a repo",
+      "tool": "get_file_contents"
+    },
+    {
+      "question": "look at a specific pull request",
+      "tool": "pull_request_read"
+    },
+    {
+      "question": "create a pull request",
+      "tool": "create_pull_request"
+    },
+    {
+      "question": "search for code snippets",
+      "tool": "search_code"
+    },
+    {
+      "question": "list commits on a branch",
+      "tool": "list_commits"
+    },
+    {
+      "question": "create a new branch",
+      "tool": "create_branch"
+    },
+    {
+      "question": "merge a pull request",
+      "tool": "merge_pull_request"
+    },
+    {
+      "question": "comment on an issue",
+      "tool": "add_issue_comment"
+    },
+    {
+      "question": "list open pull requests",
+      "tool": "list_pull_requests"
+    },
+    {
+      "question": "find a github user",
+      "tool": "search_users"
+    },
+    {
+      "question": "show my notifications",
+      "tool": "list_notifications"
+    },
+    {
+      "question": "latest release of a repo",
+      "tool": "get_latest_release"
+    },
+    {
+      "question": "list tags in a repository",
+      "tool": "list_tags"
+    },
+    {
+      "question": "show dependabot security alerts",
+      "tool": "list_dependabot_alerts"
+    },
+    {
+      "question": "search for repositories about machine learning",
+      "tool": "search_repositories"
+    },
+    {
+      "question": "list workflow runs in a repo",
+      "tool": "actions_list"
+    }
+  ],
+  "heldOut": [
+    {
+      "question": "star a repository",
+      "tool": "star_repository"
+    },
+    {
+      "question": "fork this repo",
+      "tool": "fork_repository"
+    },
+    {
+      "question": "create a gist",
+      "tool": "create_gist"
+    },
+    {
+      "question": "read a specific discussion by number",
+      "tool": "get_discussion"
+    },
+    {
+      "question": "create a new repository",
+      "tool": "create_repository"
+    },
+    {
+      "question": "update an existing issue",
+      "tool": "issue_write"
+    },
+    {
+      "question": "delete a file from the repo",
+      "tool": "delete_file"
+    },
+    {
+      "question": "find commits by message",
+      "tool": "search_commits"
+    },
+    {
+      "question": "list labels on a repo",
+      "tool": "list_label"
+    },
+    {
+      "question": "see what changed in a commit",
+      "tool": "get_commit"
+    }
+  ]
+}

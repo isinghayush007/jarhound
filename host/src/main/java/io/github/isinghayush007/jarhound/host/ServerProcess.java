@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -22,13 +23,35 @@ final class ServerProcess implements AutoCloseable {
 
     private static final Logger LOG = LoggerFactory.getLogger(ServerProcess.class);
     private static final long STOP_WAIT_MS = 2000;
+    private static final Set<String> HARMLESS_NAMES = Set.of(
+            "PATH",
+            "HOME",
+            "USER",
+            "LANG",
+            "TMPDIR",
+            "JAVA_HOME",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "NO_PROXY",
+            "ALL_PROXY",
+            "FTP_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "no_proxy",
+            "all_proxy",
+            "ftp_proxy");
+    private static final List<String> HARMLESS_PREFIXES = List.of("LC_", "MAVEN_", "DOCKER_");
 
     private final Process process;
     private final Thread stderrPump;
     private final AtomicReference<String> lastStderrLine = new AtomicReference<>();
+    private final String dockerExecutable;
+    private final String containerName;
 
-    private ServerProcess(String serverName, Process process) {
+    private ServerProcess(String serverName, Process process, String dockerExecutable, String containerName) {
         this.process = process;
+        this.dockerExecutable = dockerExecutable;
+        this.containerName = containerName;
         this.stderrPump = Thread.ofVirtual().name("mcp-stderr-" + serverName).start(() -> {
             try (var reader =
                     new BufferedReader(new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
@@ -43,22 +66,53 @@ final class ServerProcess implements AutoCloseable {
         });
     }
 
-    // The SDK's ServerParameters adds variables to the inherited environment, so the process is
-    // started here to remove the API key, whatever name it was configured under.
-    static ServerProcess start(String serverName, List<String> command, String apiKey) throws IOException {
+    // A server process gets only harmless variables plus the names its configuration lists, so
+    // secrets such as the LLM key or a GitHub token never reach a server that did not ask for them.
+    static ServerProcess start(String serverName, List<String> command, List<String> envNames) throws IOException {
         ProcessBuilder builder = new ProcessBuilder(command);
         Map<String, String> environment = builder.environment();
-        environment.remove("GEMINI_API_KEY");
-        environment.remove("JARHOUND_LLM_API_KEY");
-        environment.remove("JARHOUND_LLM_APIKEY");
-        if (apiKey != null && !apiKey.isBlank()) {
-            List<String> withKey = environment.entrySet().stream()
-                    .filter(entry -> entry.getValue() != null && entry.getValue().contains(apiKey))
-                    .map(Map.Entry::getKey)
-                    .toList();
-            withKey.forEach(environment::remove);
+        environment.clear();
+        System.getenv().forEach((key, value) -> {
+            if (isAllowed(key, envNames)) {
+                environment.put(key, value);
+            }
+        });
+        DockerRun docker = dockerRun(command);
+        return new ServerProcess(
+                serverName,
+                builder.start(),
+                docker == null ? null : docker.executable(),
+                docker == null ? null : docker.containerName());
+    }
+
+    private record DockerRun(String executable, String containerName) {
+    }
+
+    private static DockerRun dockerRun(List<String> command) {
+        if (command == null || command.size() < 3) {
+            return null;
         }
-        return new ServerProcess(serverName, builder.start());
+        String executable = command.get(0);
+        String fileName = executable.substring(executable.lastIndexOf('/') + 1);
+        if (!fileName.equals("docker") || !"run".equals(command.get(1))) {
+            return null;
+        }
+        String name = null;
+        for (int i = 2; i < command.size(); i++) {
+            String argument = command.get(i);
+            if ("--name".equals(argument) && i + 1 < command.size()) {
+                name = command.get(i + 1);
+            } else if (argument.startsWith("--name=")) {
+                name = argument.substring("--name=".length());
+            }
+        }
+        return name == null ? null : new DockerRun(executable, name);
+    }
+
+    static boolean isAllowed(String name, List<String> envNames) {
+        return HARMLESS_NAMES.contains(name)
+                || HARMLESS_PREFIXES.stream().anyMatch(name::startsWith)
+                || (envNames != null && envNames.contains(name));
     }
 
     static String describeStartFailure(Throwable failure) {
@@ -118,7 +172,28 @@ final class ServerProcess implements AutoCloseable {
                 awaitExit(descendant);
             }
         }
+        if (containerName != null) {
+            removeContainer();
+        }
         joinStderrPump();
+    }
+
+    // A killed docker CLI can leave its container running; removing it by name makes the container
+    // end with the host even when the CLI stopped answering signals.
+    private void removeContainer() {
+        try {
+            Process remove = new ProcessBuilder(dockerExecutable, "rm", "-f", containerName)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start();
+            if (!remove.waitFor(STOP_WAIT_MS, TimeUnit.MILLISECONDS)) {
+                remove.destroyForcibly();
+            }
+        } catch (IOException e) {
+            // Docker is not available any more; the container cannot be removed by name.
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private void joinStderrPump() {

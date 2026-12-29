@@ -12,6 +12,33 @@ ADVISORY_JAR="$ROOT/advisory-server/target/advisory-server.jar"
 WORKSPACE_JAR="$ROOT/workspace-server/target/workspace-server.jar"
 ADVISORY_URL="${JARHOUND_ADVISORY_URL:-http://127.0.0.1:8090/mcp}"
 
+with_github=0
+host_args=()
+for arg in "$@"; do
+  if [ "$arg" = "--github" ]; then
+    with_github=1
+  else
+    host_args+=("$arg")
+  fi
+done
+
+if [ "$with_github" = 1 ]; then
+  missing=""
+  if ! command -v docker >/dev/null 2>&1; then
+    missing="Docker"
+  fi
+  if [ -z "${GITHUB_PERSONAL_ACCESS_TOKEN:-}" ]; then
+    if [ -n "$missing" ]; then
+      missing="$missing and "
+    fi
+    missing="${missing}GITHUB_PERSONAL_ACCESS_TOKEN"
+  fi
+  if [ -n "$missing" ]; then
+    echo "./jarhound --github needs $missing. Docker must be installed, and GITHUB_PERSONAL_ACCESS_TOKEN must be a fine-grained token for one repository with issues read and write." >&2
+    exit 1
+  fi
+fi
+
 java_major() {
   "$1" -version 2>&1 | awk -F'"' '/version/ { print $2; exit }' | sed 's/^1\.//; s/[^0-9].*//'
 }
@@ -110,6 +137,7 @@ if ! advisory_answers; then
     127.0.0.1 | localhost | "")
       echo "Starting the advisory server..." >&2
       env -u GEMINI_API_KEY -u JARHOUND_LLM_API_KEY -u JARHOUND_LLM_APIKEY \
+        -u GITHUB_PERSONAL_ACCESS_TOKEN \
         SERVER_PORT="$ADVISORY_PORT" "$JAVA_BIN" -jar "$ADVISORY_JAR" >"$ROOT/advisory.log" 2>&1 &
       advisory_pid=$!
       starting_advisory=1
@@ -130,6 +158,16 @@ if ! advisory_answers; then
   esac
 fi
 
-"$JAVA_BIN" -jar "$HOST_JAR" "$@"
+if [ "$with_github" = 1 ]; then
+  if [ "${#host_args[@]}" -gt 0 ]; then
+    SPRING_PROFILES_ACTIVE="github${SPRING_PROFILES_ACTIVE:+,$SPRING_PROFILES_ACTIVE}" \
+      "$JAVA_BIN" -jar "$HOST_JAR" "${host_args[@]}"
+  else
+    SPRING_PROFILES_ACTIVE="github${SPRING_PROFILES_ACTIVE:+,$SPRING_PROFILES_ACTIVE}" \
+      "$JAVA_BIN" -jar "$HOST_JAR"
+  fi
+else
+  "$JAVA_BIN" -jar "$HOST_JAR" "$@"
+fi
 host_code=$?
 exit "$host_code"

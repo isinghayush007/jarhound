@@ -4,12 +4,22 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.Banner;
+import org.springframework.boot.WebApplicationType;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.context.ConfigurableApplicationContext;
 
 class HostConfigTest {
 
     private static HostConfig config(String baseUrl, String apiKey) {
         return new HostConfig(
-                new HostConfig.Llm(baseUrl, apiKey, "model", 1000), Map.of(), 1000, 10, 200000);
+                new HostConfig.Llm(baseUrl, apiKey, "model", 1000),
+                Map.of(),
+                1000,
+                10,
+                200000,
+                "auto",
+                128000);
     }
 
     @Test
@@ -34,5 +44,76 @@ class HostConfigTest {
         assertThat(config("http://localhost", "").llm().hasApiKey()).isFalse();
         assertThat(config("http://localhost", "  ").llm().hasApiKey()).isFalse();
         assertThat(config("http://localhost", null).llm().hasApiKey()).isFalse();
+    }
+
+    private static HostConfig load(String profile) {
+        try (ConfigurableApplicationContext context = new SpringApplicationBuilder(HostApplication.class)
+                .web(WebApplicationType.NONE)
+                .bannerMode(Banner.Mode.OFF)
+                .run("--spring.profiles.active=" + profile)) {
+            return context.getBean(HostConfig.class);
+        }
+    }
+
+    @Test
+    void defaultConfigurationHasWorkspaceAndAdvisoryAlwaysLoadedAndAutoSearch() {
+        HostConfig config = load("");
+
+        assertThat(config.toolSearchMode()).isEqualTo(HostConfig.ToolSearchMode.AUTO);
+        assertThat(config.contextBudget()).isEqualTo(128000);
+        assertThat(config.servers()).containsOnlyKeys("workspace", "advisory");
+        assertThat(config.servers().get("workspace").alwaysLoaded()).isTrue();
+        assertThat(config.servers().get("advisory").alwaysLoaded()).isTrue();
+        assertThat(config.servers().get("workspace").env()).isNull();
+    }
+
+    @Test
+    void githubProfileAddsDockerServerWithTokenEnvPatternsAndNoAlwaysLoadedTools() {
+        HostConfig config = load("github");
+
+        assertThat(config.servers()).containsOnlyKeys("workspace", "advisory", "github");
+        HostConfig.Server github = config.servers().get("github");
+        assertThat(github.command())
+                .containsExactly(
+                        "docker",
+                        "run",
+                        "-i",
+                        "--rm",
+                        "--name",
+                        github.command().get(5),
+                        "-e",
+                        "GITHUB_PERSONAL_ACCESS_TOKEN",
+                        "-e",
+                        "GITHUB_TOOLSETS=all",
+                        "ghcr.io/github/github-mcp-server:v2.4.2",
+                        "stdio");
+        assertThat(github.command().get(5)).matches("jarhound-github-[0-9a-f-]{36}");
+        assertThat(github.env()).containsExactly("GITHUB_PERSONAL_ACCESS_TOKEN");
+        assertThat(github.readOnlyTools())
+                .containsExactly(
+                        "get_*",
+                        "list_*",
+                        "search_*",
+                        "issue_read",
+                        "pull_request_read",
+                        "custom_properties_read",
+                        "repository_ruleset_read");
+        assertThat(github.alwaysLoaded()).isFalse();
+    }
+
+    @Test
+    void unknownToolSearchValueIsRefusedWithTheAllowedValues() {
+        HostConfig config = new HostConfig(
+                new HostConfig.Llm("http://localhost:1", "", "model", 1000),
+                Map.of(),
+                1000,
+                10,
+                200000,
+                "sometimes",
+                128000);
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(config::toolSearchMode)
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("auto, on or off");
     }
 }

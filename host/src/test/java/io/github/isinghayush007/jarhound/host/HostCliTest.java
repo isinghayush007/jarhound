@@ -36,6 +36,7 @@ import org.mockserver.model.ConnectionOptions;
 import org.mockserver.model.Delay;
 import org.mockserver.model.HttpRequest;
 import org.mockserver.model.HttpResponse;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -1351,15 +1352,21 @@ class HostCliTest {
     }
 
     @Test
-    void serverDoesNotSeeTheApiKeyButStillInheritsOtherEnvironment() throws Exception {
+    void serverGetsHarmlessEnvironmentAndNotTheApiKeyOrOtherSecrets() throws Exception {
         Path envFile = workDir.resolve("server-env.txt");
         List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("No server needed.", 5, 2, null)));
         Map<String, String> props = propsWithServer(
                 mockProps(), fakeServerCommand("envProbe", envFile.toString()), List.of());
-        Map<String, String> env = Map.of(
-                "GEMINI_API_KEY", "SECRET-GEMINI-KEY",
-                "JARHOUND_LLM_API_KEY", "SECRET-JARHOUND-KEY",
-                "JARHOUND_LLM_APIKEY", "SECRET-JARHOUND-ALIAS");
+        Map<String, String> env = new HashMap<>();
+        env.put("GEMINI_API_KEY", "SECRET-GEMINI-KEY");
+        env.put("JARHOUND_LLM_API_KEY", "SECRET-JARHOUND-KEY");
+        env.put("JARHOUND_LLM_APIKEY", "SECRET-JARHOUND-ALIAS");
+        env.put("GITHUB_PERSONAL_ACCESS_TOKEN", "SECRET-GITHUB-TOKEN");
+        env.put("KEEP_ME", "hello");
+        env.put("MAVEN_TEST_VARIABLE", "allowed-maven");
+        env.put("LC_TEST_VARIABLE", "allowed-locale");
+        env.put("DOCKER_TEST_VARIABLE", "allowed-docker");
+        env.put("HTTPS_PROXY", "http://proxy.test:3128");
 
         Result result = run(List.of("Ask anyway"), "", props, env);
 
@@ -1373,12 +1380,19 @@ class HostCliTest {
         String serverEnv = Files.readString(envFile);
         assertThat(serverEnv)
                 .contains("PATH=")
+                .contains("MAVEN_TEST_VARIABLE=allowed-maven")
+                .contains("LC_TEST_VARIABLE=allowed-locale")
+                .contains("DOCKER_TEST_VARIABLE=allowed-docker")
+                .contains("HTTPS_PROXY=http://proxy.test:3128")
+                .doesNotContain("KEEP_ME=")
                 .doesNotContain("GEMINI_API_KEY=")
                 .doesNotContain("JARHOUND_LLM_API_KEY=")
                 .doesNotContain("JARHOUND_LLM_APIKEY=")
+                .doesNotContain("GITHUB_PERSONAL_ACCESS_TOKEN=")
                 .doesNotContain("SECRET-GEMINI-KEY")
                 .doesNotContain("SECRET-JARHOUND-KEY")
-                .doesNotContain("SECRET-JARHOUND-ALIAS");
+                .doesNotContain("SECRET-JARHOUND-ALIAS")
+                .doesNotContain("SECRET-GITHUB-TOKEN");
         List<String> startup = startupDiagnosticLines(result.log());
         assertThat(startup).hasSize(1);
         assertThat(startup.get(0)).contains("status=\"Partial Success\"");
@@ -1405,10 +1419,31 @@ class HostCliTest {
         String serverEnv = Files.readString(envFile);
         assertThat(serverEnv)
                 .contains("PATH=")
-                .contains("KEEP_ME=hello")
+                .doesNotContain("KEEP_ME=")
                 .doesNotContain("JARHOUND_LLM_APIKEY=")
                 .doesNotContain("OTHER_SECRET=")
                 .doesNotContain("SECRET-ALIAS-KEY");
+    }
+
+    @Test
+    void serverGetsTheEnvironmentNamesItsOwnListNames() throws Exception {
+        Path envFile = workDir.resolve("named-env.txt");
+        List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("No server needed.", 5, 2, null)));
+        Map<String, String> props = propsWithServer(
+                mockProps(), fakeServerCommand("envProbe", envFile.toString()), List.of());
+        props.put("jarhound.servers.workspace.env[0]", "GITHUB_PERSONAL_ACCESS_TOKEN");
+        Map<String, String> env = Map.of(
+                "GITHUB_PERSONAL_ACCESS_TOKEN", "github-token-123",
+                "UNLISTED_SECRET", "do-not-pass");
+
+        Result result = run(List.of("Ask anyway"), "", props, env);
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(seen).hasSize(1);
+        assertThat(Files.readString(envFile))
+                .contains("GITHUB_PERSONAL_ACCESS_TOKEN=github-token-123")
+                .doesNotContain("UNLISTED_SECRET=")
+                .doesNotContain("do-not-pass");
     }
 
     @Test
@@ -2682,6 +2717,319 @@ class HostCliTest {
                     .contains("/plan_upgrades <service> (workspace)")
                     .contains("workspace repo://services");
             assertThat(result.stderr()).contains("Server advisory did not answer:");
+        }
+    }
+
+    private static List<FakeHttpMcpServer.Tool> fixtureHttpTools() {
+        JsonNode root = JSON.readTree(ToolIndexTest.resource("/github-tools-v2.4.2.json"));
+        List<FakeHttpMcpServer.Tool> tools = new ArrayList<>();
+        root.forEach(node -> {
+            String name = node.path("name").stringValue();
+            String description = node.path("description").stringValue();
+            Map<String, Object> schema = JSON.treeToValue(
+                    node.path("inputSchema"), new TypeReference<Map<String, Object>>() {});
+            tools.add(new FakeHttpMcpServer.Tool(name, description, schema, arguments -> name + " called"));
+        });
+        return tools;
+    }
+
+    private static List<FakeHttpMcpServer.Tool> smallSearchTools() {
+        return List.of(
+                FakeHttpMcpServer.Tool.noArgs("widget_one", "Handles widget one.", () -> "widget one result"),
+                FakeHttpMcpServer.Tool.noArgs("widget_two", "Handles widget two.", () -> "widget two result"),
+                FakeHttpMcpServer.Tool.noArgs("widget_three", "Handles widget three.", () -> "widget three result"),
+                FakeHttpMcpServer.Tool.noArgs("widget_four", "Handles widget four.", () -> "widget four result"),
+                FakeHttpMcpServer.Tool.noArgs("widget_five", "Handles widget five.", () -> "widget five result"),
+                FakeHttpMcpServer.Tool.noArgs("gadget_a", "Handles gadget alpha.", () -> "gadget a result"),
+                FakeHttpMcpServer.Tool.noArgs("gadget_b", "Handles gadget beta.", () -> "gadget b result"));
+    }
+
+    private static List<String> requestedToolNames(JsonNode request) {
+        List<String> names = new ArrayList<>();
+        request.path("tools")
+                .forEach(tool -> names.add(tool.path("function").path("name").stringValue()));
+        return names;
+    }
+
+    private Map<String, String> searchOnProps(FakeHttpMcpServer server, List<String> readOnly, String mode) {
+        Map<String, String> props = new HashMap<>(propsWithAdvisory(mockProps(), server, readOnly));
+        props.put("jarhound.servers.advisory.always-loaded", "false");
+        props.put("jarhound.tool-search", mode);
+        return props;
+    }
+
+    @Test
+    void searchOffSendsAllToolDefinitions() throws Exception {
+        try (FakeHttpMcpServer github = new FakeHttpMcpServer(fixtureHttpTools(), "GitHub instructions.")) {
+            Map<String, String> props = propsWithAdvisory(mockProps(), github, List.of("*"));
+            props.put("jarhound.tool-search", "off");
+            List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("Done.", 5, 2, null)));
+
+            Result result = run(List.of("What can you do?"), "", props, Map.of());
+
+            assertThat(result.exitCode()).isZero();
+            assertThat(seen).hasSize(1);
+            JsonNode request = JSON.readTree(seen.get(0).body());
+            List<String> names = requestedToolNames(request);
+            assertThat(names).hasSize(99);
+            assertThat(names)
+                    .startsWith("workspace__list_services", "workspace__list_dependencies", "advisory__actions_get")
+                    .doesNotContain(ToolSearch.NAME);
+            assertThat(request.path("messages").get(0).path("content").stringValue())
+                    .doesNotContain("search_tools");
+            List<String> lines = questionDiagnosticLines(result.log());
+            assertThat(lines).hasSize(1);
+            assertThat(lines.get(0))
+                    .contains("status=\"Success\"")
+                    .contains("tools-total=\"99\"")
+                    .contains("tools-loaded=\"99\"")
+                    .contains("tool-definition-chars=\"" + JSON.writeValueAsString(request.path("tools")).length() + "\"")
+                    .contains("tool-searches=\"0\"");
+        }
+    }
+
+    @Test
+    void searchOnSendsTheFewThenAddsFiveThenTwoMoreAtTheEnd() throws Exception {
+        try (FakeHttpMcpServer server = new FakeHttpMcpServer(smallSearchTools(), "Small search server.")) {
+            Map<String, String> props = searchOnProps(server, List.of("*"), "on");
+            String firstSearch = toolCallsAnswer(
+                    "[" + functionCall("s1", ToolSearch.NAME, jsonString("{\"query\":\"widget\"}")) + "]", 10, 2);
+            String secondSearch = toolCallsAnswer(
+                    "[" + functionCall("s2", ToolSearch.NAME, jsonString("{\"query\":\"gadget\"}")) + "]", 10, 2);
+            List<Seen> seen = replyWith(n -> switch (n) {
+                case 0 -> jsonResponse(200, firstSearch);
+                case 1 -> jsonResponse(200, secondSearch);
+                default -> jsonResponse(200, chatAnswer("Found them.", 20, 3, null));
+            });
+
+            Result result = run(List.of("Find tools"), "", props, Map.of());
+
+            assertThat(result.exitCode()).isZero();
+            assertThat(result.stdout()).isEqualTo("Found them.\n");
+            assertThat(result.stderr().lines().toList())
+                    .containsExactly(
+                            "search_tools {\"query\":\"widget\"}",
+                            "search_tools {\"query\":\"gadget\"}");
+            assertThat(seen).hasSize(3);
+            List<String> first = requestedToolNames(JSON.readTree(seen.get(0).body()));
+            List<String> second = requestedToolNames(JSON.readTree(seen.get(1).body()));
+            List<String> third = requestedToolNames(JSON.readTree(seen.get(2).body()));
+            assertThat(first)
+                    .containsExactly(
+                            "workspace__list_services",
+                            "workspace__list_dependencies",
+                            ToolSearch.NAME);
+            assertThat(second).hasSize(first.size() + 5);
+            assertThat(second.subList(0, first.size())).isEqualTo(first);
+            assertThat(second.subList(first.size(), second.size()))
+                    .containsExactlyInAnyOrder(
+                            "advisory__widget_one",
+                            "advisory__widget_two",
+                            "advisory__widget_three",
+                            "advisory__widget_four",
+                            "advisory__widget_five");
+            assertThat(third).hasSize(second.size() + 2);
+            assertThat(third.subList(0, second.size())).isEqualTo(second);
+            assertThat(third.subList(second.size(), third.size()))
+                    .containsExactlyInAnyOrder("advisory__gadget_a", "advisory__gadget_b");
+            JsonNode secondMessages = JSON.readTree(seen.get(1).body()).path("messages");
+            String searchResult = secondMessages.get(secondMessages.size() - 1).path("content").stringValue();
+            assertThat(searchResult.lines().toList()).hasSize(5);
+            assertThat(searchResult)
+                    .contains("advisory__widget_one (server: advisory): Handles widget one.")
+                    .doesNotContain("\n\n");
+            String system = JSON.readTree(seen.get(0).body()).path("messages").get(0).path("content").stringValue();
+            assertThat(system)
+                    .contains("More tools can be found with search_tools")
+                    .contains("workspace")
+                    .contains("advisory (Small search server.)");
+            List<String> lines = questionDiagnosticLines(result.log());
+            assertThat(lines).hasSize(1);
+            assertThat(lines.get(0))
+                    .contains("status=\"Success\"")
+                    .contains("tools-total=\"10\"")
+                    .contains("tools-loaded=\"10\"")
+                    .contains("tool-definition-chars=\""
+                            + JSON.writeValueAsString(JSON.readTree(seen.get(2).body()).path("tools")).length()
+                            + "\"")
+                    .contains("tool-searches=\"2\"")
+                    .contains("tool-calls=\"2\"")
+                    .contains("tool-errors=\"0\"");
+        }
+    }
+
+    @Test
+    void callingAnAllowedButUnloadedToolRunsItAndLoadsIt() throws Exception {
+        try (FakeHttpMcpServer server = new FakeHttpMcpServer(smallSearchTools(), "Small search server.")) {
+            Map<String, String> props = searchOnProps(server, List.of("*"), "on");
+            String call = toolCallsAnswer(
+                    "[" + functionCall("c1", "advisory__widget_one", "{}") + "]", 10, 2);
+            List<Seen> seen = replyWith(n -> jsonResponse(
+                    200, n == 0 ? call : chatAnswer("Ran it.", 20, 3, null)));
+
+            Result result = run(List.of("Run widget one"), "", props, Map.of());
+
+            assertThat(result.exitCode()).isZero();
+            assertThat(result.stdout()).isEqualTo("Ran it.\n");
+            assertThat(seen).hasSize(2);
+            List<String> first = requestedToolNames(JSON.readTree(seen.get(0).body()));
+            List<String> second = requestedToolNames(JSON.readTree(seen.get(1).body()));
+            assertThat(first).doesNotContain("advisory__widget_one");
+            assertThat(second).hasSize(first.size() + 1);
+            assertThat(second.subList(0, first.size())).isEqualTo(first);
+            assertThat(second.get(second.size() - 1)).isEqualTo("advisory__widget_one");
+            JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
+            assertThat(messages.get(messages.size() - 1).path("content").stringValue())
+                    .isEqualTo("widget one result");
+            assertThat(questionDiagnosticLines(result.log()).get(0))
+                    .contains("status=\"Success\"")
+                    .contains("tool-calls=\"1\"")
+                    .contains("tool-errors=\"0\"")
+                    .contains("tools-loaded=\"" + second.size() + "\"");
+        }
+    }
+
+    @Test
+    void searchFindsNothingAndNamesTheServersAndWhatTheyAreAbout() throws Exception {
+        try (FakeHttpMcpServer server = new FakeHttpMcpServer(smallSearchTools(), "Advisory widgets for tests.")) {
+            Map<String, String> props = searchOnProps(server, List.of("*"), "on");
+            String call = toolCallsAnswer(
+                    "[" + functionCall("s1", ToolSearch.NAME, jsonString("{\"query\":\"zzzzzzzz\"}")) + "]", 10, 2);
+            List<Seen> seen = replyWith(n -> jsonResponse(
+                    200, n == 0 ? call : chatAnswer("No tools.", 20, 3, null)));
+
+            Result result = run(List.of("Find nothing"), "", props, Map.of());
+
+            assertThat(result.exitCode()).isZero();
+            assertThat(seen).hasSize(2);
+            JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
+            String toolMessage = messages.get(messages.size() - 1).path("content").stringValue();
+            assertThat(toolMessage)
+                    .startsWith("No tools matched \"zzzzzzzz\".")
+                    .contains("\n- workspace: Call `list_services` first")
+                    .contains("\n- advisory: Advisory widgets for tests.");
+            assertThat(requestedToolNames(JSON.readTree(seen.get(1).body())))
+                    .isEqualTo(requestedToolNames(JSON.readTree(seen.get(0).body())));
+        }
+    }
+
+    @Test
+    void searchToolWithBadArgumentsGetsAValidationError() throws Exception {
+        try (FakeHttpMcpServer server = new FakeHttpMcpServer(smallSearchTools(), "Small search server.")) {
+            Map<String, String> props = searchOnProps(server, List.of("*"), "on");
+            String call = toolCallsAnswer(
+                    "[" + functionCall("s1", ToolSearch.NAME, "{}") + "]", 10, 2);
+            List<Seen> seen = replyWith(n -> jsonResponse(
+                    200, n == 0 ? call : chatAnswer("Fixed.", 20, 3, null)));
+
+            Result result = run(List.of("Bad search"), "", props, Map.of());
+
+            assertThat(result.exitCode()).isZero();
+            assertThat(seen).hasSize(2);
+            JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
+            assertThat(messages.get(messages.size() - 1).path("content").stringValue())
+                    .startsWith("Error:")
+                    .contains("input schema");
+            assertThat(questionDiagnosticLines(result.log()).get(0))
+                    .contains("status=\"Success\"")
+                    .contains("tool-errors=\"1\"")
+                    .contains("tool-searches=\"1\"");
+        }
+    }
+
+    @Test
+    void failedQuestionRollsBackHistoryButLoadedToolsStay() throws Exception {
+        try (FakeHttpMcpServer server = new FakeHttpMcpServer(smallSearchTools(), "Small search server.")) {
+            Map<String, String> props = searchOnProps(server, List.of("*"), "on");
+            String firstSearch = toolCallsAnswer(
+                    "[" + functionCall("s1", ToolSearch.NAME, jsonString("{\"query\":\"widget\"}")) + "]", 10, 2);
+            String cutOff = """
+                    {"id":"chatcmpl-test","choices":[{"index":0,"message":{"role":"assistant","content":"Partial answer."},"finish_reason":"length"}],
+                     "usage":{"prompt_tokens":10,"completion_tokens":5}}
+                    """;
+            List<Seen> seen = replyWith(n -> switch (n) {
+                case 0 -> jsonResponse(200, firstSearch);
+                case 1 -> jsonResponse(200, cutOff);
+                default -> jsonResponse(200, chatAnswer("Second answer.", 20, 3, null));
+            });
+
+            Result result = run(List.of(), "First question?\nSecond question?\nexit\n", props, Map.of());
+
+            assertThat(result.exitCode()).isZero();
+            assertThat(result.stdout()).isEqualTo("Second answer.\n");
+            assertThat(result.stderr()).contains("cut off by the token limit");
+            assertThat(seen).hasSize(3);
+            JsonNode secondQuestion = JSON.readTree(seen.get(2).body());
+            assertThat(secondQuestion.path("messages").size()).isEqualTo(2);
+            assertThat(secondQuestion.path("messages").get(1).path("content").stringValue())
+                    .isEqualTo("Second question?");
+            assertThat(requestedToolNames(secondQuestion))
+                    .contains(
+                            "advisory__widget_one",
+                            "advisory__widget_two",
+                            "advisory__widget_three",
+                            "advisory__widget_four",
+                            "advisory__widget_five");
+            List<String> lines = questionDiagnosticLines(result.log());
+            assertThat(lines).hasSize(2);
+            assertThat(lines.get(0)).contains("status=\"Failure\"");
+            assertThat(lines.get(1))
+                    .contains("status=\"Success\"")
+                    .contains("tools-loaded=\"8\"");
+        }
+    }
+
+    @Test
+    void longServerInstructionsAreCutAtALineEndAndLogged() throws Exception {
+        StringBuilder instructions = new StringBuilder();
+        for (int i = 0; i < 100; i++) {
+            instructions.append("line-").append(i).append(' ').append("x".repeat(80)).append('\n');
+        }
+        String full = instructions.toString();
+        try (FakeHttpMcpServer server = new FakeHttpMcpServer(List.of(), full)) {
+            Map<String, String> props = searchOnProps(server, List.of(), "off");
+            List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("Done.", 5, 2, null)));
+
+            Result result = run(List.of("Ask"), "", props, Map.of());
+
+            assertThat(result.exitCode()).isZero();
+            assertThat(seen).hasSize(1);
+            String expected = ServerConnections.cutInstructions(full, ServerConnections.INSTRUCTION_LIMIT);
+            assertThat(expected.length()).isLessThanOrEqualTo(2000);
+            String system = JSON.readTree(seen.get(0).body()).path("messages").get(0).path("content").stringValue();
+            assertThat(system)
+                    .contains("advisory: " + expected + "\n")
+                    .doesNotContain("line-99");
+            assertThat(result.log())
+                    .contains("Cut instructions of server advisory from " + full.length()
+                            + " to " + expected.length() + " characters");
+        }
+    }
+
+    @Test
+    void ownToolsHaveExamplesAndSearchFindsWorkspaceTools() throws Exception {
+        try (FakeHttpMcpServer server = new FakeHttpMcpServer(List.of(), "Empty server.")) {
+            Map<String, String> props = searchOnProps(server, List.of(), "on");
+            String call = toolCallsAnswer(
+                    "[" + functionCall("s1", ToolSearch.NAME,
+                            jsonString("{\"query\":\"maven dependencies of a service\"}")) + "]",
+                    10,
+                    2);
+            List<Seen> seen = replyWith(n -> jsonResponse(
+                    200, n == 0 ? call : chatAnswer("Done.", 20, 3, null)));
+
+            Result result = run(List.of("Find workspace tool"), "", props, Map.of());
+
+            assertThat(result.exitCode()).isZero();
+            assertThat(seen).hasSize(2);
+            JsonNode first = JSON.readTree(seen.get(0).body());
+            first.path("tools").forEach(tool -> assertThat(
+                            tool.path("function").path("description").stringValue())
+                    .as("description of %s", tool.path("function").path("name").stringValue())
+                    .contains("Example arguments"));
+            JsonNode messages = JSON.readTree(seen.get(1).body()).path("messages");
+            assertThat(messages.get(messages.size() - 1).path("content").stringValue())
+                    .contains("workspace__list_dependencies (server: workspace):");
         }
     }
 }

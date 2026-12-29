@@ -1,8 +1,6 @@
 package io.github.isinghayush007.jarhound.host;
 
 import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticContext;
-import io.modelcontextprotocol.json.McpJsonDefaults;
-import io.modelcontextprotocol.json.schema.JsonSchemaValidator;
 import io.modelcontextprotocol.modern.McpSchema.AudioContent;
 import io.modelcontextprotocol.modern.McpSchema.CallToolResult;
 import io.modelcontextprotocol.modern.McpSchema.Content;
@@ -10,7 +8,6 @@ import io.modelcontextprotocol.modern.McpSchema.EmbeddedResource;
 import io.modelcontextprotocol.modern.McpSchema.ImageContent;
 import io.modelcontextprotocol.modern.McpSchema.ResourceLink;
 import io.modelcontextprotocol.modern.McpSchema.TextContent;
-import io.modelcontextprotocol.modern.McpSchema.Tool;
 import io.modelcontextprotocol.modern.client.McpTimeoutException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -21,18 +18,15 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
-import tools.jackson.databind.node.ObjectNode;
 
 /** Finds, checks, runs and turns MCP tool calls into messages for the LLM. */
 final class ToolCalls {
 
     static final int TOOL_RESULT_LIMIT = 50_000;
     private static final JsonMapper JSON = JsonMapper.builder().build();
-    private static final JsonSchemaValidator VALIDATOR = McpJsonDefaults.getSchemaValidator();
     private static final int TERMINAL_LINE_LIMIT = 120;
 
     record ToolCall(String id, String name, String arguments) {
@@ -43,18 +37,41 @@ final class ToolCalls {
 
     private final ServerConnections servers;
     private final Terminal terminal;
-    private final Map<String, ServerConnections.ExposedTool> tools = new LinkedHashMap<>();
-    private final ArrayNode definitions;
+    private final OfferedTools offered;
+    private final ToolSearch toolSearch;
+    private final Map<String, HostTool> hostTools = new LinkedHashMap<>();
 
-    ToolCalls(ServerConnections servers, Terminal terminal) {
+    ToolCalls(ServerConnections servers, Terminal terminal, HostConfig.ToolSearchMode toolSearchMode, int contextBudget) {
         this.servers = servers;
         this.terminal = terminal;
-        servers.tools().forEach(tool -> tools.put(tool.qualifiedName(), tool));
-        this.definitions = buildDefinitions();
+        this.offered = new OfferedTools(servers.tools(), toolSearchMode, contextBudget);
+        if (offered.searchEnabled()) {
+            this.toolSearch = new ToolSearch(new ToolIndex(servers.tools()), offered, servers.serverDescriptions());
+            addHostTool(toolSearch.hostTool());
+        } else {
+            this.toolSearch = null;
+        }
+    }
+
+    private void addHostTool(HostTool hostTool) {
+        hostTools.put(hostTool.definition().name(), hostTool);
+        offered.addHostTool(hostTool);
     }
 
     ArrayNode definitions() {
-        return definitions;
+        return offered.definitions();
+    }
+
+    boolean searchEnabled() {
+        return offered.searchEnabled();
+    }
+
+    String searchPrompt() {
+        return toolSearch == null ? "" : toolSearch.promptSentence();
+    }
+
+    int totalTools() {
+        return offered.totalToolCount();
     }
 
     /** Reads the tool calls from the LLM's assistant message, keeping their order and raw arguments. */
@@ -88,6 +105,9 @@ final class ToolCalls {
         if (calls.isEmpty()) {
             return List.of();
         }
+        if (offered.searchEnabled()) {
+            calls.stream().map(call -> offered.allowedTool(call.name())).forEach(offered::load);
+        }
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             List<Future<ToolResult>> futures = calls.stream()
                     .map(call -> executor.submit(() -> execute(call, diagnostics)))
@@ -109,26 +129,24 @@ final class ToolCalls {
     }
 
     private ToolResult execute(ToolCall call, DiagnosticContext diagnostics) {
-        ServerConnections.ExposedTool tool = tools.get(call.name());
+        HostTool hostTool = hostTools.get(call.name());
+        if (hostTool != null) {
+            return executeHostTool(call, hostTool, diagnostics);
+        }
+        ServerConnections.ExposedTool tool = offered.allowedTool(call.name());
         if (tool == null) {
             String message = servers.isNotAllowed(call.name())
                     ? "Error: tool \"" + call.name() + "\" is not allowed."
                     : "Error: unknown tool \"" + call.name() + "\".";
             return toolResult(call.id(), message, true);
         }
-        Map<String, Object> arguments;
-        try {
-            arguments = parseArguments(call.arguments());
-        } catch (IllegalArgumentException e) {
-            return toolResult(call.id(), "Error: " + e.getMessage(), true);
-        }
-        String validationError = validate(tool.definition(), arguments);
-        if (validationError != null) {
-            return toolResult(call.id(), "Error: " + validationError, true);
+        ToolInput.Parsed input = ToolInput.parse(call.arguments(), tool.definition());
+        if (input.error() != null) {
+            return toolResult(call.id(), "Error: " + input.error(), true);
         }
         try {
             CallToolResult result =
-                    servers.callTool(tool.server(), tool.definition().name(), arguments, diagnostics);
+                    servers.callTool(tool.server(), tool.definition().name(), input.arguments(), diagnostics);
             if (Boolean.TRUE.equals(result.isError())) {
                 String text = contentText(result);
                 return toolResult(call.id(), text.isEmpty() ? "Error: tool returned an error." : text, true);
@@ -138,6 +156,19 @@ final class ToolCalls {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
+            return toolResult(call.id(), "Error: " + failureReason(e), true);
+        }
+    }
+
+    private ToolResult executeHostTool(ToolCall call, HostTool hostTool, DiagnosticContext diagnostics) {
+        ToolInput.Parsed input = ToolInput.parse(call.arguments(), hostTool.definition());
+        if (input.error() != null) {
+            return toolResult(call.id(), "Error: " + input.error(), true);
+        }
+        try {
+            HostTool.Result result = hostTool.call().apply(input.arguments(), diagnostics);
+            return toolResult(call.id(), result.content(), result.error());
+        } catch (RuntimeException e) {
             return toolResult(call.id(), "Error: " + failureReason(e), true);
         }
     }
@@ -157,44 +188,6 @@ final class ToolCalls {
         int omitted = text.length() - end;
         return text.substring(0, end)
                 + "\n[cut: " + String.format(Locale.ROOT, "%,d", omitted) + " more characters left out]";
-    }
-
-    private static Map<String, Object> parseArguments(String arguments) {
-        if (arguments == null || arguments.isBlank()) {
-            return Map.of();
-        }
-        JsonNode root;
-        try {
-            root = JSON.readTree(arguments);
-        } catch (RuntimeException e) {
-            throw new IllegalArgumentException(
-                    "arguments are not valid JSON: " + LlmErrors.oneLine(e.getMessage()));
-        }
-        if (root == null || !root.isObject()) {
-            throw new IllegalArgumentException("arguments must be a JSON object.");
-        }
-        try {
-            return JSON.treeToValue(root, new TypeReference<Map<String, Object>>() {});
-        } catch (RuntimeException e) {
-            throw new IllegalArgumentException("arguments could not be read: " + LlmErrors.oneLine(e.getMessage()));
-        }
-    }
-
-    private static String validate(Tool tool, Map<String, Object> arguments) {
-        Map<String, Object> schema = tool.inputSchema() == null ? Map.of("type", "object") : tool.inputSchema();
-        try {
-            JsonSchemaValidator.ValidationResponse response = VALIDATOR.validate(schema, arguments);
-            if (response == null || response.valid()) {
-                return null;
-            }
-            String message = response.errorMessage();
-            if (message == null || message.isBlank()) {
-                return "arguments do not match the tool's input schema";
-            }
-            return "arguments do not match the tool's input schema: " + LlmErrors.oneLine(message);
-        } catch (RuntimeException e) {
-            return "arguments could not be validated: " + LlmErrors.oneLine(e.getMessage());
-        }
     }
 
     private static String contentText(CallToolResult result) {
@@ -252,24 +245,5 @@ final class ToolCalls {
             line = line.substring(0, TERMINAL_LINE_LIMIT);
         }
         terminal.status(line);
-    }
-
-    private ArrayNode buildDefinitions() {
-        ArrayNode built = JSON.createArrayNode();
-        for (ServerConnections.ExposedTool exposed : tools.values()) {
-            Tool tool = exposed.definition();
-            ObjectNode wrapper = JSON.createObjectNode();
-            wrapper.put("type", "function");
-            ObjectNode function = wrapper.putObject("function");
-            function.put("name", exposed.qualifiedName());
-            if (tool.description() != null && !tool.description().isBlank()) {
-                function.put("description", tool.description());
-            }
-            Map<String, Object> schema =
-                    tool.inputSchema() == null ? Map.of("type", "object", "properties", Map.of()) : tool.inputSchema();
-            function.set("parameters", JSON.valueToTree(schema));
-            built.add(wrapper);
-        }
-        return built;
     }
 }
