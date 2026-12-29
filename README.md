@@ -22,7 +22,7 @@ Warning: Maven can load extensions from a project (`.mvn/`, build extensions), s
 | Resource template | `repo://{service}/pom.xml` | The raw `pom.xml` of one service, as XML. |
 | Resource template | `repo://{service}/dependencies` | The dependency list of one service as JSON, the same content as `list_dependencies`. |
 | Prompt | `plan_upgrades` | Starts an upgrade plan for one service, with the required `service` argument. |
-| Completion | `service` argument of `plan_upgrades` and both templates | Completes service names as the user types, ignoring case. |
+| Completion | `service` argument of `plan_upgrades` and both templates | Completes service names or paths as the user types, ignoring case. |
 
 ## Build
 
@@ -49,23 +49,33 @@ Trimmed output (server log lines are omitted; `...` marks where long lines are s
 
 ```text
 sent: {"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",...}}}
-received: {"jsonrpc":"2.0","id":1,"result":{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{"listChanged":false}},"instructions":"Call `list_services` first to find the Maven services in the workspace folder.",...}}
+received: {"jsonrpc":"2.0","id":1,"result":{"supportedVersions":["2026-07-28"],"capabilities":{"completions":{},"prompts":{"listChanged":false},"resources":{"subscribe":false,"listChanged":false},"tools":{"listChanged":false}},"instructions":"Call `list_services` first to find the Maven services in the workspace folder, then `list_dependencies` to list the dependencies of one of them.",...}}
 server/discover
   server: jarhound-workspace-server 0.1.0-SNAPSHOT
   supportedVersions: 2026-07-28
   capabilities:
     {
+      "completions" : { },
+      "prompts" : {
+        "listChanged" : false
+      },
+      "resources" : {
+        "subscribe" : false,
+        "listChanged" : false
+      },
       "tools" : {
         "listChanged" : false
       }
     }
-  instructions: Call `list_services` first to find the Maven services in the workspace folder.
+  instructions: Call `list_services` first to find the Maven services in the workspace folder, then `list_dependencies` to list the dependencies of one of them.
 
 sent: {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",...}}}
-received: {"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"list_services",...}],"ttlMs":300000,"cacheScope":"private","resultType":"complete",...}}
-tools/list (1 tool)
+received: {"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"list_services",...},{"name":"list_dependencies",...}],"ttlMs":300000,"cacheScope":"private","resultType":"complete",...}}
+tools/list (2 tools)
   list_services
     List the Maven projects (services) under the workspace folder. ...
+  list_dependencies
+    List the resolved Maven dependencies of one service: ...
 
 sent: {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",...},"name":"list_services","arguments":{}}}
 received: {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"{\"services\":[{\"name\":\"inventory-service\",...}]}"}],"structuredContent":{"services":[{"name":"inventory-service",...}],"problems":[]},"resultType":"complete",...}}
