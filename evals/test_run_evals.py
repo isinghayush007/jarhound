@@ -12,6 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import report  # noqa: E402
+import run_evals  # noqa: E402
 
 RUN_EVALS = Path(__file__).resolve().parent / "run_evals.py"
 TASK_ID = "no-tool-log4shell"
@@ -504,17 +505,33 @@ class RunEvalsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.records("connected")[0]["diagnostics"]["total-latency-ms"], "1200")
 
-    def test_the_host_finds_the_workspace_server_in_its_working_folder(self):
+    def test_the_host_finds_the_repository_folders_it_needs_in_its_working_folder(self):
         seen = self.root / "seen"
         script = self.root / "look.py"
         script.write_text(
             "import os\nfrom pathlib import Path\n"
-            f"Path({str(seen)!r}).write_text(os.path.realpath('workspace-server'))\nprint('ANSWER: x')\n",
+            f"Path({str(seen)!r}).write_text(os.path.realpath('workspace-server') + ' '"
+            " + os.path.realpath('config'))\nprint('ANSWER: x')\n",
             encoding="utf-8",
         )
         self.script = script
         self.run_evals(["--tasks", TASK_ID, "--runs", "1", "--name", "folder"])
-        self.assertEqual(seen.read_text(encoding="utf-8"), str(RUN_EVALS.parent.parent / "workspace-server"))
+        root = RUN_EVALS.parent.parent
+        self.assertEqual(seen.read_text(encoding="utf-8"), f"{root / 'workspace-server'} {root / 'config'}")
+
+    def test_questions_about_github_run_only_with_the_github_option(self):
+        tasks, by_id = run_evals.load_tasks()
+        without = {task["id"] for task in run_evals.select_tasks(tasks, by_id, None)}
+        self.assertNotIn("github-pr-size", without)
+        self.assertEqual(len(run_evals.select_tasks(tasks, by_id, None, github=True)), len(tasks))
+        self.assertEqual(run_evals.select_tasks(tasks, by_id, "github-pr-size", True), [by_id["github-pr-size"]])
+        with self.assertRaisesRegex(run_evals.EvalError, "add --github"):
+            run_evals.select_tasks(tasks, by_id, "github-pr-size")
+
+        self.write_behaviours([{"kind": "answer", "answer": RIGHT_ANSWER}])
+        result = self.run_evals(["--github", "--name", "token"], extra_env={"GITHUB_PERSONAL_ACCESS_TOKEN": ""})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("GITHUB_PERSONAL_ACCESS_TOKEN", result.stderr)
 
     def test_unknown_task_id_fails_cleanly(self):
         self.write_behaviours([{"kind": "answer", "answer": RIGHT_ANSWER}])

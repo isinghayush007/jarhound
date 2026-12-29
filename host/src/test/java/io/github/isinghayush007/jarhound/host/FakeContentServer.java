@@ -120,6 +120,49 @@ public final class FakeContentServer {
                                                     "echo: " + request.arguments().get("value"))
                                             .build())
                                     .build())));
+            Map<String, Object> noArgs = Map.of("type", "object", "additionalProperties", false);
+            add("embedded_text", noArgs, "Returns an embedded text resource.", CallToolResult.builder()
+                    .addContent(EmbeddedResource.builder(TextResourceContents.builder(
+                                    "repo://octocat/hello-world/contents/sandbox/Dockerfile",
+                                    "FROM python:3.14-slim\n")
+                            .mimeType("text/plain")
+                            .build())
+                            .build())
+                    .build());
+            add("embedded_binary", noArgs, "Returns an embedded binary resource.", CallToolResult.builder()
+                    .addContent(EmbeddedResource.builder(BlobResourceContents.builder(
+                                    "repo://octocat/hello-world/contents/logo.png", "AAECAw==")
+                            .mimeType("image/png")
+                            .build())
+                            .build())
+                    .build());
+            add("resource_link", noArgs, "Returns a resource link.", CallToolResult.builder()
+                    .addContent(ResourceLink.builder(
+                                    "repo://octocat/hello-world/contents/README.md", "README.md")
+                            .build())
+                    .build());
+            add("file_contents", noArgs, "Returns the shape of GitHub get_file_contents.", CallToolResult.builder()
+                    .addContent(TextContent.builder("successfully downloaded text file (SHA: abc123)").build())
+                    .addContent(EmbeddedResource.builder(TextResourceContents.builder(
+                                    "repo://octocat/hello-world/contents/sandbox/Dockerfile",
+                                    "FROM python:3.14-slim\n")
+                            .mimeType("text/plain")
+                            .build())
+                            .build())
+                    .build());
+        }
+
+        private void add(
+                String name, Map<String, Object> schema, String description, CallToolResult result) {
+            Tool tool = Tool.builder(name, schema)
+                    .description(description)
+                    .annotations(ToolAnnotations.builder().readOnlyHint(true).build())
+                    .build();
+            tools.put(
+                    name,
+                    McpSyncTool.of(
+                            tool,
+                            (context, request) -> McpSyncResponse.<CallToolOutcome>result(result)));
         }
 
         @Override

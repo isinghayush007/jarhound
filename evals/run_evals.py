@@ -332,8 +332,9 @@ def run_host(command, question, environment, timeout):
     """Runs one question in a fresh temporary folder and returns what the host produced."""
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="jarhound-eval-") as folder:
-        # The host's configuration names this server's jar relative to the working folder.
-        (Path(folder) / "workspace-server").symlink_to(REPO_ROOT / "workspace-server")
+        # The host's configuration names these relative to the working folder.
+        for name in ("workspace-server", "config"):
+            (Path(folder) / name).symlink_to(REPO_ROOT / name)
         try:
             process = subprocess.Popen(
                 command + [question],
@@ -497,16 +498,20 @@ def load_tasks(path=TASKS_FILE):
     return tasks, {task["id"]: task for task in tasks}
 
 
-def select_tasks(tasks, by_id, requested):
+def select_tasks(tasks, by_id, requested, github=False):
+    """Returns the requested tasks, or all; the ones about GitHub only when its server is connected."""
     if not requested:
-        return list(tasks)
+        return [task for task in tasks if github or "github" not in task["needs"]]
     ids = [part.strip() for part in requested.split(",") if part.strip()]
     unknown = [task_id for task_id in ids if task_id not in by_id]
     if unknown:
         raise EvalError(
             f"Unknown task id(s): {', '.join(unknown)}. Known ids: {', '.join(by_id)}"
         )
-    return [by_id[task_id] for task_id in ids]
+    selected = [by_id[task_id] for task_id in ids]
+    if not github and any("github" in task["needs"] for task in selected):
+        raise EvalError("These questions need GitHub's server: add --github")
+    return selected
 
 
 def parse_sets(values):
@@ -526,6 +531,8 @@ def host_environment(args, advisory_url, extra):
     environment["JARHOUND_WORKSPACE"] = str(SAMPLES_DIR)
     if advisory_url:
         environment["JARHOUND_ADVISORY_URL"] = advisory_url
+    if args.github:
+        environment["SPRING_PROFILES_ACTIVE"] = "github"
     environment.update(extra)
     if args.model:
         environment["JARHOUND_LLM_MODEL"] = args.model
@@ -537,6 +544,11 @@ def parse_args(argv=None):
     parser.add_argument("--runs", type=int, default=3, help="times to run each question (default 3)")
     parser.add_argument("--tasks", help="comma-separated task ids (default all)")
     parser.add_argument("--name", default="baseline", help="name of the results file under evals/results")
+    parser.add_argument(
+        "--github",
+        action="store_true",
+        help="connect GitHub's MCP server for every question and include the questions that need it",
+    )
     parser.add_argument("--model", help="model to pass to the host as JARHOUND_LLM_MODEL")
     parser.add_argument(
         "--set",
@@ -583,12 +595,16 @@ def run_evaluation(args):
         raise EvalError("--host is empty")
 
     tasks, by_id = load_tasks()
-    selected = select_tasks(tasks, by_id, args.tasks)
+    selected = select_tasks(tasks, by_id, args.tasks, args.github)
+    if args.github and not os.environ.get("GITHUB_PERSONAL_ACCESS_TOKEN"):
+        raise EvalError("--github needs the environment variable GITHUB_PERSONAL_ACCESS_TOKEN")
     extra = parse_sets(args.set)
     results_path = args.results_dir / f"{args.name}.jsonl"
     log = ResultsLog(results_path)
     completed = log.completed()
     needed_servers = {server for task in selected for server in task.get("needs", [])}
+    if args.github:
+        needed_servers.add("github")
 
     replay = None
     advisory = None

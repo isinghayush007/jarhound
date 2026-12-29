@@ -3,7 +3,6 @@ package io.github.isinghayush007.jarhound.host;
 import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticContext;
 import io.modelcontextprotocol.modern.McpException;
 import io.modelcontextprotocol.modern.McpSchema.AudioContent;
-import io.modelcontextprotocol.modern.McpSchema.BlobResourceContents;
 import io.modelcontextprotocol.modern.McpSchema.Content;
 import io.modelcontextprotocol.modern.McpSchema.EmbeddedResource;
 import io.modelcontextprotocol.modern.McpSchema.GetPromptResult;
@@ -20,7 +19,6 @@ import io.modelcontextprotocol.modern.McpSchema.ResourceLink;
 import io.modelcontextprotocol.modern.McpSchema.ResourceTemplate;
 import io.modelcontextprotocol.modern.McpSchema.Role;
 import io.modelcontextprotocol.modern.McpSchema.TextContent;
-import io.modelcontextprotocol.modern.McpSchema.TextResourceContents;
 import io.modelcontextprotocol.modern.client.McpTimeoutException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -28,7 +26,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
@@ -364,36 +361,8 @@ final class ServerCatalog {
     }
 
     private static LlmMessages.Attachment attachmentFrom(String server, ResourceContents item, String fallbackUri) {
-        String uri = item.uri() == null || item.uri().isBlank() ? fallbackUri : item.uri();
-        if (uri == null || uri.isBlank()) {
-            uri = "(embedded)";
-        }
-        String body;
-        if (item instanceof TextResourceContents text) {
-            body = ToolCalls.limitText(text.text() == null ? "" : text.text());
-        } else if (item instanceof BlobResourceContents blob) {
-            String mimeType = blob.mimeType() == null || blob.mimeType().isBlank()
-                    ? "application/octet-stream"
-                    : blob.mimeType();
-            String data = blob.blob() == null ? "" : blob.blob();
-            body = "[binary content left out: " + mimeType + ", "
-                    + String.format(Locale.ROOT, "%,d", decodedBytes(data)) + " bytes]";
-        } else {
-            body = "[resource content left out]";
-        }
-        return new LlmMessages.Attachment(server, uri, body);
-    }
-
-    private static long decodedBytes(String base64) {
-        int length = base64.length();
-        int padding = 0;
-        if (length > 0 && base64.charAt(length - 1) == '=') {
-            padding++;
-        }
-        if (length > 1 && base64.charAt(length - 2) == '=') {
-            padding++;
-        }
-        return Math.max(0, (long) length * 3 / 4 - padding);
+        ResourceContentsText.Value value = ResourceContentsText.of(item, fallbackUri);
+        return new LlmMessages.Attachment(server, value.uri(), value.attachmentBody());
     }
 
     /** Builds the short /help text listing every server's prompts, resources and templates. */
