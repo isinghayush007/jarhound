@@ -253,8 +253,8 @@ starts the replay server and the advisory server on free ports when a selected q
 them, and stops them at the end and on Ctrl-C. It sets `JARHOUND_WORKSPACE` to the repository's
 `samples` folder and, when the advisory server is running, `JARHOUND_ADVISORY_URL` to its MCP
 endpoint for the host; these names must match the host configuration, and `--set` overrides
-them. The advisory server gets `JARHOUND_ADVISORY_OSV_URL`,
-`JARHOUND_ADVISORY_OSV_BATCH_URL` and `JARHOUND_ADVISORY_DEPS_DEV_URL`.
+them. The advisory server gets `JARHOUND_ADVISORY_OSV_URL` and
+`JARHOUND_ADVISORY_DEPS_DEV_URL`.
 
 ### Recorded answers
 
@@ -267,8 +267,7 @@ calls OSV.dev and deps.dev only for requests that are missing, and saves those. 
 replay mode a request that was not recorded gets HTTP 501, is printed, and stops the evaluation
 with an error, so a stale recording shows up at once. `evals/replay.py --record` and `--replay`
 can also be run by hand; the advisory server is pointed at it with
-`JARHOUND_ADVISORY_OSV_URL`, `JARHOUND_ADVISORY_OSV_BATCH_URL` and
-`JARHOUND_ADVISORY_DEPS_DEV_URL`.
+`JARHOUND_ADVISORY_OSV_URL` and `JARHOUND_ADVISORY_DEPS_DEV_URL`.
 
 ### Report
 

@@ -119,7 +119,6 @@ details = {
     "port": port,
     "osv-url": os.environ.get("JARHOUND_ADVISORY_OSV_URL"),
     "deps-dev-url": os.environ.get("JARHOUND_ADVISORY_DEPS_DEV_URL"),
-    "batch-url": os.environ.get("JARHOUND_ADVISORY_OSV_BATCH_URL"),
 }
 Path(ADVISORY_FILE).write_text(json.dumps(details), encoding="utf-8")
 if os.environ.get("FAKE_ADVISORY_CALL"):
@@ -495,9 +494,8 @@ class RunEvalsTest(unittest.TestCase):
             line for line in result.stdout.splitlines() if line.startswith("Replay server: ")
         )
         replay_url = replay_line.split("Replay server: ", 1)[1].strip()
-        self.assertEqual(details["osv-url"], replay_url + "/v1/query")
-        self.assertEqual(details["deps-dev-url"], replay_url + "/v3/systems/maven/packages")
-        self.assertEqual(details["batch-url"], replay_url + "/v1/querybatch")
+        self.assertEqual(details["osv-url"], replay_url)
+        self.assertEqual(details["deps-dev-url"], replay_url)
         advisory_pid = details["pid"]
         replay_port = int(replay_url.rsplit(":", 1)[1])
         wait_until(lambda: not process_alive(advisory_pid), timeout=5, message="advisory server still running")
@@ -540,7 +538,7 @@ class RunEvalsTest(unittest.TestCase):
         self.assertEqual(process.returncode, 130, stderr)
         details = json.loads(advisory_file.read_text(encoding="utf-8"))
         advisory_pid = details["pid"]
-        replay_port = int(details["osv-url"].split("/v1/query")[0].rsplit(":", 1)[1])
+        replay_port = int(details["osv-url"].rsplit(":", 1)[1])
         wait_until(lambda: not process_alive(advisory_pid), timeout=5, message="advisory server still running")
         wait_until(lambda: port_closed(replay_port), timeout=5, message="replay server still running")
 
