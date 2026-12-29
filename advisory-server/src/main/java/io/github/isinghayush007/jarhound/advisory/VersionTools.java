@@ -108,12 +108,19 @@ final class VersionTools {
         List<DepsDevClient.VersionInfo> newestFirst = all.stream()
                 .sorted(Comparator.comparing(DepsDevClient.VersionInfo::version, VersionRules.mavenOrder()).reversed())
                 .toList();
-        String latestStable = newestFirst.stream()
+        boolean hasNonDateVersions = newestFirst.stream()
+                .anyMatch(info -> !VersionRules.isDateVersion(info.version()));
+        List<DepsDevClient.VersionInfo> headlinePool = hasNonDateVersions
+                ? newestFirst.stream()
+                        .filter(info -> !VersionRules.isDateVersion(info.version()))
+                        .toList()
+                : newestFirst;
+        String latestStable = headlinePool.stream()
                 .map(DepsDevClient.VersionInfo::version)
                 .filter(version -> !VersionRules.isPrerelease(version))
                 .findFirst()
                 .orElse(null);
-        String highestPrerelease = newestFirst.stream()
+        String highestPrerelease = headlinePool.stream()
                 .map(DepsDevClient.VersionInfo::version)
                 .filter(VersionRules::isPrerelease)
                 .findFirst()

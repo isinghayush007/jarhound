@@ -57,7 +57,7 @@ class VersionRulesTest {
         assertThat(VersionRules.buildLine("4.1.50.Final")).isEqualTo(VersionRules.buildLine("5.3.17"));
         assertThat(VersionRules.buildLine("5.2.3.RELEASE")).isEqualTo(VersionRules.buildLine("5.3.17"));
         assertThat(VersionRules.buildLine("3.0.0.GA")).isEqualTo(VersionRules.buildLine("5.3.17"));
-        assertThat(VersionRules.buildLine("20261213")).isEqualTo(VersionRules.buildLine("5.3.17"));
+        assertThat(VersionRules.buildLine("20261213")).isNotEqualTo(VersionRules.buildLine("5.3.17"));
         assertThat(VersionRules.buildLine("31.1-jre")).isEqualTo(VersionRules.buildLine("33.7.2-jre"));
         assertThat(VersionRules.buildLine("31.1-jre")).isNotEqualTo(VersionRules.buildLine("33.7.2-android"));
         assertThat(VersionRules.buildLine("42.2.5.jre7")).isEqualTo(VersionRules.buildLine("42.2.28.jre7"));
@@ -72,6 +72,16 @@ class VersionRulesTest {
         assertThat(VersionRules.buildLine("r09")).isEqualTo(VersionRules.buildLine("31.1"));
         assertThat(VersionRules.buildLine("r09")).isNotEqualTo(VersionRules.buildLine("33.7.2-jre"));
         assertThat(VersionRules.buildLine("33.7.2-jre")).isEqualTo(VersionRules.buildLine("33.7.0-rc1-jre"));
+    }
+
+    @Test
+    void treatsDateVersionsAsTheirOwnLine() {
+        assertThat(VersionRules.isDateVersion("20030203.000550")).isTrue();
+        assertThat(VersionRules.isDateVersion("20261213")).isTrue();
+        assertThat(VersionRules.isDateVersion("2.6")).isFalse();
+        assertThat(VersionRules.buildLine("20030203.000550")).isEqualTo(VersionRules.buildLine("20261213"));
+        assertThat(VersionRules.buildLine("20261213")).isEqualTo("date");
+        assertThat(VersionRules.buildLine("20261213-jre")).isEqualTo("date+jre");
     }
 
     @Test

@@ -819,6 +819,71 @@ class AdvisoryServerTest {
     }
 
     @Test
+    void findSafeVersionStaysOnNormalLineForCommonsIo() {
+        String packageName = "commons-io:commons-io";
+        stubPackageList(
+                packageName,
+                200,
+                syntheticPackageList(packageName, List.of("2.6", "2.14.0", "2.22.0", "20030203.000550")));
+        stubQueryBatch(200, "{\"results\":[{\"vulns\":[{\"id\":\"OSV-1\"}]},{},{}]}");
+
+        CallToolResult result = findSafeVersion(packageName, "2.6");
+
+        Map<String, Object> content = content(result);
+        assertThat(content)
+                .containsEntry("status", "upgrade_available")
+                .containsEntry("safeVersion", "2.14.0")
+                .containsEntry("newestSafeVersion", "2.22.0");
+        assertConformsToOutputSchema("find_safe_version", result);
+        String batchBody = singleRecordedRequestBody("POST", "/v1/querybatch");
+        assertThat(batchBody).doesNotContain("20030203.000550");
+    }
+
+    @Test
+    void listVersionsIgnoresDateVersionsForLatestStableWhenNormalVersionsExist() {
+        String packageName = "commons-io:commons-io";
+        stubPackageList(
+                packageName,
+                200,
+                syntheticPackageList(packageName, List.of("2.6", "2.14.0", "2.22.0", "20030203.000550")));
+
+        CallToolResult result = listVersions(packageName);
+
+        Map<String, Object> content = content(result);
+        assertThat(content)
+                .containsEntry("status", "found")
+                .containsEntry("latestStable", "2.22.0")
+                .containsEntry("total", 4);
+        assertThat(content.get("latestPrerelease")).isNull();
+        assertThat(versions(content))
+                .extracting(entry -> entry.get("version"))
+                .containsExactly("20030203.000550", "2.22.0", "2.14.0", "2.6");
+        assertConformsToOutputSchema("list_versions", result);
+    }
+
+    @Test
+    void allDatePackageStillUsesDateFamilyForLatestAndSafeVersion() {
+        String packageName = "org.json:json";
+        stubPackageList(
+                packageName,
+                200,
+                syntheticPackageList(packageName, List.of("20220320", "20250107", "20260101", "20260201-beta1")));
+        stubQueryBatch(200, "{\"results\":[{\"vulns\":[{\"id\":\"OSV-1\"}]},{},{}]}");
+
+        Map<String, Object> listed = content(listVersions(packageName));
+        assertThat(listed)
+                .containsEntry("status", "found")
+                .containsEntry("latestStable", "20260101")
+                .containsEntry("latestPrerelease", "20260201-beta1");
+        CallToolResult safeResult = findSafeVersion(packageName, "20220320");
+        assertThat(content(safeResult))
+                .containsEntry("status", "upgrade_available")
+                .containsEntry("safeVersion", "20250107")
+                .containsEntry("newestSafeVersion", "20260101");
+        assertConformsToOutputSchema("find_safe_version", safeResult);
+    }
+
+    @Test
     void findSafeVersionFixesRecordedLog4jCore2141() throws IOException {
         String packageName = "org.apache.logging.log4j:log4j-core";
         stubPackageList(packageName, 200, fixture("log4j-core-package-deps-dev.json"));

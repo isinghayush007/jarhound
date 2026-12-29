@@ -43,6 +43,9 @@ final class VersionRules {
     static String buildLine(String version) {
         Matcher matcher = TOKEN.matcher(version);
         Set<String> line = new TreeSet<>();
+        if (isDateVersion(version)) {
+            line.add("date");
+        }
         while (matcher.find()) {
             String token = matcher.group().toLowerCase(Locale.ROOT);
             if (Character.isLetter(token.charAt(0)) && LINE_QUALIFIERS.contains(letters(token))) {
@@ -50,6 +53,12 @@ final class VersionRules {
             }
         }
         return String.join("+", line);
+    }
+
+    /** Returns true when the first numeric segment has eight digits, as in Apache Commons date versions. */
+    static boolean isDateVersion(String version) {
+        Matcher matcher = DIGITS.matcher(version);
+        return matcher.find() && matcher.group().length() == 8;
     }
 
     /** Compares two versions in Maven's order. */
