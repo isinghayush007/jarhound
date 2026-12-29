@@ -4,6 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockserver.model.HttpRequest.request;
 import static org.mockserver.model.HttpResponse.response;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -21,6 +25,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mockserver.integration.ClientAndServer;
 import org.mockserver.mock.action.ExpectationResponseCallback;
 import org.mockserver.model.ConnectionOptions;
+import org.mockserver.model.Delay;
 import org.mockserver.model.HttpRequest;
 import org.mockserver.model.HttpResponse;
 import tools.jackson.databind.JsonNode;
@@ -28,8 +33,8 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Runs the real host application as a child process against MockServer standing in for the LLM.
- * No Gemini key exists yet, so every sample answer here is written by hand from the OpenAI
- * chat-completions format.
+ * Real Gemini answers recorded on 2026-12-29 live in test resources under recorded/; the other
+ * minimal answers here are written by hand from the OpenAI chat-completions format.
  */
 class HostCliTest {
 
@@ -70,6 +75,19 @@ class HostCliTest {
                 request.getPath().getValue(),
                 List.copyOf(request.getHeader("Authorization")),
                 request.getBodyAsString());
+    }
+
+    private static String recorded(String name) {
+        try (InputStream in = HostCliTest.class.getResourceAsStream("/recorded/" + name)) {
+            assertThat(in).as("recorded resource %s", name).isNotNull();
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static String answerText(String answerJson) {
+        return JSON.readTree(answerJson).path("choices").get(0).path("message").path("content").stringValue();
     }
 
     private static HttpResponse jsonResponse(int status, String body) {
@@ -170,12 +188,14 @@ class HostCliTest {
 
     @Test
     void answersOneQuestionAndExitsZero() throws Exception {
-        List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("Maven is a build tool.", 10, 4, null)));
+        String answerJson = recorded("answer-text.json");
+        String answer = answerText(answerJson);
+        List<Seen> seen = replyWith(n -> jsonResponse(200, answerJson));
 
         Result result = run(List.of("What is Maven?"), "", mockProps(), Map.of());
 
         assertThat(result.exitCode()).isZero();
-        assertThat(result.stdout()).isEqualTo("Maven is a build tool.\n");
+        assertThat(result.stdout()).isEqualTo(answer + "\n");
         assertThat(result.stderr()).isEmpty();
         assertThat(seen).hasSize(1);
         Seen request = seen.get(0);
@@ -184,7 +204,7 @@ class HostCliTest {
         assertThat(request.authorization()).containsExactly("Bearer " + API_KEY);
         JsonNode body = JSON.readTree(request.body());
         assertThat(body.path("model").stringValue()).isEqualTo("test-model");
-        assertThat(body.path("max_tokens").intValue()).isEqualTo(4096);
+        assertThat(body.path("max_tokens").isMissingNode()).isTrue();
         JsonNode messages = body.path("messages");
         assertThat(messages.size()).isEqualTo(2);
         assertThat(messages.get(0).path("role").stringValue()).isEqualTo("system");
@@ -198,26 +218,26 @@ class HostCliTest {
                 .contains("status=\"Success\"")
                 .contains("model=\"test-model\"")
                 .contains("llm-requests=\"1\"")
-                .contains("input-tokens=\"10\"")
-                .contains("output-tokens=\"4\"")
+                .contains("input-tokens=\"11\"")
+                .contains("output-tokens=\"46\"")
                 .contains("downstream-llm-calls=\"1\"")
                 .contains("downstream-llm-failures=\"0\"");
-        assertThat(lines.get(0)).doesNotContain("What is Maven?").doesNotContain("Maven is a build tool.");
+        assertThat(lines.get(0)).doesNotContain("What is Maven?").doesNotContain(answer);
         assertThat(result.log()).doesNotContain(API_KEY);
         assertThat(result.stdout() + result.stderr()).doesNotContain(API_KEY);
     }
 
     @Test
     void secondQuestionSendsHistoryIncludingRawAssistantMessage() throws Exception {
-        String firstAnswer = chatAnswer("First answer.", 11, 3,
-                "\"thought_signature\":{\"value\":\"sig-abc\",\"nested\":true}");
+        String firstAnswer = recorded("answer-text.json");
+        String firstText = answerText(firstAnswer);
         String secondAnswer = chatAnswer("Second answer.", 20, 5, null);
         List<Seen> seen = replyWith(n -> jsonResponse(200, n == 0 ? firstAnswer : secondAnswer));
 
         Result result = run(List.of(), "First question?\nSecond question?\nexit\n", mockProps(), Map.of());
 
         assertThat(result.exitCode()).isZero();
-        assertThat(result.stdout()).isEqualTo("First answer.\nSecond answer.\n");
+        assertThat(result.stdout()).isEqualTo(firstText + "\nSecond answer.\n");
         assertThat(result.stderr()).isEmpty();
         assertThat(seen).hasSize(2);
         JsonNode secondRequest = JSON.readTree(seen.get(1).body());
@@ -228,7 +248,8 @@ class HostCliTest {
         assertThat(messages.get(1).path("content").stringValue()).isEqualTo("First question?");
         JsonNode firstAssistant = JSON.readTree(firstAnswer).path("choices").get(0).path("message");
         assertThat(messages.get(2)).isEqualTo(firstAssistant);
-        assertThat(messages.get(2).path("thought_signature").path("value").stringValue()).isEqualTo("sig-abc");
+        assertThat(messages.get(2).path("extra_content").path("google").path("thought_signature").stringValue())
+                .isEqualTo("c2lnbmF0dXJl");
         assertThat(messages.get(3).path("role").stringValue()).isEqualTo("user");
         assertThat(messages.get(3).path("content").stringValue()).isEqualTo("Second question?");
 
@@ -237,7 +258,7 @@ class HostCliTest {
         assertThat(lines.get(0))
                 .contains("status=\"Success\"")
                 .contains("input-tokens=\"11\"")
-                .contains("output-tokens=\"3\"");
+                .contains("output-tokens=\"46\"");
         assertThat(lines.get(1))
                 .contains("status=\"Success\"")
                 .contains("input-tokens=\"20\"")
@@ -247,14 +268,15 @@ class HostCliTest {
 
     @Test
     void retriesAfter429WithRetryAfterHeaderAndRecordsBothAttempts() throws Exception {
+        String answerJson = recorded("answer-text.json");
         List<Seen> seen = replyWith(n -> n == 0
                 ? jsonResponse(429, "{\"error\":{\"message\":\"Too many requests\"}}").withHeader("Retry-After", "1")
-                : jsonResponse(200, chatAnswer("After waiting.", 8, 2, null)));
+                : jsonResponse(200, answerJson));
 
         Result result = run(List.of("Ask once"), "", mockProps(), Map.of());
 
         assertThat(result.exitCode()).isZero();
-        assertThat(result.stdout()).isEqualTo("After waiting.\n");
+        assertThat(result.stdout()).isEqualTo(answerText(answerJson) + "\n");
         assertThat(result.stderr()).contains("Waiting 1s").contains("HTTP 429");
         assertThat(seen).hasSize(2);
         List<String> lines = diagnosticLines(result.log());
@@ -265,8 +287,8 @@ class HostCliTest {
                 .contains("downstream-llm-failures=\"1\"")
                 .contains("downstream-llm-errors=\"HTTP 429\"")
                 .contains("llm-requests=\"1\"")
-                .contains("input-tokens=\"8\"")
-                .contains("output-tokens=\"2\"");
+                .contains("input-tokens=\"11\"")
+                .contains("output-tokens=\"46\"");
     }
 
     @Test
@@ -295,14 +317,17 @@ class HostCliTest {
 
     @Test
     void doesNotRetry400AndShowsProviderMessageInOneLine() throws Exception {
-        List<Seen> seen = replyWith(n -> jsonResponse(400, "{\"error\":{\"message\":\"Invalid model: nope\"}}"));
+        List<Seen> seen = replyWith(n -> jsonResponse(400, recorded("error-400-wrong-key.json")));
 
         Result result = run(List.of("Ask once"), "", mockProps(), Map.of());
 
         assertThat(result.exitCode()).isEqualTo(1);
         assertThat(result.stdout()).isEmpty();
         assertThat(result.stderr().lines().toList()).hasSize(1);
-        assertThat(result.stderr()).contains("HTTP 400").contains("Invalid model: nope");
+        assertThat(result.stderr())
+                .contains("LLM request failed: HTTP 400: Please pass a valid API key")
+                .doesNotContain("[{")
+                .doesNotContain("INVALID_ARGUMENT");
         assertThat(seen).hasSize(1);
         assertThat(diagnosticLines(result.log()).get(0))
                 .contains("status=\"Failure\"")
@@ -314,8 +339,23 @@ class HostCliTest {
     }
 
     @Test
+    void reportsUnknownErrorShapeWithStatusOnly() throws Exception {
+        List<Seen> seen = replyWith(n -> jsonResponse(400, "<html>unexpected provider page</html>"));
+
+        Result result = run(List.of("Ask once"), "", mockProps(), Map.of());
+
+        assertThat(result.exitCode()).isEqualTo(1);
+        assertThat(result.stdout()).isEmpty();
+        assertThat(result.stderr().trim()).isEqualTo("LLM request failed: HTTP 400");
+        assertThat(seen).hasSize(1);
+        assertThat(diagnosticLines(result.log()).get(0))
+                .contains("status=\"Failure\"")
+                .contains("error=\"LLM request failed: HTTP 400\"");
+    }
+
+    @Test
     void failsAfterThree503AndExitsOne() throws Exception {
-        List<Seen> seen = replyWith(n -> jsonResponse(503, "{\"error\":{\"message\":\"Service unavailable\"}}"));
+        List<Seen> seen = replyWith(n -> jsonResponse(503, recorded("error-503.json")));
 
         Result result = run(List.of("Ask once"), "", mockProps(), Map.of());
 
@@ -325,7 +365,7 @@ class HostCliTest {
                 .contains("Waiting 1s")
                 .contains("Waiting 2s")
                 .contains("failed after 3 attempts")
-                .contains("Service unavailable");
+                .contains("experiencing high demand");
         assertThat(seen).hasSize(3);
         assertThat(diagnosticLines(result.log()).get(0))
                 .contains("status=\"Failure\"")
@@ -338,7 +378,7 @@ class HostCliTest {
     @Test
     void nextQuestionWorksAfterThree503InARunningSession() throws Exception {
         List<Seen> seen = replyWith(n -> n < 3
-                ? jsonResponse(503, "{\"error\":{\"message\":\"Service unavailable\"}}").withHeader("Retry-After", "0")
+                ? jsonResponse(503, recorded("error-503.json")).withHeader("Retry-After", "0")
                 : jsonResponse(200, chatAnswer("Second answer.", 9, 3, null)));
 
         Result result = run(List.of(), "First question?\nSecond question?\nexit\n", mockProps(), Map.of());
@@ -361,6 +401,30 @@ class HostCliTest {
                 .contains("status=\"Success\"")
                 .contains("downstream-llm-calls=\"1\"")
                 .contains("downstream-llm-failures=\"0\"");
+    }
+
+    @Test
+    void readTimeoutIsNotRetried() throws Exception {
+        List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("Too late.", 5, 2, null))
+                .withDelay(Delay.milliseconds(3000)));
+        Map<String, String> props = Map.of(
+                "jarhound.llm.base-url", "http://localhost:" + llmPort,
+                "jarhound.llm.api-key", API_KEY,
+                "jarhound.llm.model", "test-model",
+                "jarhound.llm.timeout", "1000");
+
+        Result result = run(List.of("Ask once"), "", props, Map.of());
+
+        assertThat(result.exitCode()).isEqualTo(1);
+        assertThat(result.stdout()).isEmpty();
+        assertThat(result.stderr()).contains("timed out after 1s");
+        assertThat(seen).hasSize(1);
+        assertThat(result.elapsedMs()).isLessThan(3500);
+        assertThat(diagnosticLines(result.log()).get(0))
+                .contains("status=\"Failure\"")
+                .contains("downstream-llm-calls=\"1\"")
+                .contains("downstream-llm-failures=\"1\"")
+                .contains("error=\"LLM request timed out after 1s.\"");
     }
 
     @Test
@@ -426,11 +490,8 @@ class HostCliTest {
     }
 
     @Test
-    void reportsAnswerWithoutTextInsteadOfBlankLine() throws Exception {
-        List<Seen> seen = replyWith(n -> jsonResponse(200, """
-                {"id":"chatcmpl-test","choices":[{"index":0,"message":{"role":"assistant","content":""},"finish_reason":"stop"}],
-                 "usage":{"prompt_tokens":3,"completion_tokens":0}}
-                """));
+    void reportsAnswerWithoutTextAndCountsThinkingTokens() throws Exception {
+        List<Seen> seen = replyWith(n -> jsonResponse(200, recorded("answer-tool-calls-thinking.json")));
 
         Result result = run(List.of("Ask once"), "", mockProps(), Map.of());
 
@@ -442,8 +503,8 @@ class HostCliTest {
                 .contains("status=\"Failure\"")
                 .contains("downstream-llm-failures=\"1\"")
                 .contains("downstream-llm-errors=\"No answer text\"")
-                .contains("input-tokens=\"3\"")
-                .contains("output-tokens=\"0\"");
+                .contains("input-tokens=\"67\"")
+                .contains("output-tokens=\"98\"");
     }
 
     @Test
@@ -487,8 +548,8 @@ class HostCliTest {
                 "jarhound.llm.model", "test-model",
                 "jarhound.llm.timeout", "5000");
         replyWith(n -> jsonResponse(400,
-                "{\"error\":{\"message\":\"Invalid API key " + key + " for request "
-                        + question + "; request rejected\"}}"));
+                "[{\"error\":{\"code\":400,\"message\":\"Invalid API key " + key + " for request "
+                        + question + "; request rejected\"}}]"));
 
         Result result = run(List.of(question), "", props, Map.of("GEMINI_API_KEY", key));
 
@@ -569,6 +630,7 @@ class HostCliTest {
         assertThat(seen.get(0).authorization()).isEmpty();
         JsonNode body = JSON.readTree(seen.get(0).body());
         assertThat(body.path("model").stringValue()).isEqualTo("ollama-model");
+        assertThat(body.path("max_tokens").isMissingNode()).isTrue();
         assertThat(body.path("messages").get(1).path("content").stringValue()).isEqualTo("Ask the local model");
     }
 }

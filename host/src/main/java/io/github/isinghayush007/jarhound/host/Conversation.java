@@ -16,13 +16,11 @@ final class Conversation {
 
     private final LlmClient client;
     private final String model;
-    private final int maxTokensPerQuestion;
     private final List<JsonNode> history = new ArrayList<>();
 
-    Conversation(LlmClient client, String model, int maxTokensPerQuestion) {
+    Conversation(LlmClient client, String model) {
         this.client = client;
         this.model = model;
-        this.maxTokensPerQuestion = maxTokensPerQuestion;
         history.add(JSON.createObjectNode().put("role", "system").put("content", SYSTEM_PROMPT));
     }
 
@@ -43,8 +41,7 @@ final class Conversation {
         diagnostics.add("input-tokens", completion.inputTokens());
         diagnostics.add("output-tokens", completion.outputTokens());
         if ("length".equals(completion.finishReason())) {
-            throw new LlmException("The answer was cut off by the token limit (max-tokens-per-question: "
-                    + maxTokensPerQuestion + ").");
+            throw new LlmException("The answer was cut off by the token limit.");
         }
         if (completion.text() == null) {
             throw new LlmException("The LLM returned no answer text.");

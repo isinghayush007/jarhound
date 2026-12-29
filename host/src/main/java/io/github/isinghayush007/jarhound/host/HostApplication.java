@@ -30,7 +30,7 @@ public class HostApplication {
             config = loadConfig();
         } catch (RuntimeException e) {
             terminal.status("Could not load configuration: "
-                    + LlmClient.oneLine(LlmClient.redactedRootCause(e, null)));
+                    + LlmErrors.oneLine(LlmErrors.redactedRootCause(e, null)));
             return 1;
         }
         if (!config.llm().hasApiKey() && !config.llm().isLocalhost()) {
@@ -42,10 +42,10 @@ public class HostApplication {
             client = new LlmClient(config, terminal);
         } catch (RuntimeException e) {
             terminal.status("Could not start the LLM client: "
-                    + LlmClient.oneLine(LlmClient.redactedRootCause(e, config.llm().apiKey())));
+                    + LlmErrors.oneLine(LlmErrors.redactedRootCause(e, config.llm().apiKey())));
             return 1;
         }
-        Conversation conversation = new Conversation(client, config.llm().model(), config.maxTokensPerQuestion());
+        Conversation conversation = new Conversation(client, config.llm().model());
         String apiKey = config.llm().apiKey();
 
         if (args.length > 0) {
@@ -64,7 +64,7 @@ public class HostApplication {
             try {
                 question = terminal.nextQuestion();
             } catch (RuntimeException e) {
-                terminal.status("Could not read input: " + LlmClient.oneLine(LlmClient.redactedRootCause(e, apiKey)));
+                terminal.status("Could not read input: " + LlmErrors.oneLine(LlmErrors.redactedRootCause(e, apiKey)));
                 return 1;
             }
             if (question.isEmpty()) {
@@ -86,10 +86,10 @@ public class HostApplication {
             return true;
         } catch (RuntimeException e) {
             String raw = e.getMessage() == null ? e.getClass().getName() : e.getMessage();
-            String message = LlmClient.oneLine(redactQuestion(LlmClient.redact(raw, apiKey), question));
+            String message = LlmErrors.oneLine(redactQuestion(LlmErrors.redact(raw, apiKey), question));
             String diagnosticSource = e instanceof LlmException llm ? llm.diagnosticMessage() : raw;
-            String diagnostic = LlmClient.oneLine(
-                    redactQuestion(LlmClient.redact(diagnosticSource, apiKey), question));
+            String diagnostic = LlmErrors.oneLine(
+                    redactQuestion(LlmErrors.redact(diagnosticSource, apiKey), question));
             diagnostics.fail(new LlmException(diagnostic));
             terminal.status(message);
             return false;

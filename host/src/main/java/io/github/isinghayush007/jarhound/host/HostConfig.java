@@ -7,7 +7,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /** The host configuration from application.yaml, environment variables and system properties. */
 @ConfigurationProperties(prefix = "jarhound")
-public record HostConfig(Llm llm, int maxTokensPerQuestion) {
+public record HostConfig(Llm llm) {
 
     public record Llm(String baseUrl, String apiKey, String model, long timeout) {
 

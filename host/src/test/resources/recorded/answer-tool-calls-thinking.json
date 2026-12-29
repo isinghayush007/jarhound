@@ -1,0 +1,43 @@
+{
+  "choices": [
+    {
+      "finish_reason": "tool_calls",
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "extra_content": {
+              "google": {
+                "thought_signature": "c2lnbmF0dXJl"
+              }
+            },
+            "function": {
+              "arguments": "{\"service\":\"orders-service\"}",
+              "name": "workspace__list_dependencies"
+            },
+            "id": "call_15224502824361854305",
+            "type": "function"
+          },
+          {
+            "function": {
+              "arguments": "{\"service\":\"payments-service\"}",
+              "name": "workspace__list_dependencies"
+            },
+            "id": "call_15224502824361854658",
+            "type": "function"
+          }
+        ]
+      }
+    }
+  ],
+  "created": 1798554791,
+  "id": "chatcmpl-recorded",
+  "model": "gemini-3.7-flash",
+  "object": "chat.completion",
+  "usage": {
+    "completion_tokens": 40,
+    "prompt_tokens": 67,
+    "total_tokens": 165
+  }
+}

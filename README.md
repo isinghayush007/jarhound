@@ -58,7 +58,11 @@ JARHOUND_LLM_MODEL=llama3.2 \
 java -jar host/target/host.jar
 ```
 
-The configuration lives in `host/src/main/resources/application.yaml` under `jarhound.llm` (`base-url`, `api-key`, `model`, `timeout` in milliseconds) and `jarhound.max-tokens-per-question`. Environment variables such as `JARHOUND_LLM_BASE_URL` or system properties override it.
+The configuration lives in `host/src/main/resources/application.yaml` under `jarhound.llm` (`base-url`, `api-key`, `model`, `timeout` in milliseconds). Environment variables such as `JARHOUND_LLM_BASE_URL` or system properties override it. If the default model is overloaded, pick another one, for example:
+
+```sh
+JARHOUND_LLM_MODEL=gemini-3.5-flash-lite java -jar host/target/host.jar "Which dependencies does this project use?"
+```
 
 ## Try it
 

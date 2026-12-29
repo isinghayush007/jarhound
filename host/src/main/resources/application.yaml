@@ -4,4 +4,3 @@ jarhound:
     api-key: ${GEMINI_API_KEY:}
     model: gemini-3.8-flash
     timeout: 120000
-  max-tokens-per-question: 4096

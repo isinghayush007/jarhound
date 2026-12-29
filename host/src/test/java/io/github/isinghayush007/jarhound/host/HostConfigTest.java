@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Test;
 class HostConfigTest {
 
     private static HostConfig config(String baseUrl, String apiKey) {
-        return new HostConfig(new HostConfig.Llm(baseUrl, apiKey, "model", 1000), 100);
+        return new HostConfig(new HostConfig.Llm(baseUrl, apiKey, "model", 1000));
     }
 
     @Test
