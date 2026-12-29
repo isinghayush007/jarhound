@@ -369,7 +369,16 @@ def run_host(command, question, environment, timeout):
     return HostRun(process.returncode, timed_out, stdout or "", stderr or "", log_text, duration_ms)
 
 
-def build_record(task, run_index, attempt, host_run, args):
+def redact_keys(text, environment):
+    """Replaces API key values from the host environment so saved stderr never holds one."""
+    for name, value in environment.items():
+        upper = name.upper()
+        if value and ("API_KEY" in upper or "APIKEY" in upper):
+            text = text.replace(value, "[redacted]")
+    return text
+
+
+def build_record(task, run_index, attempt, host_run, args, environment=None):
     """Turns one host run into a result record: outcome, answer, metrics and error."""
     diagnostics = parse_diagnostics(host_run.log_text)
     answer = host_run.stdout.strip()
@@ -401,7 +410,7 @@ def build_record(task, run_index, attempt, host_run, args):
     else:
         outcome = "solved" if parsed_answer in accepted_answers(task) else "unsolved"
 
-    return {
+    record = {
         "name": args.name,
         "task": task["id"],
         "run": run_index,
@@ -419,6 +428,9 @@ def build_record(task, run_index, attempt, host_run, args):
         "diagnostics": diagnostics,
         "error": error,
     }
+    if outcome != "solved":
+        record["stderr"] = redact_keys(host_run.stderr, environment or {})[-4000:]
+    return record
 
 
 class ResultsLog:
@@ -618,7 +630,7 @@ def run_evaluation(args):
                     # shorter and the token counts are too low, also when the question does not use it.
                     check_servers(needed_servers, host_run)
                     attempt = log.next_attempt(task["id"], run_index)
-                    record = build_record(task, run_index, attempt, host_run, args)
+                    record = build_record(task, run_index, attempt, host_run, args, environment)
                     log.append(record)
                     if record["outcome"] == "rate_limited":
                         consecutive_rate_limits += 1

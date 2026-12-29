@@ -247,6 +247,7 @@ class RunEvalsTest(unittest.TestCase):
             self.assertEqual(record["answer"], RIGHT_ANSWER)
             self.assertEqual(record["answer_value"], ["cve-2021-44228"])
             self.assertFalse(record["missing_answer"])
+            self.assertNotIn("stderr", record)
         self.assertEqual([record["run"] for record in records], [1, 2])
 
         cwds = cwd_file.read_text(encoding="utf-8").splitlines()
@@ -271,6 +272,26 @@ class RunEvalsTest(unittest.TestCase):
         self.assertEqual(wrong[0]["outcome"], "unsolved")
         self.assertFalse(wrong[0]["solved"])
         self.assertFalse(wrong[0]["missing_answer"])
+
+    def test_unsolved_run_keeps_the_end_of_stderr_without_the_key(self):
+        prefix = "x" * 5000
+        tail = "run_code failed after 0 calls: Could not find sandbox/run.sh"
+        secret = "super-secret-key-xyz"
+        stderr = prefix + "\nkey=" + secret + "\n" + tail
+        self.write_behaviours([{"kind": "answer", "answer": WRONG_ANSWER, "stderr": stderr}])
+        result = self.run_evals(
+            ["--tasks", TASK_ID, "--runs", "1", "--name", "stderr"],
+            extra_env={"GEMINI_API_KEY": secret},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        record = self.records("stderr")[0]
+        self.assertEqual(record["outcome"], "unsolved")
+        saved = (stderr.replace(secret, "[redacted]") + "\n")[-4000:]
+        self.assertEqual(record["stderr"], saved)
+        self.assertEqual(len(record["stderr"]), 4000)
+        self.assertIn(tail, record["stderr"])
+        self.assertNotIn(secret, json.dumps(record))
+        self.assertNotIn(secret, (self.results_dir / "stderr.jsonl").read_text(encoding="utf-8"))
 
     def test_continues_after_ctrl_c_and_skips_finished_runs(self):
         self.write_behaviours([{"kind": "answer", "answer": RIGHT_ANSWER}])
