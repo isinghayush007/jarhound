@@ -63,13 +63,50 @@ class BuildOutputTest {
         output.accept("[ERROR] For more information about the errors and possible solutions, please read the "
                 + "following articles:");
         output.accept("[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException");
+        output.accept("[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.3:compile "
+                + "(default-compile) on project junit: Compilation failure -> [Help 1]");
 
         assertThat(output.errors()).containsExactly(
                 "orders-service/src/main/java/App.java:[2,65] cannot find symbol",
                 "Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.13.0:compile "
                         + "(default-compile) on project orders-service: Compilation failure",
                 "symbol:   variable foo",
-                "location: class com.example.App");
+                "location: class com.example.App",
+                "Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.3:compile "
+                        + "(default-compile) on project junit: Compilation failure");
+    }
+
+    @Test
+    void dropsMavenThreeTenMavenFourAndSurefireThreeBoilerplate() {
+        BuildOutput output = new BuildOutput(Path.of("/home/user/workspace"), "b", null);
+
+        output.accept("[ERROR] BUILD FAILURE");
+        output.accept("[ERROR] b .................................................. FAILURE [  0.045 s]");
+        output.accept("[ERROR] multi ............................................. SUCCESS [  0.012 s]");
+        output.accept("[ERROR] mvn [args] -r");
+        output.accept("[ERROR] See junit4new/target/surefire-reports for the individual test results.");
+        output.accept("[ERROR] See dump files (if any exist) [date].dump, [date]-jvmRun[N].dump, "
+                + "[date].dumpstream.");
+        output.accept("[ERROR] /home/user/workspace/b/src/main/java/B.java:[1,10] cannot find symbol");
+
+        assertThat(output.errors()).containsExactly("b/src/main/java/B.java:[1,10] cannot find symbol");
+    }
+
+    @Test
+    void readsTheOldSurefireHeaderAndShortensTheHomeFolder() {
+        BuildOutput output = new BuildOutput(Path.of("/home/user/workspace"), "junit4test", null);
+
+        output.accept("[ERROR] adds(com.example.AppTest)  Time elapsed: 0.007 s  <<< FAILURE!");
+        output.accept("java.lang.AssertionError: expected:<3> but was:<2>");
+        output.accept("\tat org.junit.Assert.fail(Assert.java:89)");
+        output.accept("[ERROR] Failures: ");
+        output.accept("[ERROR]   AppTest.adds:4 expected:<3> but was:<2>");
+        output.accept("[ERROR] Failed to execute goal on project junit4test: "
+                + System.getProperty("user.home") + "/.m2/repository/x");
+
+        assertThat(output.errors()).containsExactly(
+                "com.example.AppTest.adds: java.lang.AssertionError: expected:<3> but was:<2>",
+                "Failed to execute goal on project junit4test: ~/.m2/repository/x");
     }
 
     @Test

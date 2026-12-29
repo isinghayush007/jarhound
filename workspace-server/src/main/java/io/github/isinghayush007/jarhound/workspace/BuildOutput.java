@@ -21,6 +21,10 @@ final class BuildOutput {
     private static final Pattern GOAL_LINE = Pattern.compile("^\\[INFO]\\s+---\\s+(.+?)\\s+---\\s*$");
     private static final Pattern TEST_FAILURE = Pattern.compile(
             "^([\\w$.]+)\\.(.+?)\\s+(?:--\\s+)?Time elapsed:.*<<<\\s*(?:FAILURE|ERROR)!.*$");
+    private static final Pattern OLD_TEST_FAILURE = Pattern.compile(
+            "^([\\w$]+)\\(([\\w$.]+)\\)\\s+(?:--\\s+)?Time elapsed:.*<<<\\s*(?:FAILURE|ERROR)!.*$");
+    private static final Pattern REACTOR_SUMMARY = Pattern.compile(
+            "^.*\\.{4,}\\s+(?:SUCCESS|FAILURE|SKIPPED)(?:\\s+\\[[^]]*])?\\s*$");
     private static final Pattern SUMMARY_LINE = Pattern.compile("^([\\w$.]+)\\.([\\w$]+):(\\d+)\\s+(.*)$");
     private static final Pattern STACK_FRAME = Pattern.compile("^at\\s+[\\w$.<>]+\\(.*\\)$");
 
@@ -68,10 +72,14 @@ final class BuildOutput {
         return List.copyOf(errors);
     }
 
-    /** Makes paths relative to the workspace and removes control characters, so the text is safe to return. */
+    /** Makes workspace paths relative, shortens the home folder to ~ and removes control characters. */
     String clean(String text) {
         String root = workspaceRoot.toString();
         String relative = text.replace(root + "/", "").replace(root + "\\", "").replace(root, ".");
+        String home = System.getProperty("user.home");
+        if (home != null && !home.isBlank()) {
+            relative = relative.replace(home + "/", "~/").replace(home + "\\", "~\\").replace(home, "~");
+        }
         return CONTROLS.matcher(relative).replaceAll(" ").strip();
     }
 
@@ -171,7 +179,11 @@ final class BuildOutput {
         if (errors.size() >= MAX_ERROR_LINES || errorChars >= MAX_ERROR_CHARS) {
             return;
         }
-        if (message.isEmpty() || message.equals("COMPILATION ERROR :") || message.equals("COMPILATION ERROR:")) {
+        message = MavenProcess.HELP_SUFFIX.matcher(message).replaceFirst("").strip();
+        if (message.isEmpty()
+                || message.equals("COMPILATION ERROR :")
+                || message.equals("COMPILATION ERROR:")
+                || message.equals("BUILD FAILURE")) {
             return;
         }
         if (message.equals("Failures:") || message.equals("Errors:")) {
@@ -199,6 +211,11 @@ final class BuildOutput {
         Matcher failure = TEST_FAILURE.matcher(message);
         if (failure.matches()) {
             pendingTest = failure.group(1) + "." + failure.group(2);
+            return;
+        }
+        Matcher oldFailure = OLD_TEST_FAILURE.matcher(message);
+        if (oldFailure.matches()) {
+            pendingTest = oldFailure.group(2) + "." + oldFailure.group(1);
             return;
         }
         if (isNoise(message)) {
@@ -243,6 +260,10 @@ final class BuildOutput {
                 || message.startsWith("Please refer to")
                 || message.startsWith("After correcting the problems")
                 || message.startsWith("mvn <args> -rf")
+                || message.startsWith("mvn [args] -r")
+                || (message.startsWith("See ") && message.contains("surefire-reports"))
+                || message.startsWith("See dump files")
+                || REACTOR_SUMMARY.matcher(message).matches()
                 || message.startsWith("Caused by:")
                 || (message.startsWith("... ") && message.endsWith(" more"))
                 || STACK_FRAME.matcher(message).matches();

@@ -239,12 +239,14 @@ class ListDependenciesToolTest {
                 workspace,
                 withPath(bin),
                 List.of("-Djarhound.maven.timeoutMs=1500", "-Djava.io.tmpdir=" + isolatedTmp))) {
-            CallToolResult result = null;
-            long parent = -1;
-            long child = -1;
+            long parent = 0;
+            long child = 0;
+            int attempts = 0;
+            List<Long> seenPids = new java.util.ArrayList<>();
             // Under load the fake Maven can start after the timeout; wait for its pid files
             // while the call runs, and try again when it was stopped before writing them.
-            for (int attempt = 0; attempt < 5 && parent < 0; attempt++) {
+            for (int attempt = 0; attempt < 5 && parent == 0; attempt++) {
+                attempts++;
                 Files.deleteIfExists(parentPid);
                 Files.deleteIfExists(childPid);
                 var future = new java.util.concurrent.CompletableFuture<CallToolResult>();
@@ -261,27 +263,35 @@ class ListDependenciesToolTest {
                     Thread.sleep(20);
                 }
                 call.join();
-                result = future.get(5, java.util.concurrent.TimeUnit.SECONDS);
-                if (Files.exists(parentPid) && Files.exists(childPid)) {
-                    parent = Long.parseLong(Files.readString(parentPid).strip());
-                    child = Long.parseLong(Files.readString(childPid).strip());
+                CallToolResult result = future.get(5, java.util.concurrent.TimeUnit.SECONDS);
+                assertThat(result.isError()).isTrue();
+                assertThat(resultText(result)).contains("did not finish within 1500 ms");
+                long seenParent = readPid(parentPid);
+                long seenChild = readPid(childPid);
+                if (seenParent > 0) {
+                    seenPids.add(seenParent);
+                }
+                if (seenChild > 0) {
+                    seenPids.add(seenChild);
+                }
+                if (seenParent > 0 && seenChild > 0) {
+                    parent = seenParent;
+                    child = seenChild;
                 }
             }
             assertThat(parent).as("the fake Maven wrote its pid files").isGreaterThan(0);
-            assertThat(result.isError()).isTrue();
-            assertThat(resultText(result)).contains("did not finish within 1500 ms");
+            assertThat(child).isGreaterThan(0);
 
-            List<String> diagnostics = server.awaitDiagnosticLines(1);
-            assertThat(diagnostics).isNotEmpty();
-            assertThat(diagnostics.getLast())
+            List<String> diagnostics = server.awaitDiagnosticLines(attempts);
+            assertThat(diagnostics).hasSize(attempts);
+            assertThat(diagnostics).allSatisfy(line -> assertThat(line)
                     .contains("tool=\"list_dependencies\"")
                     .contains("status=\"Failure\"")
                     .contains("downstream-maven-calls=\"1\"")
                     .contains("downstream-maven-failures=\"1\"")
-                    .contains("did not finish within 1500 ms");
+                    .contains("did not finish within 1500 ms"));
 
-            assertThat(isAlive(parent)).isFalse();
-            assertThat(isAlive(child)).isFalse();
+            assertThat(seenPids).allSatisfy(pid -> assertThat(isAlive(pid)).isFalse());
             try (var files = Files.list(isolatedTmp)) {
                 assertThat(files.toList()).isEmpty();
             }
@@ -391,6 +401,13 @@ class ListDependenciesToolTest {
                     .isTrue();
             assertThat(line).doesNotContain("tool=").doesNotContain("noise on");
         }
+    }
+
+    private static long readPid(Path file) throws IOException {
+        if (!Files.exists(file)) {
+            return -1;
+        }
+        return Long.parseLong(Files.readString(file).strip());
     }
 
     private static boolean isAlive(long pid) {

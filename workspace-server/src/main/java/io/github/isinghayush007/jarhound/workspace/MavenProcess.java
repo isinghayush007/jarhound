@@ -31,7 +31,7 @@ final class MavenProcess implements MavenCommand {
     private static final int MAX_ERROR_LENGTH = 240;
     private static final long JOIN_TIMEOUT_MS = 2_000;
     private static final long STOP_TIMEOUT_SECONDS = 5;
-    private static final Pattern HELP_SUFFIX = Pattern.compile("\\s*->\\s*\\[Help \\d+]$");
+    static final Pattern HELP_SUFFIX = Pattern.compile("\\s*->\\s*\\[Help \\d+]$");
     private static final Set<Process> ACTIVE = ConcurrentHashMap.newKeySet();
 
     static {
