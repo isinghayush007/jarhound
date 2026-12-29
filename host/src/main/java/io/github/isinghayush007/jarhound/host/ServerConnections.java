@@ -4,6 +4,8 @@ import io.github.isinghayush007.jarhound.common.diagnostics.DiagnosticContext;
 import io.github.isinghayush007.jarhound.common.diagnostics.DownstreamCall;
 import io.github.isinghayush007.jarhound.host.RecordingTransport.RoundRecorder;
 import io.modelcontextprotocol.modern.McpSchema.CallToolResult;
+import io.modelcontextprotocol.modern.McpSchema.CompleteReference;
+import io.modelcontextprotocol.modern.McpSchema.CompleteResult;
 import io.modelcontextprotocol.modern.McpSchema.DiscoverResult;
 import io.modelcontextprotocol.modern.McpSchema.GetPromptResult;
 import io.modelcontextprotocol.modern.McpSchema.Implementation;
@@ -190,7 +192,7 @@ final class ServerConnections implements AutoCloseable {
         instructions = List.copyOf(serverInstructions);
         serverDescriptions = List.copyOf(descriptions);
         if (noticesEnabled) {
-            ServerStreams started = new ServerStreams(this, cache);
+            ServerStreams started = new ServerStreams(this, cache, terminal);
             boolean startStreams;
             synchronized (lock) {
                 startStreams = !closed;
@@ -618,6 +620,23 @@ final class ServerConnections implements AutoCloseable {
         } else {
             diagnostics.increment("cache-misses");
         }
+    }
+
+    CompleteResult complete(
+            String serverName,
+            CompleteReference ref,
+            String argumentName,
+            String argumentValue,
+            Map<String, String> context,
+            DiagnosticContext diagnostics) {
+        Connection connection = connection(serverName);
+        Duration timeout = Duration.ofMillis(connection.toolTimeoutMs());
+        return recorded(connection, diagnostics, () -> connection.client()
+                .completion(ref, argumentName, argumentValue)
+                .context(context == null || context.isEmpty() ? null : context)
+                .roundTimeout(timeout)
+                .callTimeout(timeout)
+                .complete());
     }
 
     private Connection connection(String serverName) {

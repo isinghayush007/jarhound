@@ -122,6 +122,15 @@ When two servers use the same prompt or resource name, give the server first, su
 spaces goes in double quotes, and the last argument takes the rest of the line. A question can attach at
 most 10 resources. `/exit` leaves the session like `exit`.
 
+In a real terminal, Tab completes prompt names, their arguments and `@` resources and template variables, the arrow keys recall earlier lines of this session, Ctrl-C clears the line or stops a running question, and Ctrl-D ends the session. Keys typed while a question is working are kept for the next prompt line and never answer an approval or form:
+
+```text
+> /plan_upgrades ord<TAB>
+> /plan_upgrades orders-service
+> @repo://ord<TAB>
+> @repo://orders-service/
+```
+
 ## Tool search
 
 With many tools their definitions are sent in every LLM request and use a lot of tokens. With `tool-search: auto` (the default), JarHound compares the size of all tool definitions (their characters divided by 4) with 5% of `context-budget` (128000 by default) and turns search on when the definitions are larger. With search on, the LLM gets the tools of servers marked `always-loaded: true` (the workspace and advisory tools), the host's own `search_tools` tool, and none from a server marked `always-loaded: false`.
@@ -165,7 +174,7 @@ A stream that breaks is reopened after 1, 2, 4 and so on seconds, up to 60 secon
 
 When a resource that was attached earlier is read again, its new text goes into the next question with a sentence saying that it replaces the earlier content only when the text actually differs; the host remembers a hash of each attachment. A vanished resource is reported once in the attachment and forgotten; another refresh error prints one status line per server and is tried again on the next question. A question that fails does not keep its attachments.
 
-Each notice writes one diagnostics line with `phase="notice"`; each stream opening, breaking or ending writes one with `phase="listen"`. Between questions, the user gets one line per server for the notices gathered (several within a second count as one), such as `workspace: orders-service/pom.xml changed` or `workspace: 2 new tools: apply_upgrade, check_build`. The question diagnostics line has `cache-hits`, `cache-misses` and `stale-ms`, the oldest age of a cached result used by that question.
+Each notice writes one diagnostics line with `phase="notice"`; each stream opening, breaking or ending writes one with `phase="listen"`. While the user types, a change from a server appears above the prompt line; several within a second count as one, and nothing prints during an approval or form. A line looks like `workspace: orders-service/pom.xml changed` or `workspace: 2 new tools: apply_upgrade, check_build`. The question diagnostics line has `cache-hits`, `cache-misses` and `stale-ms`, the oldest age of a cached result used by that question.
 
 Set `jarhound.cache: false` or `jarhound.notices: false` (or `JARHOUND_CACHE=false`, `JARHOUND_NOTICES=false`) to measure their effect. With both off, every read goes to the server and no listen stream is opened.
 

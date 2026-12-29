@@ -97,6 +97,7 @@ final class Conversation {
         int toolSearchCount = 0;
 
         while (true) {
+            checkStopped();
             checkLimits(llmRequests, inputTokens + outputTokens);
             llmRequests++;
             diagnostics.add("llm-requests", llmRequests);
@@ -117,6 +118,7 @@ final class Conversation {
                 if (completion.text() == null) {
                     throw new LlmException("The LLM returned no answer text.");
                 }
+                checkStopped();
                 working.add(message);
                 history.clear();
                 history.addAll(working);
@@ -144,6 +146,12 @@ final class Conversation {
                         .put("tool_call_id", result.id())
                         .put("content", result.content()));
             }
+        }
+    }
+
+    private static void checkStopped() {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new LlmException("Stopped.");
         }
     }
 

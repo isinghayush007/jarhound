@@ -4,9 +4,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockserver.model.HttpRequest.request;
 import static org.mockserver.model.HttpResponse.response;
 
+import com.sun.net.httpserver.HttpServer;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -22,7 +26,12 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -30,6 +39,7 @@ import java.util.function.IntFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import org.jline.terminal.TerminalBuilder;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
@@ -638,7 +648,7 @@ class HostCliTest {
 
     private static List<String> questionDiagnosticLines(String log) {
         return diagnosticLines(log).stream()
-                .filter(line -> !line.contains("phase=\"startup\""))
+                .filter(line -> !line.contains("phase=\""))
                 .filter(line -> !line.contains("phase=\"listen\""))
                 .filter(line -> !line.contains("phase=\"notice\""))
                 .toList();
@@ -4971,4 +4981,458 @@ class HostCliTest {
                 .contains("approvals=\"0\"")
                 .doesNotContain("downstream-workspace-");
     }
+    @Test
+    void ctrlCStopsLlmRequestAndNextQuestionWorks() throws Exception {
+        Path log = Path.of("jarhound.log");
+        long logOffset = Files.exists(log) ? Files.size(log) : 0;
+        Path pidFile = workDir.resolve("interrupt-llm.pid");
+        Map<String, String> props = propsWithServer(
+                mockProps(), fakeServerCommand("normal", pidFile.toString()), List.of("echo"));
+        try (FakeLlm llmServer = new FakeLlm(
+                        n -> n == 0 ? chatAnswer("Late answer.", 1, 1, null) : chatAnswer("Second answer.", 1, 1, null),
+                        true);
+                AutoCloseable ignored = setProperties(llmProps(props, llmServer))) {
+            PipedOutputStream input = new PipedOutputStream();
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            org.jline.terminal.Terminal jline = TerminalBuilder.builder()
+                    .streams(new PipedInputStream(input, 65536), output)
+                    .type("dumb")
+                    .build();
+            Terminal terminal = new Terminal(jline, null);
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                Future<Integer> exit = executor.submit(() -> HostApplication.run(new String[0], terminal));
+                writeLine(input, "First?");
+                assertThat(llmServer.awaitFirst()).isTrue();
+                jline.raise(org.jline.terminal.Terminal.Signal.INT);
+                awaitQuestionLogLines(log, logOffset, 1);
+                llmServer.releaseFirst();
+                writeLine(input, "Second?");
+                awaitQuestionLogLines(log, logOffset, 2);
+                long serverPid = readPid(pidFile);
+                assertThat(isAlive(serverPid)).isTrue();
+                writeLine(input, "exit");
+                assertThat(exit.get(15, TimeUnit.SECONDS)).isZero();
+                awaitDead(serverPid);
+            } finally {
+                llmServer.releaseFirst();
+                terminal.close();
+                executor.shutdownNow();
+            }
+            List<String> lines = questionLogLines(log, logOffset);
+            assertThat(lines).hasSize(2);
+            assertThat(lines.get(0)).contains("status=\"Stopped\"");
+            assertThat(lines.get(1)).contains("status=\"Success\"");
+            assertThat(output.toString(StandardCharsets.UTF_8))
+                    .contains("Second answer.")
+                    .doesNotContain("Late answer.");
+        }
+    }
+
+    @Test
+    void ctrlCStopsToolCallAndNextQuestionWorks() throws Exception {
+        Path log = Path.of("jarhound.log");
+        long logOffset = Files.exists(log) ? Files.size(log) : 0;
+        Path pidFile = workDir.resolve("interrupt-tool.pid");
+        Path timingFile = workDir.resolve("interrupt-tool.timing");
+        Map<String, String> props = propsWithServer(
+                mockProps(),
+                fakeServerCommand("normal", pidFile.toString(), timingFile.toString()),
+                List.of("slow"));
+        String calls = toolCallsAnswer(
+                "[" + functionCall("c1", "workspace__slow", jsonString("{\"id\":\"a\"}")) + "]", 10, 2);
+        try (FakeLlm llmServer = new FakeLlm(
+                        n -> n == 0 ? calls : chatAnswer("Second answer.", 20, 3, null), false);
+                AutoCloseable ignored = setProperties(llmProps(props, llmServer))) {
+            PipedOutputStream input = new PipedOutputStream();
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            org.jline.terminal.Terminal jline = TerminalBuilder.builder()
+                    .streams(new PipedInputStream(input, 65536), output)
+                    .type("dumb")
+                    .build();
+            Terminal terminal = new Terminal(jline, null);
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                Future<Integer> exit = executor.submit(() -> HostApplication.run(new String[0], terminal));
+                writeLine(input, "Run slow");
+                awaitFileContains(timingFile, "start a");
+                jline.raise(org.jline.terminal.Terminal.Signal.INT);
+                awaitQuestionLogLines(log, logOffset, 1);
+                writeLine(input, "Second?");
+                awaitQuestionLogLines(log, logOffset, 2);
+                long serverPid = readPid(pidFile);
+                assertThat(isAlive(serverPid)).isTrue();
+                writeLine(input, "exit");
+                assertThat(exit.get(15, TimeUnit.SECONDS)).isZero();
+                awaitDead(serverPid);
+            } finally {
+                terminal.close();
+                executor.shutdownNow();
+            }
+            List<String> lines = questionLogLines(log, logOffset);
+            assertThat(lines).hasSize(2);
+            assertThat(lines.get(0)).contains("status=\"Stopped\"");
+            assertThat(lines.get(1)).contains("status=\"Success\"");
+            assertThat(output.toString(StandardCharsets.UTF_8)).contains("Second answer.");
+        }
+    }
+
+    @Test
+    void answerImmediatelyAfterApprovalPromptIsAccepted() throws Exception {
+        Path log = workDir.resolve("jarhound.log");
+        long logOffset = Files.exists(log) ? Files.size(log) : 0;
+        String calls = toolCallsAnswer(
+                "[" + functionCall("c1", "workspace__approve", jsonString("{\"id\":\"a1\"}")) + "]", 10, 2);
+        Map<String, String> props = fakeProps(List.of("echo"), List.of("approve"));
+        try (FakeLlm llmServer = new FakeLlm(
+                n -> n == 0 ? calls : chatAnswer("Second answer.", 20, 3, null), false)) {
+            String output = runPty(
+                    "approval",
+                    workDir.resolve("pty-approval.marker"),
+                    workDir.resolve("pty-approval.pid"),
+                    hostCommand(List.of(), llmProps(props, llmServer)));
+            assertThat(output).contains("PTY-OK");
+        }
+        assertThat(questionLogLines(log, logOffset)).singleElement().asString()
+                .contains("status=\"Success\"")
+                .contains("approvals-denied=\"1\"");
+    }
+
+    @Test
+    void ctrlCImmediatelyAfterApprovalPromptDeniesIt() throws Exception {
+        Path log = workDir.resolve("jarhound.log");
+        long logOffset = Files.exists(log) ? Files.size(log) : 0;
+        String calls = toolCallsAnswer(
+                "[" + functionCall("c1", "workspace__approve", jsonString("{\"id\":\"a1\"}")) + "]", 10, 2);
+        Map<String, String> props = fakeProps(List.of("echo"), List.of("approve"));
+        try (FakeLlm llmServer = new FakeLlm(
+                n -> n == 0 ? calls : chatAnswer("Second answer.", 20, 3, null), false)) {
+            String output = runPty(
+                    "approval_ctrl_c",
+                    workDir.resolve("pty-approval-int.marker"),
+                    workDir.resolve("pty-approval-int.pid"),
+                    hostCommand(List.of(), llmProps(props, llmServer)));
+            assertThat(output).contains("PTY-OK");
+        }
+        assertThat(questionLogLines(log, logOffset)).singleElement().asString()
+                .contains("status=\"Success\"")
+                .contains("approvals-denied=\"1\"");
+    }
+
+    @Test
+    void pastedAnswersImmediatelyAfterFirstFormFieldAreAccepted() throws Exception {
+        Path log = workDir.resolve("jarhound.log");
+        long logOffset = Files.exists(log) ? Files.size(log) : 0;
+        String calls = toolCallsAnswer(
+                "[" + functionCall("c1", "workspace__elicit", "{}") + "]", 10, 2);
+        Map<String, String> props = fakeProps(List.of("elicit"), List.of());
+        try (FakeLlm llmServer = new FakeLlm(
+                n -> n == 0 ? calls : chatAnswer("Second answer.", 20, 3, null), false)) {
+            String output = runPty(
+                    "form",
+                    workDir.resolve("pty-form.marker"),
+                    workDir.resolve("pty-form.pid"),
+                    hostCommand(List.of(), llmProps(props, llmServer)));
+            assertThat(output).contains("PTY-OK");
+            assertThat(llmServer.bodies()).hasSize(2);
+            JsonNode messages = JSON.readTree(llmServer.bodies().get(1)).path("messages");
+            assertThat(messages.get(messages.size() - 1).path("content").stringValue())
+                    .contains("action=ACCEPT")
+                    .contains("\"name\":\"abc\"")
+                    .contains("\"count\":3")
+                    .contains("\"choice\":\"red\"");
+        }
+        assertThat(questionLogLines(log, logOffset)).singleElement().asString()
+                .contains("status=\"Success\"")
+                .contains("elicitations=\"1\"");
+    }
+
+    @Test
+    void ctrlCImmediatelyAfterFirstFormFieldCancelsTheForm() throws Exception {
+        Path log = workDir.resolve("jarhound.log");
+        long logOffset = Files.exists(log) ? Files.size(log) : 0;
+        String calls = toolCallsAnswer(
+                "[" + functionCall("c1", "workspace__elicit", "{}") + "]", 10, 2);
+        Map<String, String> props = fakeProps(List.of("elicit"), List.of());
+        try (FakeLlm llmServer = new FakeLlm(
+                n -> n == 0 ? calls : chatAnswer("Second answer.", 20, 3, null), false)) {
+            String output = runPty(
+                    "form_ctrl_c",
+                    workDir.resolve("pty-form-int.marker"),
+                    workDir.resolve("pty-form-int.pid"),
+                    hostCommand(List.of(), llmProps(props, llmServer)));
+            assertThat(output).contains("PTY-OK");
+            assertThat(llmServer.bodies()).hasSize(2);
+            JsonNode messages = JSON.readTree(llmServer.bodies().get(1)).path("messages");
+            assertThat(messages.get(messages.size() - 1).path("content").stringValue())
+                    .contains("action=CANCEL");
+        }
+        assertThat(questionLogLines(log, logOffset)).singleElement().asString()
+                .contains("status=\"Success\"")
+                .contains("elicitations=\"1\"");
+    }
+
+    @Test
+    void aChangeWhileTypingShowsAboveTheLineAndUpdatesToolsForTheNextQuestion() throws Exception {
+        Path log = Path.of("jarhound.log");
+        long logOffset = Files.exists(log) ? Files.size(log) : 0;
+        Path workspace = workDir.resolve("typing-workspace");
+        writeWorkspaceServiceAt(workspace, "orders-service", minimalPom("orders-service", "version-one"));
+        Path config = workDir.resolve("typing-config");
+        Files.createDirectories(config);
+        Path settings = config.resolve("workspace.properties");
+        Files.writeString(settings, "edits=off\n");
+        Map<String, String> props = workspaceProps(
+                workspace,
+                config,
+                List.of("list_services", "list_dependencies", "apply_upgrade", "check_build"));
+        props.put("jarhound.tool-search", "off");
+        List<Seen> seen = replyWith(n -> jsonResponse(200, chatAnswer("Done.", 5, 2, null)));
+        try (AutoCloseable ignored = setProperties(props)) {
+            PipedOutputStream input = new PipedOutputStream();
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            org.jline.terminal.Terminal jline = TerminalBuilder.builder()
+                    .streams(new PipedInputStream(input, 65536), output)
+                    .type("dumb")
+                    .build();
+            Terminal terminal = new Terminal(jline, null);
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                Future<Integer> exit = executor.submit(() -> HostApplication.run(new String[0], terminal));
+                awaitOutput(output, "> ", 15000);
+                input.write("First".getBytes(StandardCharsets.UTF_8));
+                input.flush();
+                Files.writeString(settings, "edits=on\n");
+                awaitOutput(output, "workspace: 2 new tools: apply_upgrade, check_build", 15000);
+                input.write("\n".getBytes(StandardCharsets.UTF_8));
+                input.flush();
+                awaitQuestionLogLines(log, logOffset, 1);
+                JsonNode request = JSON.readTree(seen.get(0).body());
+                assertThat(requestedToolNames(request))
+                        .contains("workspace__apply_upgrade", "workspace__check_build");
+                JsonNode messages = request.path("messages");
+                assertThat(messages.get(messages.size() - 1).path("content").stringValue())
+                        .isEqualTo("First");
+                writeLine(input, "exit");
+                assertThat(exit.get(15, TimeUnit.SECONDS)).isZero();
+            } finally {
+                terminal.close();
+                executor.shutdownNow();
+            }
+            assertThat(output.toString(StandardCharsets.UTF_8))
+                    .contains("workspace: 2 new tools: apply_upgrade, check_build");
+        }
+    }
+
+    private static void awaitOutput(ByteArrayOutputStream output, String text, long timeoutMs)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        while (!output.toString(StandardCharsets.UTF_8).contains(text)) {
+            if (System.nanoTime() > deadline) {
+                throw new AssertionError(
+                        "Output did not contain \"" + text + "\": " + output.toString(StandardCharsets.UTF_8));
+            }
+            Thread.sleep(25);
+        }
+    }
+
+    @Test
+    void ctrlCInRealTerminalKeepsLlmServerProcessAndNextQuestionWorks() throws Exception {
+        Path marker = workDir.resolve("pty-llm-arrived.txt");
+        Path pidFile = workDir.resolve("pty-llm-server.pid");
+        Map<String, String> props = propsWithServer(
+                mockProps(), fakeServerCommand("normal", pidFile.toString()), List.of("echo"));
+        try (FakeLlm llmServer = new FakeLlm(
+                        n -> n == 0 ? chatAnswer("Late answer.", 1, 1, null) : chatAnswer("Second answer.", 1, 1, null),
+                        true,
+                        marker)) {
+            String output = runPty("llm", marker, pidFile, hostCommand(List.of(), llmProps(props, llmServer)));
+            assertThat(output).contains("PTY-OK");
+        }
+    }
+
+    @Test
+    void ctrlCInRealTerminalKeepsToolServerProcessAndNextQuestionWorks() throws Exception {
+        Path marker = workDir.resolve("pty-tool-started.timing");
+        Path pidFile = workDir.resolve("pty-tool-server.pid");
+        String calls = toolCallsAnswer(
+                "[" + functionCall("c1", "workspace__slow", jsonString("{\"id\":\"a\"}")) + "]", 10, 2);
+        Map<String, String> props = propsWithServer(
+                mockProps(),
+                fakeServerCommand("normal", pidFile.toString(), marker.toString()),
+                List.of("slow"));
+        try (FakeLlm llmServer = new FakeLlm(
+                n -> n == 0 ? calls : chatAnswer("Second answer.", 20, 3, null), false)) {
+            String output = runPty("tool", marker, pidFile, hostCommand(List.of(), llmProps(props, llmServer)));
+            assertThat(output).contains("PTY-OK");
+        }
+    }
+
+    private String runPty(String scenario, Path marker, Path pidFile, List<String> command) throws Exception {
+        Path script = Path.of(Objects.requireNonNull(HostCliTest.class.getResource("/pty_interrupt.py")).toURI());
+        ProcessBuilder builder = new ProcessBuilder();
+        builder.command("python3", script.toString(), scenario, marker.toString(), pidFile.toString());
+        builder.command().addAll(command);
+        builder.directory(workDir.toFile());
+        builder.redirectErrorStream(true);
+        builder.environment().remove("GEMINI_API_KEY");
+        for (String key : List.copyOf(builder.environment().keySet())) {
+            if (key.startsWith("JARHOUND_")) {
+                builder.environment().remove(key);
+            }
+        }
+        Process process = builder.start();
+        String output;
+        try (InputStream in = process.getInputStream()) {
+            output = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        if (!process.waitFor(60, TimeUnit.SECONDS)) {
+            process.destroyForcibly();
+            throw new AssertionError("PTY test timed out: " + output);
+        }
+        assertThat(process.exitValue()).as(output).isZero();
+        return output;
+    }
+
+    private static Map<String, String> llmProps(Map<String, String> base, FakeLlm llmServer) {
+        Map<String, String> props = new HashMap<>(base);
+        props.put("jarhound.llm.base-url", llmServer.baseUrl());
+        return props;
+    }
+
+    private static final class FakeLlm implements AutoCloseable {
+        private final HttpServer server;
+        private final CountDownLatch firstArrived = new CountDownLatch(1);
+        private final CountDownLatch releaseFirst = new CountDownLatch(1);
+        private final AtomicInteger requests = new AtomicInteger();
+        private final List<String> bodies = Collections.synchronizedList(new ArrayList<>());
+        private final boolean holdFirst;
+        private final Path arrivedFile;
+        private final IntFunction<String> answerFor;
+
+        FakeLlm(IntFunction<String> answerFor, boolean holdFirst) throws IOException {
+            this(answerFor, holdFirst, null);
+        }
+
+        FakeLlm(IntFunction<String> answerFor, boolean holdFirst, Path arrivedFile) throws IOException {
+            this.answerFor = answerFor;
+            this.holdFirst = holdFirst;
+            this.arrivedFile = arrivedFile;
+            server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+            server.createContext("/v1/chat/completions", exchange -> {
+                String requestBody;
+                try (InputStream body = exchange.getRequestBody()) {
+                    requestBody = new String(body.readAllBytes(), StandardCharsets.UTF_8);
+                }
+                bodies.add(requestBody);
+                int number = requests.getAndIncrement();
+                if (holdFirst && number == 0) {
+                    firstArrived.countDown();
+                    if (arrivedFile != null) {
+                        Files.writeString(arrivedFile, "arrived");
+                    }
+                    try {
+                        releaseFirst.await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                byte[] bytes = answerFor.apply(number).getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, bytes.length);
+                try (OutputStream body = exchange.getResponseBody()) {
+                    body.write(bytes);
+                }
+            });
+            server.start();
+        }
+
+        String baseUrl() {
+            return "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
+        }
+
+        List<String> bodies() {
+            synchronized (bodies) {
+                return List.copyOf(bodies);
+            }
+        }
+
+        boolean awaitFirst() throws InterruptedException {
+            return firstArrived.await(15, TimeUnit.SECONDS);
+        }
+
+        void releaseFirst() {
+            releaseFirst.countDown();
+        }
+
+        @Override
+        public void close() {
+            releaseFirst.countDown();
+            server.stop(0);
+        }
+    }
+
+    private static AutoCloseable setProperties(Map<String, String> props) {
+        Map<String, String> previous = new HashMap<>();
+        for (Map.Entry<String, String> entry : props.entrySet()) {
+            previous.put(entry.getKey(), System.getProperty(entry.getKey()));
+            System.setProperty(entry.getKey(), entry.getValue());
+        }
+        return () -> previous.forEach((key, value) -> {
+            if (value == null) {
+                System.clearProperty(key);
+            } else {
+                System.setProperty(key, value);
+            }
+        });
+    }
+
+    private static void writeLine(PipedOutputStream input, String line) throws IOException {
+        input.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+        input.flush();
+    }
+
+
+    private static void awaitQuestionLogLines(Path log, long offset, int count) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        while (questionLogLines(log, offset).size() < count) {
+            if (System.nanoTime() > deadline) {
+                throw new AssertionError(
+                        "Expected " + count + " question diagnostics, saw " + questionLogLines(log, offset));
+            }
+            Thread.sleep(20);
+        }
+    }
+
+    private static List<String> questionLogLines(Path log, long offset) {
+        if (!Files.exists(log)) {
+            return List.of();
+        }
+        try {
+            byte[] bytes = Files.readAllBytes(log);
+            if (offset >= bytes.length) {
+                return List.of();
+            }
+            String text = new String(bytes, (int) offset, bytes.length - (int) offset, StandardCharsets.UTF_8);
+            return text.lines()
+                    .filter(line -> line.contains("DiagnosticLogger - diagnostics"))
+                    .map(line -> line.substring(line.indexOf("diagnostics")))
+                    .filter(line -> !line.contains("phase=\""))
+                    .toList();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static void awaitFileContains(Path file, String text) throws InterruptedException, IOException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!Files.exists(file) || !Files.readString(file).contains(text)) {
+            if (System.nanoTime() > deadline) {
+                throw new AssertionError(file + " did not contain " + text);
+            }
+            Thread.sleep(20);
+        }
+    }
+
 }

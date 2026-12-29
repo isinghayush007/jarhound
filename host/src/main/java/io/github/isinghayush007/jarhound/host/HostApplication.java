@@ -33,7 +33,10 @@ public class HostApplication {
     }
 
     static int run(String[] args, InputStream in, PrintStream out, PrintStream err) {
-        Terminal terminal = new Terminal(in, out, err);
+        return run(args, new Terminal(in, out, err));
+    }
+
+    static int run(String[] args, Terminal terminal) {
         HostConfig config;
         try {
             config = loadConfig();
@@ -124,6 +127,9 @@ public class HostApplication {
                     config.maxTokensPerQuestion());
             ServerCatalog catalog = new ServerCatalog(servers);
             LlmMessages messages = new LlmMessages();
+            if (args.length == 0) {
+                terminal.enableJLine(new LineCompleter(servers, catalog, DIAGNOSTICS));
+            }
             if (args.length > 0) {
                 String line = String.join(" ", args);
                 if (line.isBlank()) {
@@ -172,6 +178,7 @@ public class HostApplication {
             }
         } finally {
             servers.close();
+            terminal.close();
             try {
                 SpringApplication.getShutdownHandlers().remove(shutdown);
             } catch (IllegalStateException ignored) {
@@ -225,13 +232,23 @@ public class HostApplication {
             diagnostics.add("cache-hits", 0);
             diagnostics.add("cache-misses", 0);
             diagnostics.add("stale-ms", 0);
-            List<JsonNode> prepared = messages.prepare(input, catalog, diagnostics, arguments);
-            String answer = conversation.ask(prepared, diagnostics);
+            String answer;
+            terminal.beginWork();
+            try {
+                List<JsonNode> prepared = messages.prepare(input, catalog, diagnostics, arguments);
+                answer = conversation.ask(prepared, diagnostics);
+            } finally {
+                terminal.endWork();
+            }
             catalog.commitQuestion();
             terminal.answer(answer);
             return true;
         } catch (RuntimeException e) {
             catalog.discardQuestion();
+            if (terminal.wasStopped()) {
+                diagnostics.stop();
+                return false;
+            }
             String raw = failureText(e);
             String diagnosticSource = e instanceof LlmException llm
                     ? llm.diagnosticMessage()

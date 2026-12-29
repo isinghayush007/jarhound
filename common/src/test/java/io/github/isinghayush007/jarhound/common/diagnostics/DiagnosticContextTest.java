@@ -203,6 +203,20 @@ class DiagnosticContextTest {
     }
 
     @Test
+    void stoppedWorkHasStoppedStatusEvenWithAStoppedDownstreamCall() {
+        DownstreamCall call = context.downstreamCall("llm");
+        call.fail("java.lang.InterruptedException");
+        call.close();
+
+        context.stop();
+
+        assertThat(context.snapshot())
+                .containsEntry("status", "Stopped")
+                .containsEntry("downstream-llm-failures", "1")
+                .doesNotContainKey("error");
+    }
+
+    @Test
     void failedDownstreamCallMakesSuccessPartial() {
         DownstreamCall call = context.downstreamCall("search");
         call.fail("boom");
