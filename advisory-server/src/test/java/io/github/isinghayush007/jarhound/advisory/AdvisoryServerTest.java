@@ -524,12 +524,37 @@ class AdvisoryServerTest {
     }
 
     @Test
-    void refusesForeignOriginAndHostHeaders() throws IOException {
+    void refusesAnyOriginAndForeignHostHeaders() throws IOException {
         String foreignOrigin = rawPost("127.0.0.1:" + port, "Origin: https://evil.example\r\n");
         assertThat(foreignOrigin).startsWith("HTTP/1.1 403");
 
+        String sameOrigin = rawPost("127.0.0.1:" + port, "Origin: http://127.0.0.1:" + port + "\r\n");
+        assertThat(sameOrigin).startsWith("HTTP/1.1 403");
+
         String foreignHost = rawPost("evil.example", "");
         assertThat(foreignHost).startsWith("HTTP/1.1 421");
+    }
+
+    @Test
+    void schemaRejectedCallsReturnCleanErrorsWithoutDiagnosticsLikeWorkspaceServer() {
+        List<Map<String, Object>> invalidArguments = List.of(
+                Map.of(),
+                Map.of("package", "org.example:demo"),
+                Map.of("package", "org.example:demo", "version", 2),
+                Map.of("package", "org.example:demo", "version", "1.0.0", "extra", true));
+
+        for (Map<String, Object> arguments : invalidArguments) {
+            CallToolResult result = client().tool("query_vulnerabilities")
+                    .arguments(arguments)
+                    .call();
+            assertThat(result.isError()).isTrue();
+            String text = ((TextContent) result.content().get(0)).text();
+            assertThat(text).isNotBlank().doesNotContain("http://", "https://", "127.0.0.1", "Exception");
+        }
+        assertThat(SOURCE.retrieveRecordedRequests(HttpRequest.request())).isEmpty();
+        // The SDK validates arguments before the tool handler, as in workspace-server; only calls
+        // that reach the handler log a diagnostics line.
+        assertThat(diagnosticsLines()).isEmpty();
     }
 
     private McpSyncClient client() {
