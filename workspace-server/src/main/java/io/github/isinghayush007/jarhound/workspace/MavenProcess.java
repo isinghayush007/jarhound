@@ -1,5 +1,6 @@
 package io.github.isinghayush007.jarhound.workspace;
 
+import io.github.isinghayush007.jarhound.workspace.MavenCommand.BuildResult;
 import io.github.isinghayush007.jarhound.workspace.MavenCommand.MavenResult;
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -15,9 +16,11 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /** Runs Maven as a child process, drains its output, and stops it and its children after a timeout. */
@@ -28,7 +31,14 @@ final class MavenProcess implements MavenCommand {
     private static final int MAX_ERROR_LENGTH = 240;
     private static final long JOIN_TIMEOUT_MS = 2_000;
     private static final long STOP_TIMEOUT_SECONDS = 5;
-    private static final Pattern HELP_SUFFIX = Pattern.compile("\\s*->\\s*\\[Help \\d+]$");
+    static final Pattern HELP_SUFFIX = Pattern.compile("\\s*->\\s*\\[Help \\d+]$");
+    private static final Set<Process> ACTIVE = ConcurrentHashMap.newKeySet();
+
+    static {
+        // A stopped server must not leave Maven running behind it.
+        Runtime.getRuntime()
+                .addShutdownHook(new Thread(() -> ACTIVE.forEach(MavenProcess::stop), "maven-process-shutdown"));
+    }
 
     private final long timeoutMs;
 
@@ -39,51 +49,133 @@ final class MavenProcess implements MavenCommand {
     /** Starts Maven in the directory, drains its output and waits for it, stopping it at the timeout. */
     @Override
     public MavenResult run(List<String> arguments, Path directory) {
+        Run run = execute(arguments, directory, timeoutMs, null);
+        if (run.startError() != null) {
+            return new MavenResult(run.startError(), List.of());
+        }
+        if (run.interrupted()) {
+            return new MavenResult("Maven was interrupted.", run.warnings());
+        }
+        if (run.timedOut()) {
+            return new MavenResult("Maven did not finish within " + timeoutMs + " ms.", run.warnings());
+        }
+        if (run.exitCode() != 0) {
+            return new MavenResult(summarizeFailure(run.exitCode(), run.output()), run.warnings());
+        }
+        return new MavenResult(null, run.warnings());
+    }
+
+    /** Runs Maven for a build, telling the listener each line and reporting pass, fail or timeout. */
+    @Override
+    public BuildResult build(
+            List<String> arguments, Path directory, long buildTimeoutMs, Consumer<String> lineListener) {
+        Run run = execute(arguments, directory, buildTimeoutMs, lineListener);
+        if (run.startError() != null) {
+            return new BuildResult(BuildResult.Status.START_FAILED, run.startError(), run.durationMs(), List.of());
+        }
+        if (run.interrupted()) {
+            return new BuildResult(
+                    BuildResult.Status.FAILED, "Maven was interrupted.", run.durationMs(), run.warnings());
+        }
+        if (run.timedOut()) {
+            return new BuildResult(
+                    BuildResult.Status.TIMED_OUT,
+                    "Maven did not finish within " + buildTimeoutMs + " ms.",
+                    run.durationMs(),
+                    run.warnings());
+        }
+        if (run.exitCode() != 0) {
+            return new BuildResult(
+                    BuildResult.Status.FAILED,
+                    "Maven exited with code " + run.exitCode() + ".",
+                    run.durationMs(),
+                    run.warnings());
+        }
+        return new BuildResult(BuildResult.Status.PASSED, null, run.durationMs(), run.warnings());
+    }
+
+    private record Run(
+            String startError,
+            boolean timedOut,
+            boolean interrupted,
+            int exitCode,
+            List<String> output,
+            List<String> warnings,
+            long durationMs) {
+    }
+
+    /** Starts the process, drains both streams into a bounded tail, waits up to the timeout, then stops it. */
+    private Run execute(List<String> arguments, Path directory, long timeout, Consumer<String> listener) {
+        long startNanos = System.nanoTime();
         Process process;
         try {
             process = new ProcessBuilder(arguments).directory(directory.toFile()).start();
         } catch (IOException e) {
-            return new MavenResult("Could not start Maven: " + oneLine(e.getMessage()), List.of());
+            return new Run(
+                    "Could not start Maven: " + oneLine(e.getMessage()),
+                    false,
+                    false,
+                    -1,
+                    List.of(),
+                    List.of(),
+                    elapsed(startNanos));
         }
-
-        Deque<String> output = new ArrayDeque<>();
-        Set<String> warnings = Collections.synchronizedSet(new LinkedHashSet<>());
-        Thread stdout = Thread.ofVirtual().start(() -> drain(process.getInputStream(), output, warnings));
-        Thread stderr = Thread.ofVirtual().start(() -> drain(process.getErrorStream(), output, warnings));
-
-        boolean finished;
+        ACTIVE.add(process);
         try {
-            finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            stop(process);
-            Thread.currentThread().interrupt();
-            return new MavenResult("Maven was interrupted.", snapshotWarnings(warnings));
-        }
-        if (!finished) {
-            stop(process);
+            Deque<String> output = new ArrayDeque<>();
+            Set<String> warnings = Collections.synchronizedSet(new LinkedHashSet<>());
+            Thread stdout = Thread.ofVirtual().start(() -> drain(process.getInputStream(), output, warnings, listener));
+            Thread stderr = Thread.ofVirtual().start(() -> drain(process.getErrorStream(), output, warnings, listener));
+            boolean finished;
+            try {
+                finished = process.waitFor(timeout, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                stop(process);
+                Thread.currentThread().interrupt();
+                return new Run(
+                        null, false, true, -1, List.of(), snapshotWarnings(warnings), elapsed(startNanos));
+            }
+            if (!finished) {
+                stop(process);
+                join(stdout);
+                join(stderr);
+                return new Run(
+                        null, true, false, -1, List.of(), snapshotWarnings(warnings), elapsed(startNanos));
+            }
             join(stdout);
             join(stderr);
-            return new MavenResult(
-                    "Maven did not finish within " + timeoutMs + " ms.", snapshotWarnings(warnings));
+            return new Run(
+                    null,
+                    false,
+                    false,
+                    process.exitValue(),
+                    snapshot(output),
+                    snapshotWarnings(warnings),
+                    elapsed(startNanos));
+        } finally {
+            ACTIVE.remove(process);
         }
+    }
 
-        join(stdout);
-        join(stderr);
-        int exitCode = process.exitValue();
-        if (exitCode != 0) {
-            return new MavenResult(summarizeFailure(exitCode, snapshot(output)), snapshotWarnings(warnings));
-        }
-        return new MavenResult(null, snapshotWarnings(warnings));
+    private static long elapsed(long startNanos) {
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
     }
 
     /** Reads the stream to the end into a bounded tail, so Maven never blocks on a full pipe. */
-    private static void drain(InputStream stream, Deque<String> output, Set<String> warnings) {
+    private static void drain(
+            InputStream stream,
+            Deque<String> output,
+            Set<String> warnings,
+            Consumer<String> listener) {
         try (var reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
             String line;
             while ((line = reader.readLine()) != null) {
                 String warning = dependencyWarning(line);
                 if (warning != null) {
                     warnings.add(warning);
+                }
+                if (listener != null) {
+                    listener.accept(line);
                 }
                 // Keep only the tail for error messages: Maven can print megabytes of download
                 // progress, and the useful error line is near the end.

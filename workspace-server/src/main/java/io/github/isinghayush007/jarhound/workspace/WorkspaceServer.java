@@ -38,12 +38,14 @@ public final class WorkspaceServer {
         var scanner = new WorkspaceScanner(folder);
         // Tests shorten the timeout through this property to exercise a hanging Maven quickly.
         long timeoutMs = Long.getLong("jarhound.maven.timeoutMs", MavenProcess.DEFAULT_TIMEOUT_MS);
-        var dependencies = new ServiceDependencies(scanner, new MavenProcess(timeoutMs));
+        var maven = new MavenProcess(timeoutMs);
+        var dependencies = new ServiceDependencies(scanner, maven);
         var settings = new WorkspaceSettings(configFolder);
         var repository = new WorkspaceToolRepository(List.of(
                 ListServicesTool.create(scanner),
                 ListDependenciesTool.create(scanner, dependencies),
-                ApplyUpgradeTool.create(scanner, dependencies, settings)));
+                ApplyUpgradeTool.create(scanner, dependencies, settings),
+                CheckBuildTool.create(scanner, maven, settings)));
         var resources = new WorkspaceResourceRepository(scanner, dependencies);
         var prompts = new WorkspacePromptRepository(scanner);
         // The key is random per start: the server speaks stdio, so one process serves the whole session
