@@ -1,7 +1,7 @@
 """Turns one or more evaluation results files into one Markdown table.
 
 A results file is a JSONL file written by evals/run_evals.py. With --update-readme the table
-replaces the text between the two evals-results marker comments in docs/evaluation.md.
+replaces the text between the two evals-results marker comments in docs/results.md.
 """
 
 import argparse
@@ -13,7 +13,7 @@ from pathlib import Path
 
 EVALS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = EVALS_DIR.parent
-EVALUATION = REPO_ROOT / "docs" / "evaluation.md"
+RESULTS = REPO_ROOT / "docs" / "results.md"
 
 START_MARKER = "<!-- evals-results:start -->"
 END_MARKER = "<!-- evals-results:end -->"
@@ -165,9 +165,9 @@ def parse_args(argv=None):
     parser.add_argument(
         "--update-readme",
         action="store_true",
-        help="replace the table between the marker comments in docs/evaluation.md",
+        help="replace the table between the marker comments in docs/results.md",
     )
-    parser.add_argument("--readme", type=Path, default=EVALUATION, help="document to update")
+    parser.add_argument("--readme", type=Path, default=RESULTS, help="document to update")
     return parser.parse_args(argv)
 
 

@@ -189,8 +189,8 @@ class ReportTest(unittest.TestCase):
                     report.main([str(first), "--update-readme", "--readme", str(missing)]), 1
                 )
 
-    def test_default_update_target_is_the_evaluation_doc(self):
-        text = report.EVALUATION.read_text(encoding="utf-8")
+    def test_default_update_target_is_the_results_doc(self):
+        text = report.RESULTS.read_text(encoding="utf-8")
         updated = report.update_readme(text, "| new |")
         self.assertIn(report.START_MARKER + "\n| new |\n" + report.END_MARKER, updated)
         self.assertNotIn("_No results recorded yet._", updated)

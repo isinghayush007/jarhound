@@ -149,7 +149,7 @@ The file is watched. A change starts a check at once, so a new advisory reaches 
 
 ## GitHub server
 
-JarHound can also connect to GitHub's own MCP server in Docker. It offers 97 tools, whose definitions are about 127,000 characters, so search is usually on and the LLM finds the few tools it needs with `search_tools`.
+JarHound can also connect to GitHub's own MCP server in Docker. It has 97 tools, and JarHound offers the LLM 54 of them. That is still a lot to send with every request, so search is usually on and the LLM finds the few tools it needs with `search_tools`.
 
 ```sh
 export GITHUB_PERSONAL_ACCESS_TOKEN=your-fine-grained-token
