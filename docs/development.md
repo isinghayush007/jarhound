@@ -1,6 +1,6 @@
 # Development
 
-How to build and test JarHound, look at the real MCP messages and read its diagnostics. What the modules are and how they work together is in [Architecture](architecture.md#the-modules), and how to run and configure JarHound is in the [Playbook](playbook.md).
+How to build and test JarHound, look at the real MCP messages and read its diagnostics. How the parts work together is in [Architecture](architecture.md), and how to run and configure JarHound is in the [Playbook](playbook.md).
 
 ## Build
 
