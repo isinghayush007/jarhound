@@ -15,9 +15,9 @@ What each feature of JarHound saves, measured on 29 and 30 December 2026 with fr
 
 ```mermaid
 xychart-beta horizontal
-    title "What is left with each feature (without it = 100%)"
+    title "What is left with each feature"
     x-axis ["Tokens, programmatic calls: 22.5%", "Tokens, tool search: 17.6%", "Server calls, caching: 5%", "Old file in use, notices: 0.3%"]
-    y-axis "Percent of the value without the feature" 0 --> 100
+    y-axis "Percent of the value without it" 0 --> 100
     bar [22.5, 17.6, 5, 0.3]
 ```
 
