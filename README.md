@@ -25,7 +25,7 @@ Use it only with public or sample projects: Google uses the content of its free 
 | Page | What is in it |
 | --- | --- |
 | [MCP notes](docs/mcp.md) | MCP in plain language, with diagrams. Start here if MCP is new to you. |
-| [Architecture](docs/architecture.md) | The parts, the modules, and a sequence diagram for every flow. |
+| [Architecture](docs/architecture.md) | The parts, and a sequence diagram for every flow. |
 | [Playbook](docs/playbook.md) | How to run it: first question, demo, every switch, configuration, safety, and fixes for common problems. |
 | [Results](docs/results.md) | What caching, change notices, tool search and programmatic tool calling save, measured. |
 

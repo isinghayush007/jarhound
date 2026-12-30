@@ -3,8 +3,6 @@
 How JarHound is built, and what happens step by step in each flow. If a word such as *tool*, *resource* or *elicitation* is new to you, start with the [MCP notes](mcp.md). To run the project, see the [playbook](playbook.md).
 
 - [The parts](#the-parts)
-- [The modules](#the-modules)
-- [Inside the host](#inside-the-host)
 - [The flows](#the-flows)
 - [Where each MCP idea is in the code](#where-each-mcp-idea-is-in-the-code)
 - [Design choices](#design-choices)
@@ -34,67 +32,6 @@ flowchart LR
 | Advisory server | Looks up vulnerabilities and versions in OSV.dev and deps.dev. | It needs no local files, so it is an HTTP server that several clients can share. |
 | GitHub server | GitHub's own MCP server, not ours. Optional. | It shows that the host works with a server it knows nothing about, and with many tools. |
 | Sandbox | Runs one Python program written by the LLM. Optional. | The program is untrusted, so it gets a container with no network and no files. |
-
-## The modules
-
-Five Maven modules, plus the sandbox and the evaluation in Python. The host and the servers don't depend on each other's code: they only share `common` and the MCP messages.
-
-```mermaid
-flowchart TD
-    host --> common
-    workspace[workspace-server] --> common
-    advisory[advisory-server] --> common
-    raw[raw-client] --> common
-    host -. MCP .-> workspace
-    host -. MCP .-> advisory
-    raw -. MCP .-> workspace
-```
-
-A solid arrow is a Maven dependency. A dotted arrow is a connection while the programs run.
-
-| Module | Built with | What is in it |
-| --- | --- | --- |
-| `common` | SLF4J, Spring Web | The diagnostic context and the HTTP interceptor. |
-| `host` | Spring Boot for configuration and HTTP, MCP Java SDK, Lucene, JLine | The program you run. |
-| `workspace-server` | MCP Java SDK | The stdio server for local Maven projects. |
-| `advisory-server` | Spring Boot, Spring AI | The HTTP server for vulnerabilities and versions. |
-| `raw-client` | Jackson only, no MCP SDK | A client written by hand, to see and test the real messages. |
-| `sandbox` | Python standard library, Docker | The container for generated programs. |
-| `evals` | Python standard library | The evaluation: questions, recorded answers, runner and report. |
-
-## Inside the host
-
-```mermaid
-flowchart TD
-    App[HostApplication] --> Messages[LlmMessages]
-    App --> Conversation
-    Messages --> Catalog[ServerCatalog]
-    Conversation --> Llm[LlmClient]
-    Conversation --> Calls[ToolCalls]
-    Calls --> Offered[OfferedTools]
-    Calls --> Approval
-    Calls --> Search[ToolSearch]
-    Calls --> Code[RunCode]
-    Code --> Sandbox[SandboxSession]
-    Calls --> Servers[ServerConnections]
-    Catalog --> Servers
-    Servers --> Cache[ResultCache]
-    Servers --> Streams[ServerStreams]
-    Servers --> Form
-```
-
-| Class | Job |
-| --- | --- |
-| `HostApplication` | Starts everything, reads each line you type, writes one diagnostics line per question. |
-| `LlmMessages`, `ServerCatalog` | Turn a typed line into messages: find the prompt or the `@` resources and read them. |
-| `Conversation` | The loop between the LLM and the tools, and its limits. |
-| `LlmClient` | One HTTP request to the LLM, with retries. |
-| `ToolCalls` | Checks and runs the tools the LLM asked for. |
-| `OfferedTools`, `ToolSearch` | Decide which tool definitions the LLM sees. |
-| `Approval`, `Form` | Ask you: before a change, and when a server has a question. |
-| `RunCode`, `SandboxSession` | Run a generated program in Docker and answer its tool calls. |
-| `ServerConnections` | One MCP client per server, and every call to a server. |
-| `ResultCache`, `ServerStreams` | Keep list and resource results, and drop them when a server says they changed. |
 
 ## The flows
 
