@@ -4,6 +4,8 @@ JarHound is a Java agent that finds and fixes vulnerable Maven dependencies, bui
 
 You ask in plain English. The LLM decides which tools it needs, the host runs them through MCP, and anything that changes a file or opens an issue waits for your yes. For big questions the LLM writes a short Python program, which calls the tools from inside a locked Docker container.
 
+Plain-language notes on MCP, with diagrams, are in [docs/mcp.md](docs/mcp.md) ([illustrated HTML version](docs/mcp.html)).
+
 ![A session with JarHound: it finds two services affected by Log4Shell with a generated program, upgrades one of them after approval, checks the build and writes an upgrade plan](docs/demo.gif)
 
 A real session with a free Gemini model, 47 seconds; waiting times are shortened.
