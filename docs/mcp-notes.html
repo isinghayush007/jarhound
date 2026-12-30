@@ -1,0 +1,917 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MCP study notes</title>
+<meta name="claude:search" content="Plain-language study notes on the Model Context Protocol (MCP), version 2026-07-28. Covers host, client and server, transports, JSON-RPC, tools, resources, prompts, how the LLM learns about tools, a full request walkthrough, elicitation, caching and notifications, choosing among many tools, and MCP versus REST and gRPC. Has diagrams, JSON examples and a method cheat sheet, in white, black and vermilion.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fbf9f6,#131110);--ink:light-dark(#1c1917,#f4efea);--mute:light-dark(#6f6761,#a59c95);--line:light-dark(#e6dfd8,#322b26);--tint:light-dark(#f4efe9,#1b1715);--card:light-dark(#fff,#181412);--hot:light-dark(#d94826,#ff6440);--hot-soft:light-dark(#fbe9e3,#33201a);--sans:"Instrument Sans",system-ui,sans-serif;--head:"Fraunces",Georgia,serif;--mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:88px}
+@media(prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.68 var(--sans);overflow-x:clip}
+::selection{background:var(--hot);color:#111}
+h1,h2{font-family:var(--head);font-weight:600;line-height:1.08;letter-spacing:-.015em;margin:0;text-wrap:balance}
+h1{font-size:clamp(38px,5vw,56px)}
+h2{font-size:clamp(30px,4vw,40px);max-width:24ch}
+h3{font-size:19px;line-height:1.35;font-weight:600;margin:36px 0 8px}
+p,ul,ol{margin:0 0 16px;max-width:68ch}li{margin-bottom:7px}ul,ol{padding-left:22px}
+a{color:inherit;text-decoration-color:color-mix(in srgb,var(--hot) 75%,transparent);text-decoration-thickness:1.5px;text-underline-offset:3px}
+a:focus-visible,button:focus-visible,.scroll:focus-visible,pre:focus-visible{outline:2px solid var(--hot);outline-offset:3px;border-radius:4px}
+code{font:.86em var(--mono);background:var(--tint);padding:1px 6px;border-radius:5px;overflow-wrap:anywhere}
+.band{padding:clamp(52px,6vw,92px) max(5vw,20px)}.band>*{max-width:1160px;margin-inline:auto}
+section.band{border-top:1px solid var(--line)}.band.grey{background:var(--tint)}.grey code{background:var(--bg)}
+.lead{font-size:20px;line-height:1.55;margin-top:16px}
+.eyebrow{font-size:12.5px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--hot);margin:0 0 16px}
+.hero{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:clamp(28px,4vw,64px);align-items:center;max-width:1240px;margin-inline:auto;padding:clamp(48px,6vw,88px) max(5vw,20px)}
+.hero figure{background:var(--hot-soft);border:1px solid var(--line);border-radius:16px;padding:clamp(18px,3vw,34px);margin:0;display:grid;align-content:center}
+.hero figcaption{color:var(--mute);margin-top:14px}
+nav{position:sticky;top:0;z-index:10;display:flex;gap:2px;padding:0 max(5vw,20px);background:var(--bg);background:color-mix(in srgb,var(--bg) 87%,transparent);backdrop-filter:blur(12px) saturate(1.2);border-bottom:1px solid var(--line);color:var(--ink);white-space:nowrap}
+nav a{flex:none;padding:14px 9px;font-size:14.5px;font-weight:500;color:var(--mute);text-decoration:none;border-bottom:2px solid transparent;transition:color .15s,border-color .15s}
+nav a:hover{color:var(--ink);border-bottom-color:var(--hot)}
+pre,.scroll{overflow-x:auto}nav.scroll{scrollbar-width:none}nav.scroll::-webkit-scrollbar{display:none}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px 56px;align-items:start}
+figure{margin:24px 0}figcaption{font-size:14.5px;line-height:1.5;color:var(--mute);margin-top:10px;max-width:72ch}
+svg{display:block;width:100%;height:auto}svg text{font:500 14px var(--sans);fill:currentColor}
+.wide svg{min-width:660px;max-width:1080px}.mid svg{min-width:430px;max-width:620px}
+svg .m{text-anchor:middle}svg .e{text-anchor:end}svg .t{font-weight:700;font-size:16px}svg .s{font-size:13px}svg .c{font:13px var(--mono)}
+svg .b{fill:var(--bg);stroke:currentColor;stroke-width:1.5}svg .h{fill:var(--hot)}svg .k{fill:#111!important}svg .l{fill:none;stroke:currentColor;stroke-width:1.5}svg .x{fill:none;stroke:var(--hot);stroke-width:2.5}svg .d{stroke-dasharray:5 4}
+svg .halo{paint-order:stroke;stroke:var(--bg);stroke-width:7px;stroke-linejoin:round}.grey svg .halo{stroke:var(--tint)}
+table{border-collapse:collapse;width:100%;font-size:15.5px;line-height:1.5;margin:18px 0 10px}
+th{text-align:start;font-size:12.5px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--mute);border-bottom:1px solid var(--line);padding:0 16px 10px 0;vertical-align:bottom}
+td{border-bottom:1px solid var(--line);padding:12px 16px 12px 0;vertical-align:top}td:first-child{font-weight:600}
+.code{margin:18px 0 24px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#171310}
+.code>div{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:9px 14px 9px 18px;background:#201b18;color:#f4efea;font-size:13.5px;font-weight:600;border-bottom:1px solid #322b27}
+.code button{font:500 12.5px var(--sans);min-height:32px;padding:0 11px;border-radius:7px;border:1px solid #3d342f;background:none;color:#f4efea;cursor:pointer;transition:border-color .15s}
+.code button:hover{border-color:var(--hot)}
+pre{margin:0;padding:16px 18px;background:#171310;color:#f4efea;font:13.5px/1.6 var(--mono)}pre code,.grey pre code{all:unset}td code{white-space:nowrap}pre mark{background:none;color:#ff8a66}
+.nest{border:1px solid var(--line);border-radius:14px;padding:18px 20px;background:var(--card)}.nest p{margin:0 0 8px}.nest .in{background:var(--tint);border:1.5px solid var(--hot);border-radius:9px;padding:16px 18px;margin-top:14px}.nest .in p:last-child{margin:0}
+.key{background:var(--hot-soft);border-left:3px solid var(--hot);border-radius:0 10px 10px 0;padding:16px 20px;margin:26px 0;max-width:75ch}.key code{background:color-mix(in srgb,var(--bg) 60%,transparent)}
+.bars{margin:24px 0;display:grid;gap:14px}.bars div>span{display:flex;justify-content:space-between;gap:12px;font-size:15px;font-weight:500}
+.bars i{display:block;height:26px;background:var(--line);border-radius:5px;margin-top:5px;min-width:3px}.bars .on i{background:var(--hot)}
+footer.band{background:var(--tint);border-top:1px solid var(--line)}footer li{overflow-wrap:anywhere}footer p{color:var(--mute)}
+@media(max-width:900px){.hero,.two{grid-template-columns:minmax(0,1fr)}nav{position:static}html{scroll-padding-top:12px}}
+@media(max-width:600px){body{font-size:16px}.lead{font-size:18px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0 3px 8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;font-weight:400;color:var(--mute)}}
+</style>
+</head>
+<body>
+
+<header class="hero">
+<div>
+<p class="eyebrow">MCP study notes · 2026-07-28</p>
+<h1>MCP is one shared way for AI apps to use outside tools and data</h1>
+<p class="lead">MCP stands for Model Context Protocol. An AI model (an LLM) on its own can only read and write text. It can't open your files, check your calendar or book a flight. MCP gives the app around the model a standard way to do those things.</p>
+<p>Think of it as a common language. HTTP lets any browser talk to any website. In the same way, MCP lets any AI app talk to any tool that speaks MCP.</p>
+<p>The idea in three lines:</p>
+<ul>
+<li>The <strong>host</strong> is the AI app you use. It creates one <strong>client</strong> for each <strong>server</strong> it connects to.</li>
+<li>Each server offers <strong>tools</strong> (do something), <strong>resources</strong> (read something) and <strong>prompts</strong> (ready-made instructions).</li>
+<li>They talk in small JSON messages, and every request carries all the information needed to handle it.</li>
+</ul>
+<p style="color:var(--mute);font-size:15px;margin:0">These notes follow protocol version 2026-07-28. That version changed a lot, so older tutorials may not match.</p>
+</div>
+<figure>
+<svg viewBox="0 0 480 400" role="img" aria-label="A host app contains the LLM and three clients. Each client connects to exactly one server: files and database on your laptop, Sentry on the internet.">
+<rect x="6" y="6" width="256" height="388" fill="var(--ink)"/>
+<g style="color:var(--bg)"><text x="24" y="40" style="font-size:19px;font-weight:700">Host: your AI app</text>
+<rect x="24" y="64" width="84" height="308" fill="none" stroke="var(--bg)" stroke-width="2"/><text class="m" x="66" y="214" style="font-size:17px">LLM</text></g>
+<g fill="var(--bg)"><rect x="140" y="64" width="104" height="76"/><rect x="140" y="180" width="104" height="76"/><rect x="140" y="296" width="104" height="76"/><rect x="316" y="64" width="158" height="76"/><rect x="316" y="180" width="158" height="76"/><rect x="316" y="296" width="158" height="76"/></g>
+<path d="M108 102H140M108 218H140M108 334H140" stroke="var(--bg)" stroke-width="2"/>
+<path d="M244 102H316M244 218H316M244 334H316" stroke="var(--bg)" stroke-width="4"/><path d="M262 102H316M262 218H316M262 334H316" stroke="var(--ink)" stroke-width="4"/>
+<g class="m" style="color:var(--ink)"><text x="192" y="107" style="font-size:17px">Client 1</text><text x="192" y="223" style="font-size:17px">Client 2</text><text x="192" y="339" style="font-size:17px">Client 3</text>
+<text x="395" y="97" style="font-size:17px;font-weight:700">Files server</text><text x="395" y="120" style="font-size:15px">on your laptop</text>
+<text x="395" y="213" style="font-size:17px;font-weight:700">Database server</text><text x="395" y="236" style="font-size:15px">on your laptop</text>
+<text x="395" y="329" style="font-size:17px;font-weight:700">Sentry server</text><text x="395" y="352" style="font-size:15px">on the internet</text></g>
+</svg>
+<figcaption>One client per server, always. Three servers means three clients inside the same app.</figcaption>
+</figure>
+</header>
+
+<nav class="scroll" aria-label="Sections">
+<a href="#why">Why</a><a href="#parts">Three parts</a><a href="#layers">Two layers</a><a href="#jsonrpc">JSON-RPC</a><a href="#stateless">Stateless</a><a href="#server">Server features</a><a href="#client">Elicitation</a><a href="#llm">LLM and tools</a><a href="#walk">Walkthrough</a><a href="#fresh">Caching</a><a href="#multi">Many servers</a><a href="#tools">Many tools</a><a href="#rest">REST and gRPC</a><a href="#safety">Safety</a><a href="#cheat">Cheat sheet</a>
+</nav>
+
+<main>
+<section class="band" id="why">
+<h2>Without a standard, every app needs custom code for every tool</h2>
+<div class="two">
+<div>
+<p style="margin-top:20px">Say you have 3 AI apps and 4 tools. If each app connects to each tool in its own way, somebody writes 3 × 4 = 12 connectors. Every new tool means more work for every app.</p>
+<p>With MCP, each app learns the protocol once and each tool gets one server. That is 3 + 4 = 7 pieces, and a new tool works with all the apps.</p>
+<h3>What MCP does not do</h3>
+<p>MCP only covers how the app and the server talk. It doesn't decide which model you use, which tools the model gets to see, or whether an action is allowed. Those are the host's choices.</p>
+<p>MCP doesn't even need an LLM. You could write a plain Java program that lists a server's tools and calls one.</p>
+</div>
+<figure class="scroll mid" tabindex="0">
+<svg viewBox="0 0 560 330" role="img" aria-label="Left: three apps wired to four tools with twelve separate lines. Right: three apps and four tools all connected to MCP with seven lines.">
+<text class="t m" x="125" y="22">Without MCP: 12</text><text class="t m" x="430" y="22">With MCP: 7</text>
+<path class="l" d="M70 90L180 65M70 90L180 135M70 90L180 205M70 90L180 275M70 170L180 65M70 170L180 135M70 170L180 205M70 170L180 275M70 250L180 65M70 250L180 135M70 250L180 205M70 250L180 275"/>
+<path class="x" d="M370 90H410M370 170H410M370 250H410M450 65H490M450 135H490M450 205H490M450 275H490"/>
+<g class="b"><rect x="10" y="70" width="60" height="40"/><rect x="10" y="150" width="60" height="40"/><rect x="10" y="230" width="60" height="40"/><rect x="180" y="45" width="60" height="40"/><rect x="180" y="115" width="60" height="40"/><rect x="180" y="185" width="60" height="40"/><rect x="180" y="255" width="60" height="40"/><rect x="310" y="70" width="60" height="40"/><rect x="310" y="150" width="60" height="40"/><rect x="310" y="230" width="60" height="40"/><rect x="490" y="45" width="60" height="40"/><rect x="490" y="115" width="60" height="40"/><rect x="490" y="185" width="60" height="40"/><rect x="490" y="255" width="60" height="40"/></g>
+<rect class="h" x="404" y="40" width="52" height="260"/><text class="t m k" x="430" y="175">MCP</text>
+<g class="m"><text x="40" y="95">App 1</text><text x="40" y="175">App 2</text><text x="40" y="255">App 3</text><text x="210" y="70">Files</text><text x="210" y="140">GitHub</text><text x="210" y="210">Slack</text><text x="210" y="280">DB</text><text x="340" y="95">App 1</text><text x="340" y="175">App 2</text><text x="340" y="255">App 3</text><text x="520" y="70">Files</text><text x="520" y="140">GitHub</text><text x="520" y="210">Slack</text><text x="520" y="280">DB</text></g>
+</svg>
+<figcaption>Each line is something a developer has to build and maintain.</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="band grey" id="parts">
+<h2>Host, client and server each have one clear job</h2>
+<table class="stack">
+<thead><tr><th>Part</th><th>What it is</th><th>What it does</th><th>Example</th></tr></thead>
+<tbody>
+<tr><td>Host</td><td>The AI app you open</td><td>Takes your request, talks to the LLM, creates the clients, asks for your permission, decides what the LLM sees</td><td>Claude Desktop, VS Code, or an AI app you build with Spring Boot or Python</td></tr>
+<tr><td>Client</td><td>A small component inside the host. Think of the HTTP client inside a Spring Boot app</td><td>Talks to exactly one server. Adds the version and capabilities to every request. Passes answers back to the host</td><td>The object VS Code creates for the Sentry server</td></tr>
+<tr><td>Server</td><td>A separate program</td><td>Offers tools, resources and prompts for one area, and does the real work when a tool is called</td><td>A PostgreSQL server that runs the SQL query</td></tr>
+</tbody>
+</table>
+<div class="two">
+<div>
+<h3>Two words that confuse people</h3>
+<ul>
+<li><strong>The client is not the app.</strong> The app is the host. The client is a connector living inside it.</li>
+<li><strong>"Server" does not mean a remote machine.</strong> It means the program that serves context. It can run on your own laptop.</li>
+</ul>
+<h3>Servers are kept apart on purpose</h3>
+<p>The full conversation stays with the host. A server gets only what it needs for the call in front of it. It can't read your chat, and it can't look into another server. If data from server A has to reach server B, it goes through the host.</p>
+<p>This also keeps servers easy to build. The hard work (the model, permissions, combining results) sits in the host, so a server can do one thing well.</p>
+</div>
+<figure class="scroll mid" tabindex="0">
+<svg viewBox="0 0 560 300" role="img" aria-label="The host holds the full chat. The travel server sees only searchFlights arguments, the weather server sees only checkWeather arguments, and there is no direct link between the two servers.">
+<defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker></defs>
+<rect class="b" x="6" y="10" width="190" height="280"/><text class="t" x="22" y="40">Host sees everything</text>
+<text x="22" y="76">Your full chat</text><text x="22" y="106">Your approvals</text><text x="22" y="136">All tool lists</text><text x="22" y="166">All results</text>
+<rect class="b" x="392" y="20" width="162" height="90"/><text class="t m" x="473" y="58">Travel server</text><text class="m s" x="473" y="82">sees only its call</text>
+<rect class="b" x="392" y="190" width="162" height="90"/><text class="t m" x="473" y="228">Weather server</text><text class="m s" x="473" y="252">sees only its call</text>
+<path class="x" d="M196 65H390" marker-end="url(#a1)"/><text class="m c" x="293" y="54">searchFlights(…)</text>
+<path class="x" d="M196 235H390" marker-end="url(#a1)"/><text class="m c" x="293" y="224">checkWeather(…)</text>
+<path class="l d" d="M473 110V190"/><path class="x" d="M465 142L481 158M481 142L465 158"/><text class="e s" x="456" y="155">no direct link</text>
+</svg>
+<figcaption>The host is the only place where everything comes together.</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="band" id="layers">
+<h2>MCP has two layers: what is said, and how it travels</h2>
+<div class="two">
+<div>
+<p style="margin-top:20px">Think of a letter. The words inside are the data layer. The postal service is the transport layer. You can change how the letter is delivered without changing the words.</p>
+<h3>Why keep them separate?</h3>
+<p>Because MCP should not care whether the server is on your laptop or on the other side of the world. A request to fetch orders looks exactly the same in both cases. Only the way it is carried changes.</p>
+</div>
+<figure>
+<div class="nest"><p><strong>Transport layer</strong> (outer)</p><p>How messages travel: opening the connection, marking where each message starts and ends, and checking who you are.</p>
+<div class="in"><p><strong>Data layer</strong> (inner)</p><p>What the messages mean: discovery, tools, resources, prompts, asking the user, notifications.</p></div></div>
+<figcaption>If you are building a server, you'll spend most of your time on the inner layer. The SDK handles most of the outer one.</figcaption>
+</figure>
+</div>
+<h3>There are two standard transports</h3>
+<table class="stack">
+<thead><tr><th>Question</th><th>stdio</th><th>Streamable HTTP</th></tr></thead>
+<tbody>
+<tr><td>Where does the server run?</td><td>On the same machine. The client starts it as a child process</td><td>Usually somewhere else, as its own service</td></tr>
+<tr><td>How do messages move?</td><td>One JSON message per line, through standard input and output</td><td>Each message is an HTTP POST to one address, such as <code>/mcp</code>. The reply is plain JSON or a stream (SSE)</td></tr>
+<tr><td>How many clients?</td><td>Typically one</td><td>Typically many</td></tr>
+<tr><td>How does login work?</td><td>Credentials come from the environment, such as an environment variable</td><td>Normal HTTP auth: bearer tokens, API keys, custom headers. MCP recommends OAuth for getting tokens</td></tr>
+<tr><td>Good for</td><td>Local files, local databases, developer tools. There is no network delay</td><td>Shared services such as Sentry</td></tr>
+</tbody>
+</table>
+<p class="key"><strong>Common stdio bug:</strong> printing debug text to standard output. That channel is only for MCP messages, so a stray <code>print()</code> breaks it. Write logs to <code>stderr</code>.</p>
+</section>
+
+<section class="band grey" id="jsonrpc">
+<h2>JSON-RPC means "run this method with these inputs", written in JSON</h2>
+<div class="two">
+<div>
+<h3>First, what is RPC?</h3>
+<p>RPC stands for <strong>Remote Procedure Call</strong>. Suppose an Order Service wants to call a method in a Payment Service:</p>
+<p><code>paymentService.processPayment(orderId, amount)</code></p>
+<p>But the Payment Service runs in another process, maybe on another machine. You can't call its method directly. So you send a message that describes the call. The other side runs the method and sends the result back.</p>
+<p>JSON-RPC 2.0 is a simple standard for what that message looks like. MCP uses it for everything.</p>
+<h3>There are only three kinds of message</h3>
+<ul>
+<li><strong>Request:</strong> please do this. It has an <code>id</code> and expects an answer. In MCP, only the client sends these.</li>
+<li><strong>Response:</strong> here is the answer. It has the same <code>id</code>, plus either a <code>result</code> or an <code>error</code>. In MCP, only the server sends these.</li>
+<li><strong>Notification:</strong> just so you know. It has no <code>id</code>, and nobody replies.</li>
+</ul>
+</div>
+<div>
+<div class="code" style="margin-top:28px"><div><span>A plain JSON-RPC request</span></div>
+<pre tabindex="0"><code>{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "getOrders",
+  "params": { "customerId": 123 }
+}</code></pre></div>
+<table class="stack">
+<thead><tr><th>Field</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>jsonrpc</code></td><td>The version of JSON-RPC. Always 2.0</td></tr>
+<tr><td><code>id</code></td><td>A label for this request, so the answer can be matched to it</td></tr>
+<tr><td><code>method</code></td><td>What to run</td></tr>
+<tr><td><code>params</code></td><td>The inputs</td></tr>
+</tbody>
+</table>
+<p style="margin-top:16px">In plain words: "Run getOrders for customer 123. This is request 1."</p>
+</div>
+</div>
+<div class="two">
+<div>
+<h3>Why does the id matter?</h3>
+<p>Suppose the client sends three requests at the same time. The answers can come back in any order. The <code>id</code> tells the client which answer belongs to which request.</p>
+<h3>Then what does MCP add?</h3>
+<p>JSON-RPC knows nothing about tools, resources or prompts. It only says how a message is shaped. MCP says what the messages mean.</p>
+<p>That is why you won't see <code>"method": "getOrders"</code> in MCP. To run a tool, the method is always <code>tools/call</code>, and <code>getOrders</code> is one of its inputs. Every server is called the same way, whatever its tools are named. The server then finds the right function by name.</p>
+</div>
+<figure class="scroll mid" tabindex="0"><svg id="s-ids" role="img" aria-label="Client sends requests with ids 1, 2 and 3. The server answers 3 first, then 1, then 2. The ids match each answer to its request."></svg>
+<figcaption>Answer 3 arrives first, and nothing gets mixed up.</figcaption></figure>
+</div>
+</section>
+
+<section class="band" id="stateless">
+<h2>Every request stands on its own</h2>
+<div class="two">
+<div>
+<p style="margin-top:20px">MCP is <strong>stateless</strong>. The server must not rely on anything it remembers from an earlier request, even one on the same connection. So each request carries a small <code>_meta</code> block:</p>
+<ul>
+<li><strong>protocolVersion</strong> (required): which version of MCP the client is speaking.</li>
+<li><strong>clientCapabilities</strong> (required): what the client can do, for example ask the user a question.</li>
+<li><strong>clientInfo</strong> (recommended): the client's name and version, for logs.</li>
+</ul>
+<p>If a required field is missing, the server rejects the request with error <code>-32602</code>.</p>
+<p>The benefit is easy scaling. Any copy of the server can handle any request, because nothing is stored on one particular copy.</p>
+<h3>What if a server needs to remember something?</h3>
+<p>It hands out an id. A shopping server's <code>create_basket</code> tool returns <code>bsk_a1b2c3</code>, and the model passes that id back when it calls <code>add_item</code>. The memory is in the open, as a normal argument.</p>
+</div>
+<div class="code"><div><span>A complete request</span></div>
+<pre tabindex="0"><code>{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "server/discover",
+  "params": {
+    <mark>"_meta": {
+      "io.modelcontextprotocol/protocolVersion":
+        "2026-07-28",
+      "io.modelcontextprotocol/clientInfo": {
+        "name": "example-client",
+        "version": "1.0.0"
+      },
+      "io.modelcontextprotocol/clientCapabilities": {
+        "elicitation": {}
+      }
+    }</mark>
+  }
+}</code></pre></div>
+</div>
+<figure class="scroll wide" tabindex="0">
+<svg viewBox="0 0 860 250" role="img" aria-label="Before: a client does an initialize handshake and must keep a session with the server. Now: three self-contained requests can go to three different copies of the server.">
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker></defs>
+<text class="t" x="6" y="22">Older versions: handshake, then a session</text><text class="t" x="450" y="22">2026-07-28: no session at all</text>
+<rect class="b" x="6" y="60" width="90" height="160"/><text class="m" x="51" y="145">Client</text><rect class="b" x="290" y="60" width="100" height="160"/><text class="m" x="340" y="137">Server</text><text class="m s" x="340" y="157">remembers you</text>
+<path class="l" d="M96 90H288" marker-end="url(#a2)"/><path class="l" d="M96 140H288" marker-end="url(#a2)"/><path class="l" d="M96 190H288" marker-end="url(#a2)"/>
+<text class="m c" x="192" y="81">initialize</text><text class="m s" x="192" y="131">request</text><text class="m s" x="192" y="181">request</text>
+<rect class="b" x="450" y="60" width="90" height="160"/><text class="m" x="495" y="145">Client</text>
+<rect class="b" x="740" y="56" width="114" height="44"/><rect class="b" x="740" y="118" width="114" height="44"/><rect class="b" x="740" y="180" width="114" height="44"/>
+<g class="m"><text x="797" y="83">Server copy A</text><text x="797" y="145">Server copy B</text><text x="797" y="207">Server copy C</text></g>
+<path class="x" d="M540 78H738" marker-end="url(#a2)"/><path class="x" d="M540 140H738" marker-end="url(#a2)"/><path class="x" d="M540 202H738" marker-end="url(#a2)"/>
+<g class="m s"><text x="638" y="69">request + _meta</text><text x="638" y="131">request + _meta</text><text x="638" y="193">request + _meta</text></g>
+</svg>
+<figcaption>If a tutorial starts with an <code>initialize</code> handshake, it describes an older version. In the current one, that step and the session are gone.</figcaption>
+</figure>
+<p class="key"><strong>Check your SDK's version first.</strong> Many SDKs, servers and examples still use the older handshake. Examples online also often leave out <code>_meta</code> in requests and <code>resultType</code> in results. This version requires both.</p>
+<h3>Discovery: asking a server what it can do</h3>
+<p><code>server/discover</code> returns the versions the server accepts, its capabilities, and optional instructions. Every server must support it, but the client doesn't have to call it. A client can send any request straight away and deal with a version error if it gets one. The error lists the versions that do work, so the client can retry.</p>
+<p>Both sides must stick to what the other has declared. If a client didn't say it supports <code>elicitation</code>, the server can't ask the user a question.</p>
+</section>
+
+<section class="band grey" id="server">
+<h2>A server can offer three things: tools, resources and prompts</h2>
+<p class="lead">The easiest way to tell them apart is to ask who decides to use it.</p>
+<figure class="scroll wide" tabindex="0">
+<svg viewBox="0 0 860 250" role="img" aria-label="The model decides to call a tool. The app decides to attach a resource. The user decides to pick a prompt.">
+<defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker></defs>
+<g class="b"><rect x="6" y="10" width="150" height="62"/><rect x="6" y="94" width="150" height="62"/><rect x="6" y="178" width="150" height="62"/></g>
+<g class="m t"><text class="t" x="81" y="47">The model</text><text class="t" x="81" y="131">The app</text><text class="t" x="81" y="215">You</text></g>
+<path class="x" d="M156 41H338" marker-end="url(#a3)"/><path class="x" d="M156 125H338" marker-end="url(#a3)"/><path class="x" d="M156 209H338" marker-end="url(#a3)"/>
+<g class="m"><text x="246" y="32">decides to call</text><text x="246" y="116">decides to attach</text><text x="246" y="200">choose to run</text></g>
+<rect class="h" x="340" y="10" width="150" height="62"/><rect class="h" x="340" y="94" width="150" height="62"/><rect class="h" x="340" y="178" width="150" height="62"/>
+<g class="m k"><text class="t k" x="415" y="47">Tool</text><text class="t k" x="415" y="131">Resource</text><text class="t k" x="415" y="215">Prompt</text></g>
+<text x="514" y="37">An action. It can change things.</text><text class="c" x="514" y="58">getOrders, sendEmail</text>
+<text x="514" y="121">Data to read. It changes nothing.</text><text class="c" x="514" y="142">calendar://events/2027-06</text>
+<text x="514" y="205">A ready-made instruction with blanks.</text><text class="c" x="514" y="226">/plan-vacation</text>
+</svg>
+<figcaption>Take a database server. The tool runs a query, the resource is the table layout, and the prompt shows the model good example queries.</figcaption>
+</figure>
+
+<div class="two">
+<div>
+<h3>Tools: things the model can do</h3>
+<p>A tool is a function with a name, a description and a typed input. The client lists tools with <code>tools/list</code> and runs one with <code>tools/call</code>.</p>
+<ul>
+<li><strong>name:</strong> the exact id used in the call. Make it clear: <code>calculator_arithmetic</code> is better than <code>calculate</code>.</li>
+<li><strong>title:</strong> a friendly name for people.</li>
+<li><strong>description:</strong> tells the model what the tool does and when to use it.</li>
+<li><strong>inputSchema:</strong> which inputs are allowed and which are required, in JSON Schema.</li>
+<li><strong>outputSchema</strong> (optional): the shape of the answer. The data then comes back in <code>structuredContent</code>.</li>
+</ul>
+<p>Results come back as a list of content items: text, images, audio, or links to resources.</p>
+</div>
+<div class="code" style="margin-top:32px"><div><span>One tool, as returned by tools/list</span></div>
+<pre tabindex="0"><code>{
+  "name": "getOrders",
+  "title": "Get orders",
+  "description": "Fetch all orders for a customer",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "customerId": {
+        "type": "integer",
+        "description": "Customer ID"
+      }
+    },
+    "required": ["customerId"]
+  }
+}</code></pre></div>
+</div>
+
+<h3>When a tool fails, there are two kinds of error</h3>
+<table class="stack">
+<thead><tr><th>Kind</th><th>When</th><th>How it looks</th><th>Can the model fix it?</th></tr></thead>
+<tbody>
+<tr><td>Protocol error</td><td>Unknown tool, broken request, server fault</td><td>A JSON-RPC <code>error</code>, such as code <code>-32602</code></td><td>Usually not</td></tr>
+<tr><td>Tool error</td><td>The API failed, a date was in the past, a business rule said no</td><td>A normal result with <code>isError: true</code> and a message</td><td>Often yes. The model reads the message and tries again, so write clear ones</td></tr>
+</tbody>
+</table>
+
+<div class="two">
+<div>
+<h3>Resources: things the app can read</h3>
+<p>A resource is read-only data with its own address (a URI). The app decides what to do with it: pass in all of it, pick the useful part, or search it first.</p>
+<ul>
+<li><strong>Direct resource:</strong> a fixed address. <code>calendar://events/2027-06</code> is the calendar for June 2027.</li>
+<li><strong>Resource template:</strong> an address with blanks. <code>weather://forecast/{city}/{date}</code> works for any city and date.</li>
+</ul>
+<p>Servers can also help fill in the blanks. If you type "Par" for the city, <code>completion/complete</code> may suggest Paris or Park City.</p>
+</div>
+<div>
+<h3>Prompts: templates the user picks</h3>
+<p>A prompt is a saved instruction with blanks to fill in. Apps often show prompts as slash commands or buttons. A prompt never runs by itself. You have to pick it.</p>
+<p>You choose <code>/plan-vacation</code> and enter New York, Barcelona, the dates and a budget. The server returns a full, well-written message that tells the model what to do and in what order.</p>
+<p>Prompt arguments have no types. Every value is sent as text, so the description should say what format you expect, such as YYYY-MM-DD.</p>
+</div>
+</div>
+<h3>Should it be a tool or a resource?</h3>
+<table class="stack">
+<thead><tr><th>What you need</th><th>Use</th></tr></thead>
+<tbody>
+<tr><td>Update a customer's address</td><td>Tool. It changes something</td></tr>
+<tr><td>Create a Jira ticket</td><td>Tool. It changes something</td></tr>
+<tr><td>Read the database schema</td><td>Resource. It is background information</td></tr>
+<tr><td>Read a documentation file</td><td>Resource. It is background information</td></tr>
+<tr><td>Fetch a customer's details</td><td>Either. Make it a tool if the model should decide when to look, or a resource if the app should attach it</td></tr>
+</tbody>
+</table>
+<p>A resource doesn't have to be a fixed file. The server can build its content fresh each time someone reads it.</p>
+<h3>Server instructions: a note to the model</h3>
+<p>A server can include a short <code>instructions</code> text in its discovery answer, such as "Call searchFlights before bookVacation. Search results expire after 10 minutes." It helps, but the model may never see it or may ignore it. Real limits and permissions belong in the server's code.</p>
+</section>
+
+<section class="band" id="client">
+<h2>A client can offer one thing back: asking the user</h2>
+<div class="two">
+<div>
+<p style="margin-top:20px">Sometimes a server is halfway through a job and needs a person. "Shall I really book this for $3,000?" This is called <strong>elicitation</strong>.</p>
+<p>The server never contacts you directly, and it can't start a request of its own. It answers the client's call with "I need more input". The client asks you, then sends the same call again with your answer attached. MCP calls this a <strong>multi round-trip request</strong> (MRTR). It works for <code>tools/call</code>, <code>resources/read</code> and <code>prompts/get</code>.</p>
+<h3>Details worth remembering</h3>
+<ul>
+<li>The retry is a new request with a new <code>id</code>.</li>
+<li><code>requestState</code> is the server's own bookmark. The client sends it back exactly as it came, without reading or changing it.</li>
+<li>The server must treat that bookmark as untrusted when it returns, because someone could have changed it. Sign it if it matters.</li>
+<li>You can accept, decline or cancel. For anything except a yes, the server must not go ahead.</li>
+<li>The client declares the modes it supports in its <code>elicitation</code> capability, and the server may only use those. An empty object means form mode only; <code>{"form": {}, "url": {}}</code> means both. If the client didn't declare the mode the server needs, the server returns a <code>MissingRequiredClientCapabilityError</code>.</li>
+</ul>
+</div>
+<figure class="scroll mid" tabindex="0"><svg id="s-elicit" role="img" aria-label="Client calls bookVacation. Server replies input required. Client asks the user, who says yes. Client calls bookVacation again with the answer. Server replies complete."></svg>
+<figcaption>Between steps 2 and 5 the server is not waiting or holding anything open. The first call has already ended.</figcaption></figure>
+</div>
+<h3>What the messages look like</h3>
+<div class="two">
+<div class="code"><div><span>Step 2: the server needs input (shortened)</span></div>
+<pre tabindex="0"><code>{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "resultType": "input_required",
+    "inputRequests": {
+      "bookingConfirmation": {
+        "method": "elicitation/create",
+        "params": {
+          "mode": "form",
+          "message": "Confirm the Barcelona trip: $3,000?",
+          "requestedSchema": {
+            "type": "object",
+            "properties": {
+              "confirmBooking": { "type": "boolean" }
+            },
+            "required": ["confirmBooking"]
+          }
+        }
+      }
+    },
+    "requestState": "opaque-string-from-the-server"
+  }
+}</code></pre></div>
+<div class="code"><div><span>Step 5: the retry carries the answer</span></div>
+<pre tabindex="0"><code>{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "tools/call",
+  "params": {
+    "name": "bookVacation",
+    "arguments": {
+      "outboundFlight": "EX101",
+      "returnFlight": "EX102"
+    },
+    "inputResponses": {
+      "bookingConfirmation": {
+        "action": "accept",
+        "content": { "confirmBooking": true }
+      }
+    },
+    "requestState": "opaque-string-from-the-server"
+  }
+}</code></pre></div>
+</div>
+<h3>There are two ways to ask</h3>
+<table class="stack">
+<thead><tr><th>Mode</th><th>What happens</th><th>Use it for</th></tr></thead>
+<tbody>
+<tr><td>Form</td><td>The client shows a small form built from the server's schema</td><td>Confirmations and choices, such as window or aisle. Never passwords, API keys, tokens or card details</td></tr>
+<tr><td>URL</td><td>The client shows you a link and opens it only if you agree. What you type there never passes through the client or the model</td><td>Logins, payments, anything sensitive</td></tr>
+</tbody>
+</table>
+<p>A simple rule: if the model can find the answer in the chat, make it a tool parameter. If a person has to decide, use elicitation.</p>
+<h3>Old features you should not use in new code</h3>
+<p>These were deprecated in 2026-07-28. They still exist, but they can be removed in the first version released on or after 2027-07-28.</p>
+<table class="stack">
+<thead><tr><th>Feature</th><th>What it did</th><th>Do this now</th></tr></thead>
+<tbody>
+<tr><td>Roots</td><td>The client told the server which folders it could work in</td><td>Pass folders or files as tool parameters, resource URIs or server settings</td></tr>
+<tr><td>Sampling</td><td>The server asked the client's model for a completion</td><td>Call a model provider's API directly from the server</td></tr>
+<tr><td>Logging</td><td>The server sent log messages through MCP</td><td>Write to <code>stderr</code> (stdio), or use OpenTelemetry</td></tr>
+</tbody>
+</table>
+</section>
+
+<section class="band grey" id="llm">
+<h2>The LLM learns about tools from the host, not from the server</h2>
+<p class="lead">This part is easy to miss. The LLM doesn't know MCP or JSON-RPC. Two different interfaces are at work, and the host translates between them.</p>
+<figure class="scroll wide" tabindex="0">
+<svg viewBox="0 0 860 250" role="img" aria-label="The host sits in the middle. On the left it talks to the LLM in the provider's own API format. On the right it talks to MCP servers using JSON-RPC.">
+<defs><marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker></defs>
+<text class="m t" x="235" y="22">The LLM provider's API</text><text class="m t" x="625" y="22">MCP (JSON-RPC)</text>
+<rect class="b" x="6" y="44" width="110" height="196"/><text class="m t" x="61" y="147">LLM</text>
+<rect class="h" x="355" y="44" width="150" height="196"/><text class="m t k" x="430" y="138">Host</text><text class="m s k" x="430" y="160">translates</text>
+<rect class="b" x="744" y="44" width="110" height="196"/><text class="m t" x="799" y="138">MCP</text><text class="m t" x="799" y="158">server</text>
+<path class="l" d="M744 84H507" marker-end="url(#a5)"/><text class="m s" x="625" y="75">tools/list answer</text>
+<path class="l" d="M355 84H118" marker-end="url(#a5)"/><text class="m s" x="236" y="75">your question + tool list</text>
+<path class="x" d="M116 144H353" marker-end="url(#a5)"/><text class="m s" x="236" y="135">"call getOrders with 123"</text>
+<path class="x" d="M505 144H742" marker-end="url(#a5)"/><text class="m s" x="625" y="135">tools/call</text>
+<path class="l" d="M744 204H507" marker-end="url(#a5)"/><text class="m s" x="625" y="195">result</text>
+<path class="l" d="M355 204H118" marker-end="url(#a5)"/><text class="m s" x="236" y="195">result, added to the chat</text>
+</svg>
+<figcaption>The host's MCP client handles the right side. Because the two sides are separate, you can change your LLM provider without changing your MCP servers.</figcaption>
+</figure>
+<div class="two">
+<div>
+<h3>How does the host tell the LLM?</h3>
+<p>It sends the tool definitions along with your question. Notice that they usually go in their own <code>tools</code> field. They are not pasted into the chat messages.</p>
+<h3>Does the LLM remember the tools?</h3>
+<p>No. Think of the LLM as a function with two inputs, the conversation and the available tools. The next time the host calls it, the host has to supply both again.</p>
+<p>So tool definitions usually go out with <strong>every</strong> LLM call, even the one that only carries a tool result back. The host keeps its own copy, so it doesn't have to ask the MCP server each time.</p>
+<table class="stack">
+<thead><tr><th>Who</th><th>What it holds</th></tr></thead>
+<tbody>
+<tr><td>MCP server</td><td>The real tool code and its definitions</td></tr>
+<tr><td>Host</td><td>A saved copy of the definitions from all servers</td></tr>
+<tr><td>LLM</td><td>Only what the host sends in this call</td></tr>
+</tbody>
+</table>
+</div>
+<div class="code" style="margin-top:32px"><div><span>What the host sends to the LLM (general shape)</span></div>
+<pre tabindex="0"><code>{
+  "model": "some-llm",
+  "messages": [
+    {
+      "role": "user",
+      "content": "Fetch all orders placed by customer 123."
+    }
+  ],
+  <mark>"tools": [
+    {
+      "name": "getOrders",
+      "description": "Fetch all orders for a customer",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "customerId": { "type": "integer" }
+        },
+        "required": ["customerId"]
+      }
+    }
+  ]</mark>
+}</code></pre>
+<p style="font-size:15px;color:var(--mute);margin-top:10px">The exact field names depend on the provider. Claude's API, for example, uses <code>input_schema</code> instead of <code>parameters</code>.</p></div>
+</div>
+</section>
+
+<section class="band" id="walk">
+<h2>One question, from start to finish</h2>
+<p class="lead">You ask: "Fetch all orders placed by customer 123." The orders live in a PostgreSQL database, and an MCP server sits in front of it.</p>
+<figure class="scroll wide" tabindex="0"><svg id="s-walk" role="img" aria-label="Sequence: the client lists the server's tools. The user asks for orders. The host sends the question and tools to the LLM. The LLM asks for getOrders. The host routes it through the client to the server, which queries the database. The result goes back to the LLM, which writes the answer."></svg>
+<figcaption>The LLM never touches the database. It only decides which tool to use and with what inputs. The host, client and server do the rest.</figcaption></figure>
+<div class="two">
+<div>
+<div class="code"><div><span>Step 5: what the LLM writes. This is not MCP yet</span></div>
+<pre tabindex="0"><code>{
+  "name": "getOrders",
+  "arguments": { "customerId": 123 }
+}</code></pre></div>
+<div class="code"><div><span>Step 7: the client turns it into MCP (_meta left out)</span></div>
+<pre tabindex="0"><code>{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "tools/call",
+  "params": {
+    "name": "getOrders",
+    "arguments": { "customerId": 123 }
+  }
+}</code></pre></div>
+</div>
+<div>
+<div class="code"><div><span>Inside the server: ordinary code</span></div>
+<pre tabindex="0"><code>public List&lt;Order&gt; getOrders(Long customerId) {
+    return orderRepository.findByCustomerId(customerId);
+}</code></pre></div>
+<div class="code"><div><span>Step 8: the answer (_meta left out)</span></div>
+<pre tabindex="0"><code>{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "resultType": "complete",
+    "content": [
+      {
+        "type": "text",
+        "text": "Order 101: 2500. Order 102: 1500."
+      }
+    ]
+  }
+}</code></pre></div>
+</div>
+</div>
+<p>Before it runs anything, the server checks the inputs against the tool's schema. Then look at <code>resultType</code> in the answer. <code>complete</code> means the job is done. <code>input_required</code> means the server needs more input before it can finish.</p>
+</section>
+
+<section class="band grey" id="fresh">
+<h2>Clients stay up to date with a timer and a subscription</h2>
+<p class="lead">Caching and notifications are two halves of the same job. The timer says how long a saved answer can be trusted. The subscription says when to throw it away early.</p>
+<div class="two">
+<div>
+<h3>The timer: caching</h3>
+<p>Six operations can be cached, and every <code>complete</code> answer from them must carry two hints:</p>
+<ul>
+<li><code>server/discover</code></li>
+<li><code>tools/list</code> and <code>prompts/list</code></li>
+<li><code>resources/list</code>, <code>resources/templates/list</code> and <code>resources/read</code></li>
+</ul>
+<p>The answer marked <code>input_required</code> is not cached. Neither is a retry that carries <code>inputResponses</code> or <code>requestState</code>, because it depends on the user's answers rather than the request alone.</p>
+<ul>
+<li><code>ttlMs</code>: how long the answer stays fresh, in milliseconds. 300000 means five minutes. It is a hint, not a promise.</li>
+<li><code>cacheScope</code>: who can share the saved copy. <code>public</code> means anyone. <code>private</code> means only the same signed-in user.</li>
+</ul>
+<p>A saved answer belongs to the method and the parameters that produced it. A <code>resources/read</code> for one URI never answers a request for another URI, and a list page's cursor is part of the key too.</p>
+</div>
+<div class="code" style="margin-top:28px"><div><span>A cacheable tools/list result (shortened)</span></div>
+<pre tabindex="0"><code>{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "resultType": "complete",
+    "tools": [
+      { "name": "getOrders", "description": "Fetch all orders" }
+    ],
+    "ttlMs": 300000,
+    "cacheScope": "public"
+  }
+}</code></pre></div>
+</div>
+<h3>What the TTL values mean</h3>
+<table class="stack">
+<thead><tr><th>ttlMs</th><th>What the client should do</th></tr></thead>
+<tbody>
+<tr><td>Positive</td><td>Treat the answer as fresh until <code>now &lt; t_received + ttlMs</code>. It is a freshness check, not a polling timer</td></tr>
+<tr><td><code>0</code> or missing</td><td>Treat it as immediately stale and fetch again when needed</td></tr>
+<tr><td>Negative</td><td>Ignore it and treat it as <code>0</code>. Servers must send <code>0</code> or more</td></tr>
+</tbody>
+</table>
+<p>Two allowances: a client may fetch again before the TTL ends if it has a reason to think the data changed, and may serve the old copy if a fresh fetch fails. When a list is paginated, each page is cached on its own clock and starts fresh when it arrives. If a cursor stops working, drop all the cached pages and start over.</p>
+<h3>What the scope values mean</h3>
+<table class="stack">
+<thead><tr><th>cacheScope</th><th>Who may serve the saved copy</th><th>Typical use</th></tr></thead>
+<tbody>
+<tr><td><code>public</code></td><td>Anyone, including shared gateways and proxies. The answer holds no user-specific data</td><td>Tool, prompt and template lists that look the same for every user</td></tr>
+<tr><td><code>private</code></td><td>Only callers with the same authorization. Never shared across access tokens</td><td>Resource reads that depend on who is signed in, or lists filtered per user</td></tr>
+</tbody>
+</table>
+<p class="key"><strong>Scope is not a permission check.</strong> A <code>public</code> answer may be shared even when it came from an authenticated endpoint. Servers still need their own access control on every primitive.</p>
+<h3>The subscription: notifications</h3>
+<div class="two">
+<div>
+<p>A client can ask to be told when something changes. It opens one long-lived <code>subscriptions/listen</code> request and names what it cares about: the tool list, the prompt list, the resource list, or specific resources.</p>
+<p>The notification only says that something changed. The client then fetches the new list itself. If a cached list hasn't expired yet, a change notification still makes it out of date at once.</p>
+<p>Notifications can get lost, for example when a connection drops. So don't depend on them alone. Check again when the timer runs out.</p>
+</div>
+<figure class="scroll mid" tabindex="0"><svg id="s-sub" role="img" aria-label="Client opens subscriptions/listen, server acknowledges, later the server sends tools/list_changed, and the client calls tools/list again."></svg>
+<figcaption>The server sends only the types the client asked for. Each message carries the id of the listen request, so the client knows which subscription it belongs to.</figcaption></figure>
+</div>
+<h3>What about slow jobs?</h3>
+<ul>
+<li><strong>Progress:</strong> the client adds a <code>progressToken</code> to its request. The server can then send updates such as "50 of 100" while it works.</li>
+<li><strong>Tasks</strong> (an optional extension): for jobs that take minutes or longer, the server returns a task id straight away. The client checks back later and collects the result, even after a restart.</li>
+</ul>
+</section>
+
+<section class="band" id="multi">
+<h2>The real value shows when servers work together</h2>
+<p class="lead">You run "Plan a vacation": New York to Barcelona, 15 to 22 June, $3,000, two people. Three servers help, and none of them knows about the others.</p>
+<figure class="scroll wide" tabindex="0"><svg id="s-trip" role="img" aria-label="The app gets a prompt from the travel server, reads the calendar and preferences, searches flights and hotels, checks weather, books after the user confirms, then adds a calendar event and sends an email."></svg>
+<figcaption>Prompt first, then resources, then tools. In step 8, the travel server stops and asks you to confirm before it books anything.</figcaption></figure>
+<p>The prompt came from the travel server, yet it led the model to use the weather server. That works because the host puts the tools from all three servers into one list for the model.</p>
+</section>
+
+<section class="band grey" id="tools">
+<h2>With hundreds of tools, the host must choose what the LLM sees</h2>
+<p class="lead">MCP lets a host discover tools and call them. It doesn't say which ones to show the LLM. That choice belongs to the host.</p>
+<div class="two">
+<div>
+<h3>Why not just show everything?</h3>
+<p>Every tool definition takes up space in the context window, which is the LLM's working memory. Suppose you connect 100 servers with 10 tools each, and each definition takes 150 tokens:</p>
+<p><strong>1,000 tools × 150 tokens = 150,000 tokens.</strong> That is 75% of a 200,000-token window, before anyone has asked a question.</p>
+<p>This causes three problems:</p>
+<ul>
+<li><strong>Space:</strong> less room for the conversation and the results.</li>
+<li><strong>Cost:</strong> more input tokens usually means a bigger bill.</li>
+<li><strong>Mistakes:</strong> with similar names, such as <code>notification-send-user</code> and <code>notification-send-channel</code>, the LLM picks the wrong tool more often.</li>
+</ul>
+</div>
+<div>
+<h3>A real example from Anthropic</h3>
+<p>Five servers bring 58 tools and about 55,000 tokens:</p>
+<div class="bars" id="b-srv"></div>
+</div>
+</div>
+<h3>Six ways a host can choose</h3>
+<table class="stack">
+<thead><tr><th>Way</th><th>How it works</th><th>Good</th><th>Watch out</th></tr></thead>
+<tbody>
+<tr><td>Show all</td><td>Send every tool and let the LLM pick</td><td>Simple. Fine for a small set</td><td>Breaks down with hundreds of tools</td></tr>
+<tr><td>Simple rules</td><td>If the question contains "order", show the order tools</td><td>Easy to build</td><td>Misses "recent purchases", which means the same thing</td></tr>
+<tr><td>Meaning search</td><td>Turn the question and the tool descriptions into embeddings (lists of numbers that capture meaning) and pick the closest</td><td>Understands different wording</td><td>The closest match isn't always right, so take the top few</td></tr>
+<tr><td>Small LLM as router</td><td>A cheaper LLM reads a short list of servers and picks the relevant ones. The main LLM sees only their tools</td><td>Handles requests that need several systems</td><td>One more LLM call, so extra time and cost</td></tr>
+<tr><td>Categories</td><td>Group tools into Database, Communication, Projects. Pick the group first, then the tool</td><td>Easy to understand</td><td>Someone has to keep the groups tidy</td></tr>
+<tr><td>Search tool</td><td>Give the LLM one tool that searches for other tools</td><td>Starts tiny, and the LLM looks things up when it needs them</td><td>Adds a search step before the real call</td></tr>
+</tbody>
+</table>
+<div class="two">
+<div>
+<h3>Meaning search, by example</h3>
+<p>The question is "Show me the recent purchases of customer 123". No tool mentions "purchases" in its name, yet the right one comes first:</p>
+<div class="bars" id="b-sim"></div>
+<p style="font-size:15px;color:var(--mute)">Made-up scores, to show the idea.</p>
+</div>
+<div>
+<h3>Search tool, step by step</h3>
+<figure class="scroll mid" tabindex="0" style="margin-top:12px"><svg id="s-disc" role="img" aria-label="The LLM calls search_tools. The host returns the getOrders definition. The LLM calls getOrders. The host sends tools/call to the server and returns the result to the LLM."></svg>
+<figcaption>This is called progressive tool discovery. The LLM starts with only <code>search_tools</code>. You build that tool in the host. It is not an MCP method.</figcaption></figure>
+</div>
+</div>
+<p>The MCP docs suggest showing all tools while the list is small, and switching to discovery once definitions take up about 1% to 5% of the context window.</p>
+
+<h2 style="margin-top:64px">Anthropic built three fixes into the Claude API</h2>
+<p class="lead">These are features of Claude, not of MCP. The MCP docs recommend the first two ideas to any host.</p>
+<div class="two">
+<div>
+<h3>Fix 1: Tool Search Tool</h3>
+<p>This is the search tool idea, ready to use. You mark a tool with <code>defer_loading: true</code>, and Claude loads its definition only after finding it in a search.</p>
+<p>Keep your three to five most-used tools always loaded. Search looks at names and descriptions, so write them clearly.</p>
+</div>
+<div class="bars" id="b-ctx" style="margin-top:40px"></div>
+</div>
+
+<h3>Fix 2: Programmatic Tool Calling</h3>
+<p>Normally each tool result goes back through the model, even when the model needs only a small part of it. With this fix, the model writes a short script. The script calls the tools, does the sums and returns only the final answer.</p>
+<p>Example: "Who went over their Q3 travel budget?" For 20 people, that is 20 expense lookups and more than 2,000 expense lines.</p>
+<figure class="scroll wide" tabindex="0">
+<svg viewBox="0 0 860 260" role="img" aria-label="Left: the model calls tools directly and receives over 2,000 lines. Right: the model writes one script in a sandbox, the script calls the tools, and only two or three names come back.">
+<defs><marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker></defs>
+<text class="t" x="6" y="22">Direct calls</text><text class="t" x="410" y="22">With a script</text>
+<rect class="b" x="6" y="60" width="96" height="170"/><text class="m t" x="54" y="150">Model</text><rect class="b" x="260" y="60" width="96" height="170"/><text class="m t" x="308" y="150">Tools</text>
+<path class="l" d="M102 95H258" marker-end="url(#a4)"/><text class="m s" x="180" y="86">20+ calls</text>
+<path class="l" style="stroke-width:12" d="M258 180H120"/><path d="M122 164L102 180L122 196z" fill="currentColor"/><text class="m s" x="180" y="160">2,000+ lines</text>
+<rect class="b" x="410" y="60" width="96" height="170"/><text class="m t" x="458" y="150">Model</text><rect class="h" x="620" y="60" width="96" height="170"/><text class="m t k" x="668" y="142">Script</text><text class="m s k" x="668" y="163">in a sandbox</text><rect class="b" x="790" y="60" width="64" height="170"/><text class="m t" x="822" y="150">Tools</text>
+<path class="x" d="M506 95H618" marker-end="url(#a4)"/><text class="m s" x="562" y="86">one script</text><path class="x" d="M620 195H508" marker-end="url(#a4)"/><text class="m s" x="562" y="180">2 to 3 names</text>
+<path class="l" d="M718 95H788" marker-end="url(#a4)"/><path class="l" style="stroke-width:12" d="M790 180H736"/><path d="M738 164L718 180L738 196z" fill="currentColor"/>
+</svg>
+<figcaption>The big pile of data still moves, but it stops at the script and never fills the model's context.</figcaption>
+</figure>
+<div class="code"><div><span>The kind of script the model writes (shortened)</span></div>
+<pre tabindex="0"><code>team = await get_team_members("engineering")
+
+# Fetch everyone's expenses at the same time
+expenses = await asyncio.gather(*[
+    get_expenses(m["id"], "Q3") for m in team
+])
+
+exceeded = []
+for member, exp in zip(team, expenses):
+    total = sum(e["amount"] for e in exp)
+    limit = budgets[member["level"]]["travel_limit"]  # budgets fetched earlier
+    if total &gt; limit:
+        exceeded.append({"name": member["name"], "spent": total, "limit": limit})
+
+print(json.dumps(exceeded))  # only this reaches the model</code></pre></div>
+
+<h3>Fix 3: Tool Use Examples</h3>
+<p>A schema says what is allowed, but not what is normal. Is the date "2024-11-06" or "Nov 6, 2024"? Is the user id "12345" or "USR-12345"? Add one to five realistic sample calls in <code>input_examples</code> and the model copies the pattern. Show a full one, a partial one and a minimal one.</p>
+
+<h3>Which one do you need? Start with your biggest problem</h3>
+<table class="stack">
+<thead><tr><th>Your problem</th><th>Use</th><th>Setting</th><th>Anthropic's test results</th><th>Skip it when</th></tr></thead>
+<tbody>
+<tr><td>Tool definitions fill the context</td><td>Tool Search Tool</td><td><code>defer_loading</code></td><td>Accuracy on MCP tests with many tools: Opus 4 from 49% to 74%, Opus 4.5 from 79.5% to 88.1%</td><td>You have fewer than 10 tools, or use all of them every time</td></tr>
+<tr><td>Big results fill the context</td><td>Programmatic Tool Calling</td><td><code>allowed_callers</code></td><td>37% fewer tokens on complex research (43,588 to 27,297 on average)</td><td>It is one simple call, or the model needs to read every result</td></tr>
+<tr><td>Wrong or badly formed parameters</td><td>Tool Use Examples</td><td><code>input_examples</code></td><td>Complex parameters right 90% of the time, up from 72%</td><td>The tool has one obvious parameter</td></tr>
+</tbody>
+</table>
+<p class="key"><strong>The article is from November 2025.</strong> It shows a beta header and <code>code_execution_20250825</code>. The current Claude docs ask for <code>code_execution_20260120</code> or later for Programmatic Tool Calling, so copy settings from the docs, not from the article.</p>
+<p>If you run model-written scripts, use a sandbox with no network access, keep passwords and tokens in the host, and check permission for each call. Approving the script does not approve everything it does.</p>
+</section>
+
+<section class="band" id="rest">
+<h2>MCP sits on top of your REST and gRPC services. It doesn't replace them</h2>
+<p class="lead">Suppose your company already has a flight search service with a REST API. Ordinary apps keep calling it as before. For an AI assistant, you put a small MCP server in front of it.</p>
+<figure class="scroll wide" tabindex="0">
+<svg viewBox="0 0 860 210" role="img" aria-label="An AI app calls a flight search MCP server using MCP. That server calls the existing flight search service using REST or gRPC. An ordinary web app still calls the service directly.">
+<defs><marker id="a6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker></defs>
+<rect class="b" x="6" y="16" width="150" height="70"/><text class="m t" x="81" y="47">AI app</text><text class="m s" x="81" y="68">host + client</text>
+<rect class="h" x="276" y="16" width="180" height="70"/><text class="m t k" x="366" y="47">Flight MCP server</text><text class="m s k" x="366" y="68">offers searchFlights</text>
+<rect class="b" x="590" y="16" width="150" height="178"/><text class="m t" x="665" y="100">Flight search</text><text class="m t" x="665" y="120">service</text>
+<rect class="b" x="796" y="16" width="58" height="178"/><text class="m t" x="825" y="110">DB</text>
+<rect class="b" x="6" y="124" width="150" height="70"/><text class="m t" x="81" y="164">Ordinary app</text>
+<path class="x" d="M156 51H274" marker-end="url(#a6)"/><text class="m s" x="215" y="42">MCP</text>
+<path class="l" d="M456 51H588" marker-end="url(#a6)"/><text class="m s" x="522" y="42">REST or gRPC</text>
+<path class="l" d="M156 159H588" marker-end="url(#a6)"/><text class="m s" x="372" y="150">REST or gRPC, same as before</text>
+<path class="l" d="M740 105H794" marker-end="url(#a6)"/>
+</svg>
+<figcaption>The flight search service doesn't know MCP exists. Nothing in it has to change.</figcaption>
+</figure>
+<h3>JSON-RPC and gRPC both make remote calls. What is the difference?</h3>
+<p>JSON-RPC only defines the shape of the messages. gRPC is a full framework. You describe your service in a <code>.proto</code> file, and it generates the client and server code for you.</p>
+<table class="stack">
+<thead><tr><th>Question</th><th>JSON-RPC 2.0</th><th>gRPC</th></tr></thead>
+<tbody>
+<tr><td>What is it?</td><td>A message format</td><td>A complete framework</td></tr>
+<tr><td>What do messages look like?</td><td>JSON text you can read</td><td>Usually Protobuf, which is compact binary</td></tr>
+<tr><td>How do they travel?</td><td>Any way you like: HTTP, stdio, WebSocket</td><td>HTTP/2</td></tr>
+<tr><td>Where is the contract?</td><td>Not part of JSON-RPC. MCP adds one with JSON Schema</td><td>In the <code>.proto</code> file</td></tr>
+<tr><td>Do you generate code?</td><td>Not needed</td><td>Yes, normally</td></tr>
+<tr><td>Is streaming built in?</td><td>No. It depends on the transport</td><td>Yes, in both directions</td></tr>
+<tr><td>Best for</td><td>Simple connections between many different systems</td><td>Fast, strictly typed calls between your own services</td></tr>
+</tbody>
+</table>
+<h3>Why does JSON-RPC suit MCP?</h3>
+<p>MCP has to connect with everything from a small script on your laptop to a big cloud service. JSON works in almost every language, it is easy to read when something breaks, and it needs no generated code. It also travels equally well over stdio and HTTP. An LLM often takes seconds to answer, so the extra speed of a binary format would hardly be noticed.</p>
+</section>
+
+<section class="band grey" id="safety">
+<h2>Tools can do real things, so keep a person in control</h2>
+<p style="margin-top:16px">MCP standardises how the two sides talk. It doesn't make a tool call safe. That part is up to you.</p>
+<div class="two">
+<div>
+<h3>If you build a server</h3>
+<ul>
+<li>Check every input. Don't trust it because a model sent it.</li>
+<li>Check permissions in code, on every call.</li>
+<li>Limit how often tools can be called.</li>
+<li>Clean the output before you return it.</li>
+<li>Over HTTP, check the <code>Origin</code> header. When running locally, listen only on <code>127.0.0.1</code>. This stops a random website from reaching your local server.</li>
+</ul>
+</div>
+<div>
+<h3>If you build a host or client</h3>
+<ul>
+<li>Show which tools the model can use, and when one is running.</li>
+<li>Ask before sensitive actions, such as <code>deleteCustomer</code>, and show the exact inputs first.</li>
+<li>Check results before giving them to the model. They come from outside.</li>
+<li>Set timeouts and keep a log of tool calls.</li>
+<li>Don't trust the name in <code>serverInfo</code> for security. The server wrote it about itself and nobody checked it.</li>
+</ul>
+</div>
+</div>
+</section>
+
+<section class="band" id="cheat">
+<h2>Cheat sheet</h2>
+<table class="stack">
+<thead><tr><th>Method</th><th>What it does</th><th>Cacheable</th><th>Can ask the user</th></tr></thead>
+<tbody id="methods"></tbody>
+</table>
+<h3>Easy to get wrong</h3>
+<ul>
+<li><strong>"The LLM calls the server."</strong> No. The LLM asks, and the host calls through a client.</li>
+<li><strong>"The LLM remembers my tools."</strong> No. The host sends the definitions again with each call.</li>
+<li><strong>"MCP replaces REST or gRPC."</strong> No. An MCP server often calls them behind the scenes.</li>
+<li><strong>"One client can talk to many servers."</strong> No. It is always one client per server.</li>
+<li><strong>"You must start with a handshake."</strong> Not any more. <code>server/discover</code> is optional for the client.</li>
+<li><strong>"Resources are tools that read."</strong> Not quite. The app chooses resources, the model chooses tools. A tool can also read data.</li>
+<li><strong>"The server can message me whenever it wants."</strong> No. It can only reply, or send notifications tied to a request the client made.</li>
+</ul>
+<h3>Try it yourself</h3>
+<p>The quickest way to make this stick is to build a tiny server and watch the messages.</p>
+<ol>
+<li>Write a small MCP server, in Java for example, with two tools: <code>getCustomer(customerId)</code> and <code>getOrders(customerId)</code>.</li>
+<li>Start the MCP Inspector with <code>npx @modelcontextprotocol/inspector</code> and connect it to your server.</li>
+<li>List the tools, call one, and read the JSON-RPC messages that go back and forth.</li>
+</ol>
+</section>
+</main>
+
+<footer class="band">
+<h2>Sources</h2>
+<ul style="margin-top:20px">
+<li>ChatGPT conversation "Explaining MCP Architecture and JSON RPC", which set the running example and the style</li>
+<li><a href="https://modelcontextprotocol.io/docs/2026-07-28/learn/architecture">MCP docs: Architecture overview</a></li>
+<li><a href="https://modelcontextprotocol.io/docs/2026-07-28/learn/server-concepts">MCP docs: Understanding MCP servers</a></li>
+<li><a href="https://modelcontextprotocol.io/docs/2026-07-28/learn/client-concepts">MCP docs: Understanding MCP clients</a></li>
+<li><a href="https://modelcontextprotocol.io/specification/2026-07-28/architecture">MCP specification: Architecture</a>, plus its pages on the base protocol, transports, multi round-trip requests, subscriptions, progress, caching, tools and deprecated features</li>
+<li><a href="https://modelcontextprotocol.io/docs/2026-07-28/develop/clients/client-best-practices">MCP docs: Client best practices</a></li>
+<li><a href="https://www.anthropic.com/research/advanced-tool-use">Anthropic: Introducing advanced tool use</a> (24 November 2025)</li>
+<li><a href="https://platform.claude.com/docs/en/agents-and-tools/tool-use/programmatic-tool-calling">Claude docs: Programmatic tool calling</a></li>
+<li><a href="https://modelcontextprotocol.io/extensions/tasks/overview">MCP docs: Tasks extension</a> and <a href="https://modelcontextprotocol.io/docs/2026-07-28/tools/inspector">MCP Inspector</a></li>
+<li><a href="https://grpc.io/docs/what-is-grpc/introduction/">gRPC docs: Introduction</a></li>
+</ul>
+<p style="margin:0">The 3 apps and 4 tools, the 100 servers, and customer 123 are made-up examples.</p>
+</footer>
+
+<script>
+{
+const esc=s=>s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const $=id=>document.getElementById(id);
+// Sequence diagram. step = [from, to, label, kind]; from===to draws a note; kind: 'r' reply (dashed), 'a' accent
+function seq(id,W,lanes,steps,plain){
+  const g=W/lanes.length,x=i=>g*(i+.5);let y=76,n=0,o='';
+  for(const [a,b,t,k] of steps){
+    if(a===b){o+=`<rect class="${k==='a'?'h':'b'}" x="${x(a)-g*.46}" y="${y-20}" width="${g*.92}" height="32"/><text class="m s ${k==='a'?'k':''}" x="${x(a)}" y="${y+1}">${esc(t)}</text>`;y+=50;continue}
+    n++;const s=Math.sign(b-a),x1=x(a)+s*(plain?5:13),x2=x(b)-s*3,c=k==='a'?'x':'l';
+    o+=`<path class="${c}${k==='r'?' d':''}" d="M${x1} ${y}H${x2}" marker-end="url(#m-${id})"/><circle cx="${x(a)}" cy="${y}" r="${plain?5:12}" class="${k==='a'?'h':'b'}"/><text class="m s ${k==='a'?'k':''}" x="${x(a)}" y="${y+4.5}">${plain?'':n}</text><text class="m s halo" x="${(x1+x2)/2}" y="${y-9}">${esc(t)}</text>`;y+=46;
+  }
+  const H=y-14;
+  $(id).setAttribute('viewBox',`0 0 ${W} ${H}`);
+  $(id).innerHTML=`<defs><marker id="m-${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker></defs>`+
+    lanes.map((l,i)=>`<path class="l" style="opacity:.35" d="M${x(i)} 36V${H}"/><rect x="${x(i)-g*.42}" y="2" width="${g*.84}" height="34" fill="currentColor"/><text class="m" style="fill:var(--bg);font-weight:700" x="${x(i)}" y="24">${esc(l)}</text>`).join('')+o;
+}
+seq('s-elicit',560,['You','Client','Travel server'],[
+  [1,2,'bookVacation, id 1'],[2,1,'input_required','r'],[1,0,'"Confirm $3,000?"','a'],[0,1,'"Yes, window seat"','a'],[1,2,'bookVacation, id 2 + answer'],[2,2,'Books the trip'],[2,1,'complete','r']]);
+seq('s-ids',560,['Client','Server'],[
+  [0,1,'id 1: getOrders'],[0,1,'id 2: getCustomer'],[0,1,'id 3: getOrderStatus'],[1,0,'answer for id 3','a'],[1,0,'answer for id 1','r'],[1,0,'answer for id 2','r']],1);
+seq('s-walk',900,['You','Host','LLM','Client','Orders server'],[
+  [3,4,'tools/list'],[4,3,'getOrders, getCustomer','r'],
+  [0,1,'"Orders for 123?"'],[1,2,'question + tools'],[2,1,'call getOrders(123)','a'],[1,3,'pass the call to the right client','a'],[3,4,'tools/call','a'],[4,4,'Runs the SQL query','a'],[4,3,'orders 101 and 102','r'],[3,1,'result','r'],[1,2,'question + result'],[2,1,'final answer','r'],[1,0,'"Two orders: …"','r']]);
+seq('s-disc',560,['LLM','Host','Orders server'],[
+  [0,1,'search_tools("orders")','a'],[1,0,'getOrders definition','a'],[0,1,'getOrders(123)'],[1,2,'tools/call'],[2,1,'2 orders','r'],[1,0,'2 orders','r']]);
+seq('s-sub',560,['Client','Server'],[
+  [0,1,'subscriptions/listen (toolsListChanged)'],[1,0,'subscriptions/acknowledged','r'],[1,1,'Later: a tool is added'],[1,0,'tools/list_changed','a'],[0,1,'tools/list'],[1,0,'the new list','r']]);
+seq('s-trip',860,['Your AI app','Travel','Weather','Calendar + email'],[
+  [0,1,'prompts/get plan-vacation'],[0,3,'read calendar for June'],[0,1,'read preferences, past trips'],[0,1,'searchFlights'],[0,1,'searchHotels'],[0,2,'checkWeather'],[0,1,'bookVacation'],[1,0,'"Please confirm"','a'],[0,1,'bookVacation + your yes','a'],[0,3,'createCalendarEvent'],[0,3,'sendEmail']]);
+const bars=(id,rows,max)=>$(id).innerHTML=rows.map(([l,v,t,on])=>`<div class="${on?'on':''}"><span><b>${l}</b><span>${t}</span></span><i style="width:${v/max*100}%"></i></div>`).join('');
+bars('b-srv',[['GitHub, 35 tools',26,'26K'],['Slack, 11 tools',21,'21K'],['Sentry, 5 tools',3,'3K'],['Grafana, 5 tools',3,'3K'],['Splunk, 2 tools',2,'2K']],26);
+bars('b-sim',[['getOrders',.92,'0.92',1],['getCustomer',.71,'0.71',1],['sendSlackMessage',.18,'0.18'],['createJiraTicket',.12,'0.12']],1);
+bars('b-ctx',[['All 50+ tools loaded first',77,'about 77K tokens'],['Search when needed',8.7,'about 8.7K tokens',1]],77);
+$('methods').innerHTML=[
+  ['server/discover','Get versions, capabilities and instructions',1,0],['tools/list','List the tools',1,0],['tools/call','Run a tool',0,1],['resources/list','List fixed resources',1,0],['resources/templates/list','List resource addresses with blanks',1,0],['resources/read','Read one resource',1,1],['prompts/list','List the prompts',1,0],['prompts/get','Get one prompt, filled in',0,1],['completion/complete','Suggest values while typing',0,0],['subscriptions/listen','Open a stream of change notifications',0,0]
+].map(([m,d,c,u])=>`<tr><td><code>${m}</code></td><td>${d}</td><td>${c?'Yes':'No'}</td><td>${u?'Yes':'No'}</td></tr>`).join('');
+for(const c of document.querySelectorAll('.stack tbody td'))c.dataset.l=c.closest('table').rows[0].cells[c.cellIndex].textContent;
+for(const d of document.querySelectorAll('.code')){
+  const b=document.createElement('button');b.type='button';b.textContent='Copy';
+  b.onclick=()=>navigator.clipboard.writeText(d.querySelector('pre').textContent).then(()=>b.textContent='Copied',()=>b.textContent='Select and copy by hand').then(()=>setTimeout(()=>b.textContent='Copy',1600));
+  d.firstElementChild.append(b);
+}
+}
+</script>
+</body>
+</html>
