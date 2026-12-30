@@ -1,6 +1,6 @@
 # MCP study notes
 
-Plain-language notes on the Model Context Protocol (MCP), protocol version **2026-07-28**. That version changed a lot, so older tutorials may not match. The illustrated, interactive version of this page is [mcp.html](mcp.html).
+Plain-language notes on the Model Context Protocol (MCP), protocol version **2026-07-28**. That version changed a lot, so older tutorials may not match. The interactive version of this page is [mcp.html](mcp.html); the diagram images are in [diagrams/](diagrams).
 
 ## MCP is one shared way for AI apps to use outside tools and data
 
@@ -14,7 +14,7 @@ The idea in three lines:
 - Each server offers **tools** (do something), **resources** (read something) and **prompts** (ready-made instructions).
 - They talk in small JSON messages, and every request carries all the information needed to handle it.
 
-> Diagram: one host app contains the LLM and three clients; each client connects to exactly one server. See [mcp.html](mcp.html).
+![A host app contains the LLM and three clients; each client connects to exactly one server](diagrams/host-clients-servers.png)
 
 ## Without a standard, every app needs custom code for every tool
 
@@ -27,6 +27,8 @@ With MCP, each app learns the protocol once and each tool gets one server. That 
 MCP only covers how the app and the server talk. It doesn't decide which model you use, which tools the model gets to see, or whether an action is allowed. Those are the host's choices.
 
 MCP doesn't even need an LLM. You could write a plain Java program that lists a server's tools and calls one.
+
+![Without MCP: twelve separate connectors. With MCP: seven](diagrams/without-vs-with-mcp.png)
 
 ## Host, client and server each have one clear job
 
@@ -47,12 +49,15 @@ The full conversation stays with the host. A server gets only what it needs for 
 
 This also keeps servers easy to build. The hard work (the model, permissions, combining results) sits in the host, so a server can do one thing well.
 
+![The host sees everything; each server sees only its own call, with no direct link between servers](diagrams/host-and-servers.png)
+
 ## MCP has two layers: what is said, and how it travels
 
 Think of a letter. The words inside are the data layer. The postal service is the transport layer. You can change how the letter is delivered without changing the words.
 
-- **Transport layer** (outer): how messages travel — opening the connection, marking where each message starts and ends, and checking who you are.
-- **Data layer** (inner): what the messages mean — discovery, tools, resources, prompts, asking the user, notifications.
+![Transport layer is the outer box; the data layer is the inner box](diagrams/transport-and-data-layers.png)
+
+The **transport layer** (outer) covers how messages travel: opening the connection, marking where each message starts and ends, and checking who you are. The **data layer** (inner) covers what the messages mean: discovery, tools, resources, prompts, asking the user, notifications.
 
 ### Why keep them separate?
 
@@ -114,7 +119,7 @@ In plain words: "Run getOrders for customer 123. This is request 1."
 
 Suppose the client sends three requests at the same time. The answers can come back in any order. The `id` tells the client which answer belongs to which request.
 
-> Diagram: the client sends ids 1, 2 and 3; the server answers 3 first, then 1, then 2. See [mcp.html](mcp.html).
+![The client sends requests with ids 1, 2 and 3; the server answers 3 first, then 1, then 2](diagrams/request-ids.png)
 
 ### Then what does MCP add?
 
@@ -161,7 +166,7 @@ A complete request:
 
 It hands out an id. A shopping server's `create_basket` tool returns `bsk_a1b2c3`, and the model passes that id back when it calls `add_item`. The memory is in the open, as a normal argument.
 
-> Diagram: older versions did an `initialize` handshake and kept a session; 2026-07-28 sends three self-contained requests to three different copies of the server. See [mcp.html](mcp.html).
+![Older versions did an initialize handshake and kept a session; 2026-07-28 sends self-contained requests to different copies of the server](diagrams/stateless-requests.png)
 
 > **Check your SDK's version first.** Many SDKs, servers and examples still use the older handshake. Examples online also often leave out `_meta` in requests and `resultType` in results. This version requires both.
 
@@ -173,11 +178,9 @@ Both sides must stick to what the other has declared. If a client didn't say it 
 
 ## A server can offer three things: tools, resources and prompts
 
-The easiest way to tell them apart is to ask who decides to use it.
+The easiest way to tell them apart is to ask who decides to use it: the **model** decides to call a **tool**, the **app** decides to attach a **resource**, and **you** choose to run a **prompt**.
 
-- **The model** decides to call a **tool** — an action that can change things, such as `getOrders` or `sendEmail`.
-- **The app** decides to attach a **resource** — data to read that changes nothing, such as `calendar://events/2027-06`.
-- **You** choose to run a **prompt** — a ready-made instruction with blanks, such as `/plan-vacation`.
+![The model decides to call a tool; the app decides to attach a resource; the user chooses to run a prompt](diagrams/tools-resources-prompts.png)
 
 Take a database server. The tool runs a query, the resource is the table layout, and the prompt shows the model good example queries.
 
@@ -259,14 +262,7 @@ Sometimes a server is halfway through a job and needs a person. "Shall I really 
 
 The server never contacts you directly, and it can't start a request of its own. It answers the client's call with "I need more input". The client asks you, then sends the same call again with your answer attached. MCP calls this a **multi round-trip request** (MRTR). It works for `tools/call`, `resources/read` and `prompts/get`.
 
-The flow:
-
-1. Client calls `bookVacation` (id 1).
-2. Server replies `input_required`.
-3. Client asks you: "Confirm $3,000?"
-4. You answer: "Yes, window seat".
-5. Client calls `bookVacation` again (id 2) with the answer.
-6. Server books the trip and replies `complete`.
+![Sequence: the client calls bookVacation, the server replies input_required, the client asks the user, the user answers, the retry carries the answer, the server replies complete](diagrams/elicitation-flow.png)
 
 Between steps 2 and 5 the server is not waiting or holding anything open. The first call has already ended.
 
@@ -356,7 +352,7 @@ These were deprecated in 2026-07-28. They still exist, but they can be removed i
 
 This part is easy to miss. The LLM doesn't know MCP or JSON-RPC. Two different interfaces are at work, and the host translates between them.
 
-> Diagram: the host sits in the middle — on the left it talks to the LLM in the provider's own API format, on the right it talks to MCP servers using JSON-RPC. See [mcp.html](mcp.html).
+![The host sits in the middle: on the left it talks to the LLM in the provider's own API format, on the right it talks to MCP servers using JSON-RPC](diagrams/host-translates.png)
 
 ### How does the host tell the LLM?
 
@@ -407,14 +403,7 @@ The exact field names depend on the provider. Claude's API, for example, uses `i
 
 You ask: "Fetch all orders placed by customer 123." The orders live in a PostgreSQL database, and an MCP server sits in front of it.
 
-1. The client lists the server's tools (`tools/list`); the server returns `getOrders` and `getCustomer`.
-2. You ask the host: "Orders for 123?"
-3. The host sends the question and tools to the LLM.
-4. The LLM asks to call `getOrders(123)`.
-5. The host passes the call to the right client.
-6. The client sends `tools/call`; the server runs the SQL query.
-7. The server returns orders 101 and 102; the result goes back to the LLM.
-8. The LLM writes the final answer; the host shows it to you.
+![Sequence: the client lists tools, you ask, the host sends the question and tools to the LLM, the LLM calls getOrders, the server queries the database, the result goes back and the LLM writes the answer](diagrams/walkthrough.png)
 
 The LLM never touches the database. It only decides which tool to use and with what inputs. The host, client and server do the rest.
 
@@ -532,7 +521,9 @@ The notification only says that something changed. The client then fetches the n
 
 Notifications can get lost, for example when a connection drops. So don't depend on them alone. Check again when the timer runs out.
 
-> Diagram: the client opens `subscriptions/listen`, the server acknowledges, later the server sends `tools/list_changed`, and the client calls `tools/list` again. The server sends only the types the client asked for, and each message carries the id of the listen request. See [mcp.html](mcp.html).
+![Sequence: the client opens subscriptions/listen, the server acknowledges, later the server sends tools/list_changed and the client calls tools/list again](diagrams/subscriptions.png)
+
+The server sends only the types the client asked for. Each message carries the id of the listen request, so the client knows which subscription it belongs to.
 
 ### What about slow jobs?
 
@@ -543,7 +534,9 @@ Notifications can get lost, for example when a connection drops. So don't depend
 
 You run "Plan a vacation": New York to Barcelona, 15 to 22 June, $3,000, two people. Three servers help, and none of them knows about the others.
 
-The app gets a prompt from the travel server, reads the calendar and preferences, searches flights and hotels, checks weather, books after the user confirms, then adds a calendar event and sends an email. Prompt first, then resources, then tools. In the booking step, the travel server stops and asks you to confirm before it books anything.
+![The app gets a prompt from the travel server, reads the calendar and preferences, searches flights and hotels, checks weather, books after the user confirms, then adds a calendar event and sends an email](diagrams/vacation-servers.png)
+
+Prompt first, then resources, then tools. In step 8, the travel server stops and asks you to confirm before it books anything.
 
 The prompt came from the travel server, yet it led the model to use the weather server. That works because the host puts the tools from all three servers into one list for the model.
 
@@ -597,10 +590,7 @@ The question is "Show me the recent purchases of customer 123". No tool mentions
 
 ### Search tool, step by step
 
-1. The LLM calls `search_tools("orders")`.
-2. The host returns the `getOrders` definition.
-3. The LLM calls `getOrders(123)`.
-4. The host sends `tools/call` to the server and returns the result to the LLM.
+![Sequence: the LLM calls search_tools, the host returns the getOrders definition, the LLM calls getOrders, and the host sends tools/call to the server](diagrams/progressive-tool-discovery.png)
 
 This is called progressive tool discovery. The LLM starts with only `search_tools`. You build that tool in the host. It is not an MCP method.
 
@@ -622,7 +612,11 @@ Context use: loading all 50+ tools first takes about 77K tokens; searching when 
 
 Normally each tool result goes back through the model, even when the model needs only a small part of it. With this fix, the model writes a short script. The script calls the tools, does the sums and returns only the final answer.
 
-Example: "Who went over their Q3 travel budget?" For 20 people, that is 20 expense lookups and more than 2,000 expense lines. The big pile of data still moves, but it stops at the script and never fills the model's context.
+Example: "Who went over their Q3 travel budget?" For 20 people, that is 20 expense lookups and more than 2,000 expense lines.
+
+![Direct calls return over 2,000 lines to the model; with a script, only two or three names come back](diagrams/programmatic-tool-calling.png)
+
+The big pile of data still moves, but it stops at the script and never fills the model's context.
 
 The kind of script the model writes (shortened):
 
@@ -666,7 +660,7 @@ Suppose your company already has a flight search service with a REST API. Ordina
 
 The flight search service doesn't know MCP exists. Nothing in it has to change.
 
-> Diagram: an AI app calls a flight search MCP server using MCP; that server calls the existing flight search service using REST or gRPC; an ordinary web app still calls the service directly. See [mcp.html](mcp.html).
+![An AI app calls a flight search MCP server using MCP; that server calls the existing flight search service using REST or gRPC; an ordinary web app still calls the service directly](diagrams/mcp-over-rest-grpc.png)
 
 ### JSON-RPC and gRPC both make remote calls. What is the difference?
 
