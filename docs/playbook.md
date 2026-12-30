@@ -182,7 +182,7 @@ The settings are in `host/src/main/resources/application.yaml`, all under `jarho
 | `run-code` | `auto` | Generated programs: `auto`, `on` or `off`, see [Run code](sandbox.md#run-code). |
 | `tool-search` | `auto` | `auto`, `on` or `off`, see [Find a tool with tool search](architecture.md#find-a-tool-with-tool-search). |
 | `context-budget` | `128000` | Tokens the 5% rule of tool search is worked out from. |
-| `cache`, `notices` | `true` | Switch the cache or the change notices off to measure what they save, see [Attach a resource](architecture.md#attach-a-resource). |
+| `cache`, `notices` | `true` | `false` switches one off, to measure what it saves. Without `cache` every read goes to the server; without `notices` the host opens no listen stream. How they work: [Attach a resource](architecture.md#attach-a-resource). |
 
 Each server has either a `command` (stdio) or a `url` (Streamable HTTP), and:
 
@@ -220,9 +220,10 @@ Two more variables are read by the script and the default configuration: `JARHOU
 | `Waiting 16s before retrying: HTTP 429` | Nothing. JarHound waits as long as the provider asks. |
 | `LLM request failed`, with `HTTP 429` | The free limit is used up. Wait until it resets, or choose another model. |
 | `JarHound needs Java 21 or later` | Install a JDK 21, or point `JAVA_HOME` at one. |
-| `The advisory server did not answer ... within 20 s` | Read `advisory.log`. Another program may be using port 8090. |
+| `The advisory server did not answer ... within 20 s` | It started too slowly. Read `advisory.log`, then try again. |
+| `Server advisory did not answer` | Another program may be using port 8090. Choose a free port: `export JARHOUND_ADVISORY_URL=http://127.0.0.1:8091/mcp` |
 | `Server workspace did not answer` | The rest of the line says why. A missing jar means that the build is not complete: run `mvn --batch-mode package`. |
-| No `run_code` in a session | Docker isn't running, or the image is missing. Run `./jarhound --code` once. |
+| No `run_code` in a session | Start Docker. If the image is missing, run `./jarhound --code` once. |
 | `./jarhound --github needs ...` | Start Docker and export `GITHUB_PERSONAL_ACCESS_TOKEN`. |
 | A certificate error from the GitHub server | A web filter on your network replaces certificates. Put its root certificate as a `.pem` file in `config/certificates/`, see [GitHub server](servers.md#github-server). |
 | An answer looks wrong | Find the question's `diagnostics` line at the end of `jarhound.log`: it shows how many tools ran and which calls failed. |

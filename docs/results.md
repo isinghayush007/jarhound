@@ -8,7 +8,7 @@ What each feature of JarHound saves, measured on 29 and 30 December 2026 with fr
 | --- | --- | ---: | ---: |
 | [Programmatic tool calling](#programmatic-tool-calling) | Hard questions solved | 6 of 12 | 12 of 12 |
 | | Tokens per question | 22,822 | 5,137 |
-| [Tool search](#tool-search) | Tokens per question, 59 tools | 53,865 | 9,472 |
+| [Tool search](#tool-search) | Tokens per question, 56 to 59 tools | 53,865 | 9,472 |
 | | Questions solved | 41 of 45 | 41 of 45 |
 | [Caching](#caching) | Server calls for 20 questions | 140 | 7 |
 | [Change notices](#change-notices) | How long an old file is still used after a save | 598 s | 2 s |
@@ -21,7 +21,7 @@ xychart-beta horizontal
     bar [22.5, 17.6, 5, 0.3]
 ```
 
-Shorter bars are better. Tokens, requests and times on this page are medians per question.
+Shorter bars are better. Where a table shows tokens, LLM requests or time for a model, they are medians per question.
 
 ## Programmatic tool calling
 
@@ -42,7 +42,7 @@ It also works with other models. `openai/gpt-oss-120b` on Groq solved 4 of 4 wit
 
 **The question:** does the LLM still find the right tool when it doesn't get all of them?
 
-Fifteen questions with GitHub's server connected, 59 tools in all. Three runs per question with `gemini-3.1-flash-lite`:
+Fifteen questions with GitHub's server connected: the ten easier ones, and five about pull requests and commits. Three runs per question with `gemini-3.1-flash-lite`. The ten had 59 tools to choose from. The five ran without the advisory server, so they had 56, in both rows:
 
 | | Solved | Tokens | LLM requests | Time |
 | --- | ---: | ---: | ---: | ---: |
@@ -88,7 +88,7 @@ Groq's free limit is lower, so there is only one run per question.
 
 ## Every evaluation run
 
-`python3 evals/report.py <names> --update-readme` writes this table. In the names, `gh-all` and `gh-search` are the GitHub questions without and with tool search, `audit-direct` and `audit-code` are the audit questions without and with `run_code`, and `baseline` is the ten easier questions.
+`python3 evals/report.py <names> --update-readme` writes this table. In the names, `gh-all` and `gh-search` are the fifteen questions with GitHub connected, without and with tool search, `audit-direct` and `audit-code` are the audit questions without and with `run_code`, and `baseline` is the ten easier questions.
 
 <!-- evals-results:start -->
 | Result | Model | Date (UTC) | Runs | Solved | Median tokens | Median LLM requests | Median tool calls | Median time (ms) | Missing ANSWER | Rate-limited |

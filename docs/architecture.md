@@ -189,10 +189,11 @@ sequenceDiagram
 ```
 
 - A question stops at 20 LLM requests or 200,000 tokens, whichever comes first.
+- Tools that need your approval run one at a time, in the order the LLM asked for them.
 - A failed tool call is not the end: the LLM gets the error as the result and can try something else.
 - One tool result is cut at 50,000 characters, with a note that says how much is missing.
 - A busy LLM (HTTP 429, 500, 502, 503, 504) or a failed connection is tried up to three times. The host waits as long as the provider asks, and gives up when that is more than 60 s.
-- A question that fails leaves no trace in the conversation, so the next one starts clean.
+- A question that fails leaves no trace in the conversation, so the next one starts clean. Its attachments are dropped too.
 
 ### Look up a vulnerability
 
@@ -225,7 +226,7 @@ deps.dev is asked too because OSV.dev gives the same empty answer for a safe ver
 
 ### Find a tool with tool search
 
-With GitHub's server connected, the host has 59 tools. Sending every definition in every request costs far more tokens than the question itself.
+With GitHub's server connected, the LLM can use 59 tools: 54 of GitHub's, and five from the other two servers. Sending every definition in every request costs far more tokens than the question itself.
 
 ```mermaid
 sequenceDiagram
@@ -456,7 +457,7 @@ sequenceDiagram
     participant LLM
 
     You->>W: save orders-service/pom.xml<br/>in your editor
-    W->>W: wait for 200 ms without another<br/>change, compare hashes
+    W->>W: wait for 200 ms without another<br/>change (at most 1 s),<br/>compare hashes
     W-->>Host: notifications/resources/updated<br/>(repo://orders-service/pom.xml)
     Host->>Cache: drop this copy
     Host->>Host: mark the attachment<br/>as out of date
@@ -664,7 +665,7 @@ The recorded answers keep a run repeatable: a new advisory can't turn a right an
 | --- | --- | --- |
 | Messages by hand | `server/discover`, `tools/list`, `tools/call` and `subscriptions/listen` without an SDK. | [McpClient](../raw-client/src/main/java/io/github/isinghayush007/jarhound/rawclient/McpClient.java) |
 | stdio and Streamable HTTP | The workspace server speaks stdio, the advisory server HTTP at `/mcp`. | [WorkspaceServer](../workspace-server/src/main/java/io/github/isinghayush007/jarhound/workspace/WorkspaceServer.java), [AdvisoryServer](../advisory-server/src/main/java/io/github/isinghayush007/jarhound/advisory/AdvisoryServer.java) |
-| Tools and structured results | Five read-only tools and two that need your approval. | [ListDependenciesTool](../workspace-server/src/main/java/io/github/isinghayush007/jarhound/workspace/ListDependenciesTool.java), [ToolCalls](../host/src/main/java/io/github/isinghayush007/jarhound/host/ToolCalls.java) |
+| Tools and structured results | Five read-only tools and two that need your approval. A result has text for the LLM and `structuredContent` for generated programs. | [ListDependenciesTool](../workspace-server/src/main/java/io/github/isinghayush007/jarhound/workspace/ListDependenciesTool.java), [ToolCalls](../host/src/main/java/io/github/isinghayush007/jarhound/host/ToolCalls.java) |
 | Resources and templates | `repo://...` for projects, `advisory://...` and `vulns://...` for advisories. | [WorkspaceResourceRepository](../workspace-server/src/main/java/io/github/isinghayush007/jarhound/workspace/WorkspaceResourceRepository.java), [AdvisoryResourceRepository](../advisory-server/src/main/java/io/github/isinghayush007/jarhound/advisory/AdvisoryResourceRepository.java) |
 | Prompts | `plan_upgrades`, `explain_advisory`, and your own files in `prompts/*.md`. | [WorkspacePromptRepository](../workspace-server/src/main/java/io/github/isinghayush007/jarhound/workspace/WorkspacePromptRepository.java), [PromptFolder](../workspace-server/src/main/java/io/github/isinghayush007/jarhound/workspace/PromptFolder.java), [AdvisoryPromptRepository](../advisory-server/src/main/java/io/github/isinghayush007/jarhound/advisory/AdvisoryPromptRepository.java) |
 | Completion | Service names, advisory ids, packages and versions. | [ServiceCompletion](../workspace-server/src/main/java/io/github/isinghayush007/jarhound/workspace/ServiceCompletion.java), [RecentQueries](../advisory-server/src/main/java/io/github/isinghayush007/jarhound/advisory/RecentQueries.java), [LineCompleter](../host/src/main/java/io/github/isinghayush007/jarhound/host/LineCompleter.java) |
