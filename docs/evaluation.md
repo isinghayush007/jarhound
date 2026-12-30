@@ -1,7 +1,8 @@
 # Evaluation
 
-The evaluation checks whether the agent gives right answers on the sample services, and later
-measures what tool search, generated code and caching save. Questions and their accepted
+The evaluation checks whether the agent gives right answers on the sample services, and measures
+what tool search, generated programs and caching save. This page says how to run it; what came out
+is in [Results](results.md). Questions and their accepted
 answers are in `evals/tasks.json`: each has an `id`, a `question`, `needs` (the servers it uses,
 `workspace` and/or `advisory`) and `answer`, a list of accepted answer sets. The runner adds the
 same instruction to every question: end with one line `ANSWER: ...` (or `ANSWER: unknown`).
@@ -72,11 +73,7 @@ solved percent, median tokens (input plus output), median LLM requests, median t
 median time in milliseconds, the number of runs without an `ANSWER` line and the number of
 rate-limited attempts kept apart. Medians cover runs that wrote a diagnostics line.
 `--update-readme` replaces the table between the `evals-results:start` and
-`evals-results:end` comments in this file.
-
-<!-- evals-results:start -->
-_No results recorded yet._
-<!-- evals-results:end -->
+`evals-results:end` comments in [Results](results.md#every-evaluation-run).
 
 ## Measure the cache
 
@@ -92,35 +89,4 @@ on. Then it saves a changed `pom.xml` and measures how long the LLM still gets t
 `--time-limit-alone` it repeats the second part without change notices, which takes 10 minutes,
 because that is the `ttlMs` of a `pom.xml`.
 
-Measured on 2026-12-30 on a Mac, medians of five runs (the 598 s were measured once):
-
-| 20 questions about the same three resources | Server calls | Total time |
-| --- | ---: | ---: |
-| Cache off | 140 | 29.0 s |
-| Cache on | 7 | 1.6 s |
-
-| After saving a `pom.xml` | Old text used for |
-| --- | ---: |
-| Time limit alone | 598 s |
-| With change notices | 2.0 s |
-
-The scripted LLM answers at once, so the time saved is only the time spent waiting for the servers.
-Almost all of the 2 seconds is macOS: Java looks at the watched folders every 2 seconds there.
-
-## What the numbers do not say
-
-- The samples are six tiny services with fourteen questions (nineteen with
-  `--github`), not a benchmark of real projects.
-- A row is one model on one date. It says nothing about another model, a later date, or a new
-  advisory published after the answers were recorded.
-- Tokens are what the provider reported as input plus output tokens; there is no cost estimate
-  and no measure of answer quality beyond the accepted answers.
-- Time is the question's `total-latency-ms` from the diagnostics line on one machine; JVM and
-  Spring startup are not included. Medians hide the spread, and crashed or timed-out runs
-  without a diagnostics line are not in the token and time medians.
-- Only the last `ANSWER` line is judged. A right answer written only in prose, or with an extra
-  value on the line, counts as not solved.
-- Two of the fourteen questions accept `unknown`, so an agent that always answers `ANSWER: unknown`
-  solves 2 of 14; read the table with that baseline in mind.
-- Questions whose `needs` includes `advisory` use the advisory server, which the evaluation starts
-  against the recorded answers in `evals/recorded/`.
+The numbers are in [Results](results.md#caching), together with what they do not say.
