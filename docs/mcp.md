@@ -1,6 +1,6 @@
 # MCP study notes
 
-Plain-language notes on the Model Context Protocol (MCP), protocol version **2026-07-28**. That version changed a lot, so older tutorials may not match. The interactive version of this page is [mcp.html](mcp.html); the diagram images are in [diagrams/](diagrams).
+Plain-language notes on the Model Context Protocol (MCP), protocol version **2026-07-28**. That version changed a lot, so older tutorials may not match. The interactive version of this page is [mcp.html](mcp.html). The diagrams are Mermaid diagrams, so they follow GitHub's light or dark theme.
 
 ## MCP is one shared way for AI apps to use outside tools and data
 
@@ -14,7 +14,22 @@ The idea in three lines:
 - Each server offers **tools** (do something), **resources** (read something) and **prompts** (ready-made instructions).
 - They talk in small JSON messages, and every request carries all the information needed to handle it.
 
-![A host app contains the LLM and three clients; each client connects to exactly one server](diagrams/host-clients-servers.png)
+```mermaid
+flowchart LR
+    subgraph host["Host: your AI app"]
+        direction TB
+        LLM["LLM"]
+        C1["Client 1"]
+        C2["Client 2"]
+        C3["Client 3"]
+        LLM --- C1
+        LLM --- C2
+        LLM --- C3
+    end
+    C1 --> F["Files server<br/>on your laptop"]
+    C2 --> D["Database server<br/>on your laptop"]
+    C3 --> S["Sentry server<br/>on the internet"]
+```
 
 ## Without a standard, every app needs custom code for every tool
 
@@ -28,7 +43,35 @@ MCP only covers how the app and the server talk. It doesn't decide which model y
 
 MCP doesn't even need an LLM. You could write a plain Java program that lists a server's tools and calls one.
 
-![Without MCP: twelve separate connectors. With MCP: seven](diagrams/without-vs-with-mcp.png)
+```mermaid
+flowchart TB
+    subgraph without["Without MCP: 12 connectors"]
+        direction LR
+        A1["App 1"]
+        A2["App 2"]
+        A3["App 3"]
+        F1["Files"]
+        G1["GitHub"]
+        S1["Slack"]
+        D1["DB"]
+        A1 --> F1 & G1 & S1 & D1
+        A2 --> F1 & G1 & S1 & D1
+        A3 --> F1 & G1 & S1 & D1
+    end
+    subgraph with["With MCP: 7 connectors"]
+        direction LR
+        A4["App 1"]
+        A5["App 2"]
+        A6["App 3"]
+        M["MCP"]
+        F2["Files"]
+        G2["GitHub"]
+        S2["Slack"]
+        D2["DB"]
+        A4 & A5 & A6 --> M
+        M --> F2 & G2 & S2 & D2
+    end
+```
 
 ## Host, client and server each have one clear job
 
@@ -49,13 +92,29 @@ The full conversation stays with the host. A server gets only what it needs for 
 
 This also keeps servers easy to build. The hard work (the model, permissions, combining results) sits in the host, so a server can do one thing well.
 
-![The host sees everything; each server sees only its own call, with no direct link between servers](diagrams/host-and-servers.png)
+```mermaid
+flowchart LR
+    H["Host: sees everything<br/>your full chat · your approvals<br/>all tool lists · all results"]
+    H -->|"searchFlights(…)"| T["Travel server<br/>sees only its call"]
+    H -->|"checkWeather(…)"| W["Weather server<br/>sees only its call"]
+```
 
 ## MCP has two layers: what is said, and how it travels
 
 Think of a letter. The words inside are the data layer. The postal service is the transport layer. You can change how the letter is delivered without changing the words.
 
-![Transport layer is the outer box; the data layer is the inner box](diagrams/transport-and-data-layers.png)
+```mermaid
+flowchart TB
+    subgraph T["Transport layer (outer): how messages travel"]
+        direction TB
+        T1["Opening the connection · message boundaries · checking who you are"]
+        subgraph D["Data layer (inner): what the messages mean"]
+            direction TB
+            D1["Discovery · tools · resources · prompts"]
+            D2["Asking the user · notifications"]
+        end
+    end
+```
 
 The **transport layer** (outer) covers how messages travel: opening the connection, marking where each message starts and ends, and checking who you are. The **data layer** (inner) covers what the messages mean: discovery, tools, resources, prompts, asking the user, notifications.
 
@@ -119,7 +178,18 @@ In plain words: "Run getOrders for customer 123. This is request 1."
 
 Suppose the client sends three requests at the same time. The answers can come back in any order. The `id` tells the client which answer belongs to which request.
 
-![The client sends requests with ids 1, 2 and 3; the server answers 3 first, then 1, then 2](diagrams/request-ids.png)
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant S as Server
+    C->>S: id 1: getOrders
+    C->>S: id 2: getCustomer
+    C->>S: id 3: getOrderStatus
+    S-->>C: answer for id 3
+    S-->>C: answer for id 1
+    S-->>C: answer for id 2
+    Note over C,S: The id matches each answer to its request
+```
 
 ### Then what does MCP add?
 
@@ -166,7 +236,20 @@ A complete request:
 
 It hands out an id. A shopping server's `create_basket` tool returns `bsk_a1b2c3`, and the model passes that id back when it calls `add_item`. The memory is in the open, as a normal argument.
 
-![Older versions did an initialize handshake and kept a session; 2026-07-28 sends self-contained requests to different copies of the server](diagrams/stateless-requests.png)
+```mermaid
+flowchart TB
+    subgraph old["Older versions: handshake, then a session"]
+        direction LR
+        OC["Client"] -->|"initialize, then requests"| OS["Server<br/>remembers you"]
+    end
+    subgraph new["2026-07-28: no session at all"]
+        direction LR
+        NC["Client"]
+        NC -->|"request + _meta"| SA["Server copy A"]
+        NC -->|"request + _meta"| SB["Server copy B"]
+        NC -->|"request + _meta"| SC["Server copy C"]
+    end
+```
 
 > **Check your SDK's version first.** Many SDKs, servers and examples still use the older handshake. Examples online also often leave out `_meta` in requests and `resultType` in results. This version requires both.
 
@@ -180,7 +263,12 @@ Both sides must stick to what the other has declared. If a client didn't say it 
 
 The easiest way to tell them apart is to ask who decides to use it: the **model** decides to call a **tool**, the **app** decides to attach a **resource**, and **you** choose to run a **prompt**.
 
-![The model decides to call a tool; the app decides to attach a resource; the user chooses to run a prompt](diagrams/tools-resources-prompts.png)
+```mermaid
+flowchart LR
+    M["The model"] -->|"decides to call"| T["Tool<br/>an action that can change things<br/>getOrders, sendEmail"]
+    A["The app"] -->|"decides to attach"| R["Resource<br/>data to read, changes nothing<br/>calendar://events/2027-06"]
+    U["You"] -->|"choose to run"| P["Prompt<br/>a ready-made instruction with blanks<br/>/plan-vacation"]
+```
 
 Take a database server. The tool runs a query, the resource is the table layout, and the prompt shows the model good example queries.
 
@@ -262,7 +350,20 @@ Sometimes a server is halfway through a job and needs a person. "Shall I really 
 
 The server never contacts you directly, and it can't start a request of its own. It answers the client's call with "I need more input". The client asks you, then sends the same call again with your answer attached. MCP calls this a **multi round-trip request** (MRTR). It works for `tools/call`, `resources/read` and `prompts/get`.
 
-![Sequence: the client calls bookVacation, the server replies input_required, the client asks the user, the user answers, the retry carries the answer, the server replies complete](diagrams/elicitation-flow.png)
+```mermaid
+sequenceDiagram
+    participant U as You
+    participant C as Client
+    participant S as Travel server
+    C->>S: bookVacation, id 1
+    S-->>C: input_required + requestState
+    Note over C,S: The first call has ended. The server keeps nothing open.
+    C->>U: "Confirm $3,000?"
+    U-->>C: "Yes, window seat"
+    C->>S: bookVacation, id 2 + answer + requestState
+    S->>S: Books the trip
+    S-->>C: complete
+```
 
 Between steps 2 and 5 the server is not waiting or holding anything open. The first call has already ended.
 
@@ -352,7 +453,18 @@ These were deprecated in 2026-07-28. They still exist, but they can be removed i
 
 This part is easy to miss. The LLM doesn't know MCP or JSON-RPC. Two different interfaces are at work, and the host translates between them.
 
-![The host sits in the middle: on the left it talks to the LLM in the provider's own API format, on the right it talks to MCP servers using JSON-RPC](diagrams/host-translates.png)
+```mermaid
+sequenceDiagram
+    participant L as LLM
+    participant H as Host
+    participant S as MCP server
+    S->>H: tools/list answer
+    H->>L: your question + tool list
+    L->>H: "call getOrders with 123"
+    H->>S: tools/call
+    S->>H: result
+    H->>L: result, added to the chat
+```
 
 ### How does the host tell the LLM?
 
@@ -403,7 +515,27 @@ The exact field names depend on the provider. Claude's API, for example, uses `i
 
 You ask: "Fetch all orders placed by customer 123." The orders live in a PostgreSQL database, and an MCP server sits in front of it.
 
-![Sequence: the client lists tools, you ask, the host sends the question and tools to the LLM, the LLM calls getOrders, the server queries the database, the result goes back and the LLM writes the answer](diagrams/walkthrough.png)
+```mermaid
+sequenceDiagram
+    participant U as You
+    participant H as Host
+    participant L as LLM
+    participant C as Client
+    participant S as Orders server
+    C->>S: tools/list
+    S-->>C: getOrders, getCustomer
+    U->>H: "Orders for 123?"
+    H->>L: question + tools
+    L-->>H: call getOrders(123)
+    H->>C: pass the call to the right client
+    C->>S: tools/call getOrders
+    S->>S: Runs the SQL query
+    S-->>C: orders 101 and 102
+    C-->>H: result
+    H->>L: question + result
+    L-->>H: final answer
+    H-->>U: "Two orders: …"
+```
 
 The LLM never touches the database. It only decides which tool to use and with what inputs. The host, client and server do the rest.
 
@@ -521,7 +653,17 @@ The notification only says that something changed. The client then fetches the n
 
 Notifications can get lost, for example when a connection drops. So don't depend on them alone. Check again when the timer runs out.
 
-![Sequence: the client opens subscriptions/listen, the server acknowledges, later the server sends tools/list_changed and the client calls tools/list again](diagrams/subscriptions.png)
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant S as Server
+    C->>S: subscriptions/listen (toolsListChanged)
+    S-->>C: subscriptions/acknowledged
+    S->>S: Later: a tool is added
+    S-->>C: tools/list_changed
+    C->>S: tools/list
+    S-->>C: the new list
+```
 
 The server sends only the types the client asked for. Each message carries the id of the listen request, so the client knows which subscription it belongs to.
 
@@ -534,7 +676,24 @@ The server sends only the types the client asked for. Each message carries the i
 
 You run "Plan a vacation": New York to Barcelona, 15 to 22 June, $3,000, two people. Three servers help, and none of them knows about the others.
 
-![The app gets a prompt from the travel server, reads the calendar and preferences, searches flights and hotels, checks weather, books after the user confirms, then adds a calendar event and sends an email](diagrams/vacation-servers.png)
+```mermaid
+sequenceDiagram
+    participant A as Your AI app
+    participant T as Travel
+    participant W as Weather
+    participant C as Calendar + email
+    A->>T: prompts/get plan-vacation
+    A->>C: read calendar for June
+    A->>T: read preferences, past trips
+    A->>T: searchFlights
+    A->>T: searchHotels
+    A->>W: checkWeather
+    A->>T: bookVacation
+    T-->>A: "Please confirm"
+    A->>T: bookVacation + your yes
+    A->>C: createCalendarEvent
+    A->>C: sendEmail
+```
 
 Prompt first, then resources, then tools. In step 8, the travel server stops and asks you to confirm before it books anything.
 
@@ -590,7 +749,18 @@ The question is "Show me the recent purchases of customer 123". No tool mentions
 
 ### Search tool, step by step
 
-![Sequence: the LLM calls search_tools, the host returns the getOrders definition, the LLM calls getOrders, and the host sends tools/call to the server](diagrams/progressive-tool-discovery.png)
+```mermaid
+sequenceDiagram
+    participant L as LLM
+    participant H as Host
+    participant S as Orders server
+    L->>H: search_tools("orders")
+    H-->>L: getOrders definition
+    L->>H: getOrders(123)
+    H->>S: tools/call getOrders
+    S-->>H: 2 orders
+    H-->>L: 2 orders
+```
 
 This is called progressive tool discovery. The LLM starts with only `search_tools`. You build that tool in the host. It is not an MCP method.
 
@@ -614,7 +784,21 @@ Normally each tool result goes back through the model, even when the model needs
 
 Example: "Who went over their Q3 travel budget?" For 20 people, that is 20 expense lookups and more than 2,000 expense lines.
 
-![Direct calls return over 2,000 lines to the model; with a script, only two or three names come back](diagrams/programmatic-tool-calling.png)
+```mermaid
+flowchart LR
+    subgraph direct["Direct calls"]
+        direction LR
+        M1["Model"] -->|"20+ calls"| T1["Tools"]
+        T1 -->|"2,000+ lines"| M1
+    end
+    subgraph script["With a script"]
+        direction LR
+        M2["Model"] -->|"one script"| SC["Script<br/>in a sandbox"]
+        SC -->|"2 to 3 names"| M2
+        SC -->|"tool calls"| T2["Tools"]
+        T2 -->|"2,000+ lines"| SC
+    end
+```
 
 The big pile of data still moves, but it stops at the script and never fills the model's context.
 
@@ -660,7 +844,13 @@ Suppose your company already has a flight search service with a REST API. Ordina
 
 The flight search service doesn't know MCP exists. Nothing in it has to change.
 
-![An AI app calls a flight search MCP server using MCP; that server calls the existing flight search service using REST or gRPC; an ordinary web app still calls the service directly](diagrams/mcp-over-rest-grpc.png)
+```mermaid
+flowchart LR
+    AI["AI app<br/>host + client"] -->|"MCP"| M["Flight MCP server<br/>offers searchFlights"]
+    M -->|"REST or gRPC"| F["Flight search service"]
+    O["Ordinary app"] -->|"REST or gRPC, same as before"| F
+    F --- DB[("DB")]
+```
 
 ### JSON-RPC and gRPC both make remote calls. What is the difference?
 
