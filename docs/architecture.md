@@ -52,7 +52,6 @@ flowchart LR
 | [A new advisory appears](#a-new-advisory-appears) | The advisory server rechecks what you attached. |
 | [A stream breaks](#a-stream-breaks) | The host trusts its cache less until it can listen again. |
 | [Stop a question and leave](#stop-a-question-and-leave) | Ctrl-C ends one question, `/exit` ends everything. |
-| [Write the diagnostics line](#write-the-diagnostics-line) | Interceptors record every call; one line sums up the question. |
 | [Talk to a server by hand](#talk-to-a-server-by-hand) | The raw client, without an SDK. |
 | [Run the evaluation](#run-the-evaluation) | Repeatable questions against recorded answers. |
 
@@ -510,41 +509,6 @@ sequenceDiagram
 ```
 
 Keys typed while a question is running are kept for the next prompt line. They never answer an approval or a form.
-
-### Write the diagnostics line
-
-Every question gets one `DiagnosticContext`. No call site measures time or writes logs itself: it opens a call on the context, and one interceptor per kind of client records how it went.
-
-```mermaid
-sequenceDiagram
-    participant Host as HostApplication
-    participant C as DiagnosticContext
-    participant I as Interceptor
-    participant X as LLM or MCP server
-    participant Log as jarhound.log
-
-    Host->>C: new context for this question
-    loop each request or tool call
-        Host->>C: open a call named llm,<br/>workspace, advisory ...
-        Host->>I: send the request with<br/>this call attached
-        I->>X: request
-        X-->>I: response or error
-        I->>C: record the status or<br/>the first error
-        Host->>C: close the call, which<br/>gives its duration
-    end
-    Host->>C: add tokens, tool calls,<br/>approvals, cache hits
-    Note over Host,Log: in finally, so also<br/>after a failure
-    Host->>Log: one line with every value
-```
-
-| Interceptor | Records |
-| --- | --- |
-| `RestClientInterceptor` (`common`) | HTTP calls: to the LLM in the host, to OSV.dev and deps.dev in the advisory server. |
-| `RecordingTransport` (`host`) | Every round of an MCP call, so a tool that asks you something shows up as two calls. |
-| `MavenInterceptor` (`workspace-server`) | Every run of Maven. |
-| `DownstreamInterceptor` (`raw-client`) | The requests of the raw client. |
-
-For each name the line has the number of calls, the failures, the longest and total time and the distinct errors. Time that overlaps is counted once, and the time you take to answer is kept apart. The servers write the same kind of line for each tool call, read, prompt and completion. The line never holds your question, arguments, answers or a program. The keys are listed in [Development](development.md#diagnostics-line).
 
 ### Talk to a server by hand
 
